@@ -5,11 +5,16 @@
 //! control answers without those fields, and the intent refuses with an explanation instead of
 //! sending a command the chip ignores. Settings read their current values so the inverse restores
 //! exactly them; objects we create carry `comment=tik:<kind>:<key>`.
+//!
+//! Port lock (`lock-port`) is two bridge filter rules tagged `tik:portlock:<port>`: frames entering the port
+//! from any other source MAC are dropped in `forward` (to other bridge ports) and `input` (to the router,
+//! which also covers routed traffic: it is addressed to the bridge MAC). Bridge filter, not `learn=no` and
+//! static hosts, so the port's own settings stay untouched and the undo is just removing two rules.
 //! ponytail: tikontrol can't see which port its own session enters through, so every change that can cut
 //! a port off is High risk with a "your management port" warning; detect the ingress port if this bites.
 
-use super::networks::{ifname, print, remove, truthy};
-use crate::apply::{plan, yn, Op, Plan, Risk};
+use super::networks::{first_rule, ifname, print, remove, truthy};
+use crate::apply::{norm_mac, plan, yn, Op, Plan, Risk};
 use crate::ros::conn::{Router, Row};
 use serde::Deserialize;
 
@@ -21,6 +26,8 @@ const BRIDGE: &str = "/interface/bridge";
 const BPORT: &str = "/interface/bridge/port";
 const DOT1X: &str = "/interface/dot1x/server";
 const DISCOVERY: &str = "/ip/neighbor/discovery-settings";
+const BHOST: &str = "/interface/bridge/host";
+const BFILTER: &str = "/interface/bridge/filter";
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
@@ -35,13 +42,15 @@ enum P {
     AddDot1xPort { interface: String },
     RemoveDot1xPort { interface: String },
     SetDiscovery { interface_list: String, #[serde(default)] protocols: Option<Vec<String>>, #[serde(default)] voice_vlan: Option<u16> },
+    LockPort { interface: String, mac: String },
+    UnlockPort { interface: String },
 }
 
 fn lacp() -> String {
     "802.3ad".into()
 }
 
-pub const KINDS: &[&str] = &["set-port-mirror", "remove-port-mirror", "create-bond", "remove-bond", "set-bridge-stp", "set-port-stp", "set-storm-rate", "add-dot1x-port", "remove-dot1x-port", "set-discovery"];
+pub const KINDS: &[&str] = &["set-port-mirror", "remove-port-mirror", "create-bond", "remove-bond", "set-bridge-stp", "set-port-stp", "set-storm-rate", "add-dot1x-port", "remove-dot1x-port", "set-discovery", "lock-port", "unlock-port"];
 const BOND_MODES: &[&str] = &["802.3ad", "active-backup", "balance-rr", "balance-xor", "balance-tlb", "balance-alb", "broadcast"];
 const STP_MODES: &[&str] = &["none", "stp", "rstp", "mstp"];
 const EDGE: &[&str] = &["auto", "yes", "no", "no-discover", "yes-discover"];
@@ -277,7 +286,80 @@ fn build(i: &P, r: &mut dyn Router) -> Result<Plan, String> {
             p.warnings.push("WinBox finds the router by MNDP: turning discovery off on the LAN only hides it from the neighbour list, access stays.".into());
             p
         }
+        LockPort { interface, mac } => {
+            let ifn = ether(r, interface)?;
+            let mac = norm_mac(mac)?;
+            if print(r, BPORT, &["interface"], Some(("interface", &ifn)))?.is_empty() {
+                return Err(format!("{ifn} is not a bridge port: only LAN ports in a bridge can be locked"));
+            }
+            let c = format!("tik:portlock:{ifn}");
+            if !print(r, BFILTER, &[".id"], Some(("comment", &c)))?.is_empty() {
+                return Err(format!("{ifn} is already locked: unlock it first"));
+            }
+            // lock only to the one device the bridge sees on the port now, and never to an absent one (that cuts off
+            // the one that is there). This is not proof there is nothing else: the bridge host table only lists hosts
+            // that sent frames recently, so a quiet device behind an unmanaged switch can be missing (see the warning)
+            let seen: Vec<String> = print(r, BHOST, &["mac-address", "on-interface", "local"], Some(("on-interface", &ifn)))?
+                .iter()
+                .filter(|h| h.get("on-interface") == Some(&ifn) && !truthy(h.get("local")))
+                .filter_map(|h| h.get("mac-address").map(|m| m.to_ascii_uppercase()))
+                .collect();
+            if seen.is_empty() || seen.iter().any(|m| *m != mac) {
+                return Err(format!("{ifn} can only be locked to the one device the router sees on it now ({} seen)", seen.len()));
+            }
+            let mut ops = vec![];
+            for chain in ["forward", "input"] {
+                let mut a = vec![("chain", chain.to_string()), ("in-interface", ifn.clone()), ("src-mac-address", format!("!{mac}/FF:FF:FF:FF:FF:FF")), ("action", "drop".into())];
+                if let Some(id) = first_rule(r, BFILTER, chain)? {
+                    a.push(("place-before", id));
+                }
+                a.push(("comment", c.clone()));
+                ops.push(Op::add(BFILTER, a));
+            }
+            let mut p = plan(format!("Lock {ifn} to {mac}"), Risk::High, ops, vec![remove(BFILTER, &c)]);
+            p.warnings.push(mgmt(&ifn));
+            p.warnings.push(format!("If {ifn} leads to a switch, every other device behind it is cut off too: the router only lists devices that were active recently, so a quiet one behind an unmanaged switch may not show up here."));
+            p.warnings.push(format!("Any other device plugged into {ifn} gets no network at all (no address, no internet, no LAN), also a switch or access point you add later."));
+            p.warnings.push("A MAC address can be copied: this stops mistakes and casual plugging-in, not a determined attacker (that needs 802.1X).".into());
+            p.warnings.push("Bridge filters only see traffic the CPU handles: on ports with hardware offloading, traffic switched between two local ports can bypass the lock; traffic to the router and the internet cannot.".into());
+            p
+        }
+        UnlockPort { interface } => {
+            let ifn = ifname(interface)?;
+            let c = format!("tik:portlock:{ifn}");
+            let undo = rebuild_on_top(r, &c)?;
+            if undo.is_empty() {
+                return Err(format!("{ifn} is not locked by tikontrol"));
+            }
+            plan(format!("Unlock {ifn}"), Risk::Low, vec![remove(BFILTER, &c)], undo)
+        }
     })
+}
+
+/// The inverse of removing the port lock rules tagged `c`: each re-created at the top of its chain, where lock-port
+/// put it (at the end, an earlier accept rule would let other devices through). One print of the whole (short) table.
+fn rebuild_on_top(r: &mut dyn Router, c: &str) -> Result<Vec<Op>, String> {
+    const FIELDS: [&str; 4] = ["chain", "in-interface", "src-mac-address", "action"];
+    let rows = print(r, BFILTER, &[".id", "comment", "chain", "in-interface", "src-mac-address", "action"], None)?;
+    let ours = |x: &Row| x.get("comment").is_some_and(|v| v == c);
+    Ok(rows
+        .iter()
+        .filter(|x| ours(x))
+        .map(|row| {
+            let chain = row.get("chain");
+            let mut a: Vec<(&'static str, String)> = FIELDS.iter().filter_map(|k| row.get(*k).filter(|v| !v.is_empty()).map(|v| (*k, v.clone()))).collect();
+            // the first other rule of the chain; another tikontrol rule by its tag, since it may get a new .id first
+            let first = rows.iter().find(|x| !ours(x) && x.get("chain") == chain);
+            if let Some((k, v)) = first.and_then(|x| match x.get("comment") {
+                Some(t) if t.starts_with("tik:") => Some((crate::apply::PLACE_BEFORE_TAG, t.clone())),
+                _ => x.get(".id").map(|id| ("place-before", id.clone())),
+            }) {
+                a.push((k, v));
+            }
+            a.push(("comment", c.to_string()));
+            Op::add(BFILTER, a)
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -332,5 +414,71 @@ mod tests {
             assert!(go(bad.clone(), &mut f).is_err(), "{bad}");
         }
         assert!(compile(&json!({"kind":"reboot"}), &mut f).is_none());
+    }
+
+    #[test]
+    fn port_lock_compiles_undoes_and_refuses_unsafe_locks() {
+        let go = |v: serde_json::Value, f: &mut Fake| compile(&v, f).expect("own kind");
+        let mut f = Fake::default();
+        f.answers.insert("/interface/ethernet/print".into(), Ok(vec![row(&[("name", "ether3")])]));
+        f.answers.insert("/interface/bridge/port/print".into(), Ok(vec![row(&[("interface", "ether3")])]));
+        f.answers.insert("/interface/bridge/host/print".into(), Ok(vec![row(&[("mac-address", "02:00:00:00:00:0A"), ("on-interface", "ether3"), ("local", "false")]), row(&[("mac-address", "02:00:00:00:00:01"), ("on-interface", "ether3"), ("local", "true")])]));
+        f.answers.insert("/interface/bridge/filter/print".into(), Ok(vec![]));
+        let lock = json!({"kind":"lock-port","interface":"ether3","mac":"02-00-00-00-00-0a"});
+        let p = go(lock.clone(), &mut f).unwrap();
+        assert_eq!(p.risk, Risk::High);
+        assert!(p.warnings.iter().any(|w| w.contains("reaches the router through ether3")));
+        assert!(p.warnings.iter().any(|w| w.contains("unmanaged switch")));
+        assert_eq!(p.cli(), [
+            r#"/interface/bridge/filter/add chain=forward in-interface=ether3 src-mac-address="!02:00:00:00:00:0A/FF:FF:FF:FF:FF:FF" action=drop comment=tik:portlock:ether3"#,
+            r#"/interface/bridge/filter/add chain=input in-interface=ether3 src-mac-address="!02:00:00:00:00:0A/FF:FF:FF:FF:FF:FF" action=drop comment=tik:portlock:ether3"#,
+        ]);
+        assert_eq!(p.undo_cli(), [r#"/interface/bridge/filter/remove [find comment="tik:portlock:ether3"]"#]);
+        assert!(p.warnings.iter().any(|w| w.contains("gets no network")));
+        assert!(crate::apply::revert_script("l1", &p).is_ok());
+
+        // already locked (the fake answers the tag lookup with a row)
+        f.answers.insert("/interface/bridge/filter/print".into(), Ok(vec![row(&[(".id", "*3")])]));
+        assert!(go(lock.clone(), &mut f).unwrap_err().contains("already locked"));
+        f.answers.insert("/interface/bridge/filter/print".into(), Ok(vec![]));
+
+        // unlock re-creates exactly the two rules, each back at the top of its chain (another port's lock by its tag)
+        let mut u = Fake::default();
+        let c = ("comment", "tik:portlock:ether3");
+        u.answers.insert("/interface/bridge/filter/print".into(), Ok(vec![
+            row(&[(".id", "*1"), ("chain", "forward"), ("in-interface", "ether3"), ("src-mac-address", "!02:00:00:00:00:0A/FF:FF:FF:FF:FF:FF"), ("action", "drop"), c]),
+            row(&[(".id", "*2"), ("chain", "input"), ("in-interface", "ether3"), ("src-mac-address", "!02:00:00:00:00:0A/FF:FF:FF:FF:FF:FF"), ("action", "drop"), c]),
+            row(&[(".id", "*7"), ("chain", "forward"), ("action", "accept")]),
+            row(&[(".id", "*8"), ("chain", "input"), ("in-interface", "ether4"), ("action", "drop"), ("comment", "tik:portlock:ether4")]),
+            row(&[(".id", "*9"), ("chain", "input"), ("action", "accept")]),
+        ]));
+        let p = go(json!({"kind":"unlock-port","interface":"ether3"}), &mut u).unwrap();
+        assert_eq!(p.risk, Risk::Low);
+        assert_eq!(p.cli(), [r#"/interface/bridge/filter/remove [find comment="tik:portlock:ether3"]"#]);
+        assert_eq!(p.undo_cli(), [
+            r#"/interface/bridge/filter/add chain=forward in-interface=ether3 src-mac-address="!02:00:00:00:00:0A/FF:FF:FF:FF:FF:FF" action=drop place-before=*7 comment=tik:portlock:ether3"#,
+            r#"/interface/bridge/filter/add chain=input in-interface=ether3 src-mac-address="!02:00:00:00:00:0A/FF:FF:FF:FF:FF:FF" action=drop place-before=[:pick [/interface/bridge/filter/find comment="tik:portlock:ether4"] 0] comment=tik:portlock:ether3"#,
+        ]);
+        assert!(crate::apply::revert_script("u1", &p).is_ok());
+        assert!(go(json!({"kind":"unlock-port","interface":"ether3"}), &mut Fake::default()).unwrap_err().contains("not locked"));
+
+        // a second device on the port (a switch behind it), a device that isn't there, or no bridge port: refused
+        let mut two = Fake { answers: f.answers.clone(), ..Default::default() };
+        two.answers.insert("/interface/bridge/host/print".into(), Ok(vec![row(&[("mac-address", "02:00:00:00:00:0A"), ("on-interface", "ether3")]), row(&[("mac-address", "02:00:00:00:00:0B"), ("on-interface", "ether3")])]));
+        assert!(go(lock.clone(), &mut two).unwrap_err().contains("2 seen"));
+        assert!(go(json!({"kind":"lock-port","interface":"ether3","mac":"02:00:00:00:00:0C"}), &mut f).is_err());
+        let mut nb = Fake::default();
+        nb.answers.insert("/interface/ethernet/print".into(), Ok(vec![row(&[("name", "ether1")])]));
+        assert!(go(json!({"kind":"lock-port","interface":"ether1","mac":"02:00:00:00:00:0A"}), &mut nb).unwrap_err().contains("not a bridge port"));
+        for bad in [
+            json!({"kind":"lock-port","interface":"ether3\"; /system/reboot","mac":"02:00:00:00:00:0A"}),
+            json!({"kind":"lock-port","interface":"ether3","mac":"02:00:00:00:00:0A\" action=accept"}),
+            json!({"kind":"lock-port","interface":"ether3","mac":"nope"}),
+            json!({"kind":"lock-port","interface":"ether3"}),
+            json!({"kind":"lock-port","interface":"ether3","mac":"02:00:00:00:00:0A","action":"accept"}),
+            json!({"kind":"unlock-port","interface":"ether3 x"}),
+        ] {
+            assert!(go(bad.clone(), &mut f).is_err(), "{bad}");
+        }
     }
 }

@@ -4,7 +4,8 @@
 
 /** A suggested change the UI can send through Safe apply (the server validates it again). */
 export type Fix = { label: string; title: string; intent: { kind: string; [k: string]: unknown } }
-export type Insight = { level: 'ok' | 'warn' | 'bad'; title: string; detail: string; ros: string; href?: string; fix?: Fix }
+/** `info`: worth knowing, nothing is wrong (IPv6 not set up). */
+export type Insight = { level: 'ok' | 'info' | 'warn' | 'bad'; title: string; detail: string; ros: string; href?: string; fix?: Fix }
 
 const on = (v: unknown) => v === true || v === 'true' || v === 'yes'
 const off = (r: any) => on(r?.disabled)
@@ -102,7 +103,7 @@ export function securityAudit(raw: any): Insight[] {
     detail: `You run ${installed} on the ${str(u.channel) || 'stable'} channel. Updates fix security holes: read the changelog and take a backup before upgrading.`,
     ros: '/system/package/update/check-for-updates',
   })
-  const rank = { bad: 0, warn: 1, ok: 2 }
+  const rank = { bad: 0, warn: 1, info: 2, ok: 3 }
   return out.sort((a, b) => rank[a.level] - rank[b.level])
 }
 

@@ -9,6 +9,8 @@ import { catOf, guessDevice, identOn, isPrivateMac, makerOf, type Kind } from '.
 import { guestTest } from './guest'
 import { securityAudit, type Insight } from './security'
 import { uplinkOf } from './topology'
+import { ipv6Status } from './ipv6'
+import { resilience as resilienceOf } from './resilience'
 export type { Kind, Insight }
 
 const files = import.meta.glob('./*.json', { eager: true, import: 'default' }) as Record<string, any>
@@ -245,6 +247,8 @@ const audit = securityAudit(raw)
 const memPct = (1 - router.memFree / router.memTotal) * 100
 const flappers = clients.filter((c) => c.roams >= 4)
 const adlist = (raw.adlist ?? [])[0]
+// IPv6 readiness (lib/ipv6.ts): only for a gateway; a switch or AP behind another router gets IPv6 from it
+const v6 = behind ? undefined : ipv6Status(raw)
 
 const insights: Insight[] = [
   ...(audit.length ? audit : [{ level: 'ok' as const, title: 'No security issues found', detail: 'Management services, DNS, users, UPnP and RouterOS version look fine.', ros: '/ip/service/print' }]),
@@ -260,7 +264,12 @@ const insights: Insight[] = [
   ...(router.firmware && router.firmwareUpgrade && router.firmware !== router.firmwareUpgrade
     ? [{ level: 'warn' as const, title: 'RouterBOOT upgrade pending', detail: `Firmware ${router.firmware} → ${router.firmwareUpgrade} is ready and applies on next reboot.`, ros: '/system/routerboard/upgrade' }]
     : []),
+  ...(v6 && v6.state !== 'ok'
+    ? [{ level: v6.state === 'no-prefix' ? 'warn' as const : 'info' as const, title: v6.title, detail: v6.detail, ros: '/ipv6/settings/print; /ipv6/dhcp-client/print; /ipv6/address/print', href: '#/settings/internet' }]
+    : []),
 ]
+// Resilience score (lib/resilience.ts): single points of failure on the ISP, power, backup and gateway side
+const resilience = resilienceOf(raw)
 
 // ---------- radios (monitor; order matches the print order, src/server/src/ros/queries.rs) ----------
 const radios = wifi.map((w, i) => {
@@ -300,7 +309,7 @@ const connectivity = [
   { name: 'DNS', pct: internet.latency.some((l) => l.ms != null) ? 100 : 0 },
 ]
 const adblock = (raw.adlist ?? []).filter((a: any) => !a.disabled).reduce((s: { names: number; hits: number }, a: any) => ({ names: s.names + a['name-count'], hits: s.hits + a['match-count'] }), { names: 0, hits: 0 })
-return { raw, hw, clients, offline, ports, router, internet, ssids, events, insights, radios, wifiTech, connectivity, adblock, neighbors }
+return { raw, hw, clients, offline, ports, router, internet, ssids, events, insights, radios, wifiTech, connectivity, adblock, neighbors, resilience }
 }
 
 type Built = ReturnType<typeof build>
@@ -308,9 +317,9 @@ type Built = ReturnType<typeof build>
 export let raw: any, hw: Built['hw'], clients: Built['clients'], offline: Built['offline'], ports: Built['ports'],
   router: Built['router'], internet: Built['internet'], ssids: Built['ssids'], events: Built['events'],
   insights: Built['insights'], radios: Built['radios'], wifiTech: Built['wifiTech'], connectivity: Built['connectivity'],
-  adblock: Built['adblock'], neighbors: Built['neighbors']
+  adblock: Built['adblock'], neighbors: Built['neighbors'], resilience: Built['resilience']
 export function load(snapshot: any) {
-  ;({ raw, hw, clients, offline, ports, router, internet, ssids, events, insights, radios, wifiTech, connectivity, adblock, neighbors } = build(normalizeWifi(snapshot)))
+  ;({ raw, hw, clients, offline, ports, router, internet, ssids, events, insights, radios, wifiTech, connectivity, adblock, neighbors, resilience } = build(normalizeWifi(snapshot)))
 }
 identOn.v = isBackend ? preload.disc?.ident !== false : localStorage.getItem('tik.ident') !== 'false'
 load(preload.snapshot ?? (simulated ? simulateBe3(files['./sample.json']) : files['./snapshot.json'] ?? files['./sample.json']))

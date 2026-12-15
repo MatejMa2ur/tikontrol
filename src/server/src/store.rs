@@ -140,6 +140,10 @@ pub struct Prefs {
     pub aliases: BTreeMap<String, String>,
     pub icons: BTreeMap<String, String>,
     pub notes: BTreeMap<String, String>,
+    /// short labels per client (MAC -> tags) for filtering and search
+    pub tags: BTreeMap<String, Vec<String>>,
+    /// a small uploaded picture per client (MAC -> PNG/JPEG/WebP data URL, downscaled in the browser)
+    pub photos: BTreeMap<String, String>,
     pub groups: Vec<serde_json::Value>,
     /// hidden clients (MACs)
     pub hidden: Vec<String>,
@@ -159,6 +163,8 @@ impl Default for Prefs {
             aliases: Default::default(),
             icons: Default::default(),
             notes: Default::default(),
+            tags: Default::default(),
+            photos: Default::default(),
             groups: Default::default(),
             hidden: Default::default(),
             card_order: Default::default(),

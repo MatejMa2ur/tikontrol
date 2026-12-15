@@ -2,7 +2,8 @@
   import { keep, kept } from '../lib/keep'
   import { clients, raw, bytes, bps, hw, router, isBackend } from '../lib/data'
   import { api } from '../lib/backend'
-  import { live, displayName, iconOf, activity } from '../lib/live.svelte'
+  import { live, displayName, activity } from '../lib/live.svelte'
+  import ClientIcon from '../lib/ClientIcon.svelte'
   import { review } from '../lib/apply.svelte'
   import Icon from '../lib/Icon.svelte'
   import Tabs from '../lib/ui/Tabs.svelte'
@@ -163,7 +164,7 @@
     <Section title="Traffic since connect" desc="Total bytes since each client connected (Wi-Fi counters; wired clients need kid-control accounting)." ros={hw.wifiPackage === 'wifi' ? '/interface/wifi/registration-table/print; /ip/kid-control/device/print stats' : '/interface/wireless/registration-table/print; /ip/kid-control/device/print stats'}>
       {#each byClient as { c, total }}
         <a class="bar-row" href="#/clients/{c.mac}">
-          <span class="row who"><Icon name={iconOf(c)} size={14} /> {displayName(c)}</span>
+          <span class="row who"><span class="pic"><ClientIcon client={c} size={14} /></span> {displayName(c)}</span>
           <span class="track"><i class="d" style="width:{(c.bytesDown / maxTotal) * 100}%"></i><i class="u" style="width:{(c.bytesUp / maxTotal) * 100}%"></i></span>
           <span class="mono small">{total ? bytes(total) : '—'}</span>
           <span class="mono small muted">{bps(live.rate[c.mac]?.rx ?? 0)}</span>
@@ -256,4 +257,5 @@
   .link { background: none; border: 0; padding: 0; color: var(--text); cursor: pointer; text-align: left; }
   .link:hover { text-decoration: underline; }
   .sub td { padding-top: 2px; padding-bottom: 2px; }
+  .pic { display: inline-flex; width: 14px; height: 14px; border-radius: 3px; overflow: hidden; }
 </style>

@@ -1,7 +1,8 @@
 <script lang="ts">
   import { keep, kept } from '../lib/keep'
   import { clients, offline, isBackend, raw, subtitle, signalQuality, bps, dur, type Client } from '../lib/data'
-  import { live, prefs, displayName, iconOf } from '../lib/live.svelte'
+  import { live, prefs, displayName, iconOf, tagsOf } from '../lib/live.svelte'
+  import ClientIcon from '../lib/ClientIcon.svelte'
   import { review, type Intent } from '../lib/apply.svelte'
   import Tabs from '../lib/ui/Tabs.svelte'
   import { poolUsage, ip4, span } from '../lib/pool'
@@ -40,6 +41,9 @@
   let newGroup = $state('')
   let filter = $state<'all' | 'wifi' | 'wired' | 'guest'>(kept('clients.filter', 'all'))
   let q = $state(kept('clients.q', ''))
+  // tag filter ('' = any); tags are the user's own labels from prefs.tags
+  let tag = $state(kept('clients.tag', ''))
+  const allTags = $derived([...new Set(Object.values(prefs.tags).flat())].sort((a, b) => a.localeCompare(b)))
   let sort = $state<{ key: string; dir: 1 | -1 }>(kept('clients.sort', { key: 'name', dir: 1 }))
 
   const keyOf: Record<string, (c: Client) => string | number> = {
@@ -55,7 +59,8 @@
   const rows = $derived(
     online
       .filter((c) => filter === 'all' || (filter === 'guest' ? c.guest : (filter === 'wifi') === !c.wired))
-      .filter((c) => !q || `${displayName(c)} ${c.ip} ${c.mac} ${c.vendor ?? ''} ${c.type ?? ''} ${c.os ?? ''} ${c.hostname ?? ''}`.toLowerCase().includes(q.toLowerCase()))
+      .filter((c) => !tag || tagsOf(c.mac).includes(tag))
+      .filter((c) => !q || `${displayName(c)} ${c.ip} ${c.mac} ${c.vendor ?? ''} ${c.type ?? ''} ${c.os ?? ''} ${c.hostname ?? ''} ${tagsOf(c.mac).join(' ')}`.toLowerCase().includes(q.toLowerCase()))
       .sort((a, b) => (keyOf[sort.key](a) > keyOf[sort.key](b) ? 1 : -1) * sort.dir),
   )
   const sortBy = (key: string) => (sort = { key, dir: sort.key === key ? (-sort.dir as 1 | -1) : 1 })
@@ -129,7 +134,7 @@
     await loadDiscovery()
   }
   const counts = $derived({ all: online.length, wifi: online.filter((c) => !c.wired).length, wired: online.filter((c) => c.wired).length, guest: online.filter((c) => c.guest).length })
-  $effect(() => { keep('clients.filter', filter); keep('clients.sort', sort); keep('clients.q', q) })
+  $effect(() => { keep('clients.filter', filter); keep('clients.sort', sort); keep('clients.q', q); keep('clients.tag', tag) })
 </script>
 
 <div class="grid">
@@ -143,7 +148,8 @@
           <button class:on={filter === f} onclick={() => (filter = f)}>{f === 'all' ? 'All' : f === 'wifi' ? 'WiFi' : f === 'wired' ? 'Wired' : 'Guests'} {counts[f]}</button>
         {/each}
       </div>
-      <input type="search" placeholder="Search name, IP, MAC…" bind:value={q} />
+      {#if allTags.length || tag}<select bind:value={tag} aria-label="Filter by tag"><option value="">All tags</option>{#each allTags as t}<option value={t}>{t}</option>{/each}{#if tag && !allTags.includes(tag)}<option value={tag}>{tag}</option>{/if}</select>{/if}
+      <input type="search" placeholder="Search name, IP, MAC, tag…" aria-label="Search clients" bind:value={q} />
       {#if isAdmin && disc.ident}<button class="btn" disabled={disc.running || disc.wait > 0} onclick={discover} title="Asks devices on your LAN over mDNS and SSDP; nothing leaves your network">{disc.running ? 'Asking…' : 'Identify clients'}</button>{/if}
     </div>
   </div>
@@ -167,9 +173,9 @@
           <tr onclick={() => (location.hash = `#/clients/${c.mac}`)} class:sel={c.mac === selected}>
             <td>
               <div class="row">
-                <div class="icon-box"><Icon name={iconOf(id)} /></div>
+                <div class="icon-box"><ClientIcon client={id} /></div>
                 <div>
-                  <a class="name plain" href="#/clients/{c.mac}">{displayName(id)}</a>
+                  <a class="name plain" href="#/clients/{c.mac}">{displayName(id)}</a>{#each tagsOf(c.mac) as t}<span class="pill tiny tag">{t}</span>{/each}
                   <div class="muted small">{subtitle(id, displayName(id))}</div>
                 </div>
               </div>
@@ -190,7 +196,7 @@
             <td class="num muted">{dur(c.uptimeS)}</td>
           </tr>
         {:else}
-          <tr class="nohover"><td colspan="6" class="muted">{q || filter !== 'all' ? 'No client matches.' : 'No clients online right now. Devices seen before are under Offline.'}</td></tr>
+          <tr class="nohover"><td colspan="6" class="muted">{q || tag || filter !== 'all' ? 'No client matches.' : 'No clients online right now. Devices seen before are under Offline.'}</td></tr>
         {/each}
       </tbody>
     </table>
@@ -231,7 +237,7 @@
         <thead><tr><th>Device</th><th>IP address</th><th>Last state</th><th></th></tr></thead>
         <tbody>
           {#each offlineRows as o}
-            <tr class="nohover"><td class="row"><span class="icon-box"><Icon name="unknown" /></span><span class="mono">{o.mac}</span></td><td class="mono">{o.ip}</td><td class="muted">{o.seen}</td>
+            <tr class="nohover"><td class="row"><span class="icon-box"><ClientIcon client={{ mac: o.mac, kind: 'unknown' }} /></span><span class="mono">{o.mac}</span></td><td class="mono">{o.ip}</td><td class="muted">{o.seen}</td>
               <td class="r"><button class="btn" onclick={() => review('Forget device', [`/ip/arp/remove [find mac-address=${o.mac}]`, `/ip/dhcp-server/lease/remove [find mac-address=${o.mac} dynamic]`], { kind: 'forget-client', mac: o.mac })}>Forget</button></td></tr>
           {:else}<tr><td colspan="4" class="muted">Nobody offline.</td></tr>{/each}
         </tbody>
@@ -298,6 +304,7 @@
   .confirm { margin-top: 10px; padding: 10px; border: 1px solid var(--warn); border-radius: 8px; }
   .confirm p { margin: 0 0 8px; }
   .tiny { margin-left: 6px; font-size: 10.5px; padding: 0 6px; }
+  .tag { color: var(--text); }
   input[type='search'] { width: 240px; }
   @media (max-width: 700px) { th:nth-child(2), td:nth-child(2), th:nth-child(6), td:nth-child(6) { display: none; } input[type='search'] { width: 140px; } }
 </style>

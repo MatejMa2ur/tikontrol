@@ -1,10 +1,12 @@
 <script lang="ts">
   import { keep, kept } from '../lib/keep'
   import { untrack, onMount } from 'svelte'
-  import { subtitle, signalQuality, bps, bytes, dur, events, isBackend, whyBand, raw, type Client } from '../lib/data'
+  import { subtitle, signalQuality, bps, bytes, dur, events, clients, isBackend, whyBand, raw, type Client } from '../lib/data'
   import type { Intent } from '../lib/apply.svelte'
   import { api } from '../lib/backend'
-  import { live, prefs, displayName, iconOf } from '../lib/live.svelte'
+  import { live, prefs, prefsSave, displayName, iconOf, tagsOf, sharedSize, PREFS_MAX } from '../lib/live.svelte'
+  import { timeline, only, FILTERS, type Filter, type Kind } from '../lib/timeline'
+  import ClientIcon from '../lib/ClientIcon.svelte'
   import { review } from '../lib/apply.svelte'
   import { trafficDraft } from './settings/Security.svelte'
   import { heardFrom, identity, saidBy, SOURCES } from '../lib/discovery.svelte'
@@ -21,7 +23,7 @@
     panel.focus()
     return () => { if (back?.isConnected) back.focus() }
   })
-  let tab = $state<'overview' | 'insights' | 'settings'>(kept('client.tab', 'overview'))
+  let tab = $state<'overview' | 'insights' | 'timeline' | 'settings'>(kept('client.tab', 'overview'))
   let editing = $state(false)
   let draft = $state('')
 
@@ -73,12 +75,14 @@
   const max = $derived(Math.max(...pts, 1))
 
   // stored hourly bytes from the server: [unix hour, down, up]
-  let hours = $state<[number, number, number][]>([])
-  // roaming history: joins from the router log, plus "roamed from X to Y" the server saw in the registration table
-  let stored = $state<{ t: number; text: string }[]>([])
+  let allHours = $state<[number, number, number][]>([])
+  const hours = $derived(allHours.slice(-24))
+  // events the server stored for this MAC; roaming history uses the WiFi ones ("roamed from X to Y" seen in the registration table)
+  let storedAll = $state<{ t: number; cat: string; level?: string; text: string }[]>([])
+  const stored = $derived(storedAll.filter((e) => e.cat === 'WiFi'))
   // first/last time the server saw this MAC
   let seen = $state<{ first: number; last: number } | null>(null)
-  if (isBackend) api<{ hours: [number, number, number][]; seen?: { first: number; last: number } | null; events?: { t: number; cat: string; text: string }[] }>(`/history/client?mac=${encodeURIComponent(untrack(() => c.mac))}`).then((h) => { hours = (h?.hours ?? []).slice(-24); seen = h?.seen ?? null; stored = (h?.events ?? []).filter((e) => e.cat === 'WiFi') }).catch(() => {})
+  if (isBackend) api<{ hours: [number, number, number][]; seen?: { first: number; last: number } | null; events?: { t: number; cat: string; level?: string; text: string }[] }>(`/history/client?mac=${encodeURIComponent(untrack(() => c.mac))}`).then((h) => { allHours = Array.isArray(h?.hours) ? h.hours : []; seen = h?.seen ?? null; storedAll = Array.isArray(h?.events) ? h.events : [] }).catch(() => {})
   const when = (t: number) => new Date(t * 1000).toLocaleString()
   const hhmm = (t: number) => new Date(t * 1000).toTimeString().slice(0, 5)
   const roams = $derived([
@@ -120,8 +124,81 @@
       intent: { kind: 'wifi-signal-range', package: r.pkg, interface: r.name, min: minSig } })
     return out
   })
+  // ---------- tags (prefs.tags; the server allows 8 per client of 1-24 printable characters) ----------
+  let tagDraft = $state('')
+  let tagErr = $state('')
+  const allTags = $derived([...new Set(Object.values(prefs.tags).flat())].sort())
+  function addTag() {
+    const t = tagDraft.trim().replace(/\s+/g, ' ')
+    tagErr = ''
+    if (!t) return
+    const cur = tagsOf(c.mac)
+    if (/\p{C}/u.test(t)) tagErr = 'Use letters, digits, spaces and punctuation only.'
+    else if ([...t].length > 24) tagErr = 'A tag is at most 24 characters.'
+    else if (!cur.includes(t) && cur.length >= 8) tagErr = 'At most 8 tags per device.'
+    if (tagErr) return
+    if (!cur.includes(t)) prefs.tags[c.mac] = [...cur, t]
+    tagDraft = ''
+  }
+  function removeTag(t: string) {
+    const rest = tagsOf(c.mac).filter((x) => x !== t)
+    if (rest.length) prefs.tags[c.mac] = rest
+    else delete prefs.tags[c.mac]
+  }
+
+  // ---------- picture (prefs.photos): scaled to 64x64 here, nothing leaves the browser except to our server ----------
+  let photoErr = $state('')
+  const PHOTO_MAX = 12 * 1024 // decoded bytes, checked again by the server (api.rs photo_ok)
+  const decoded = (url: string) => Math.floor(((url.length - url.indexOf(',') - 1) * 3) / 4)
+  async function pickPhoto(e: Event) {
+    const input = e.target as HTMLInputElement
+    const f = input.files?.[0]
+    input.value = ''
+    photoErr = ''
+    if (!f) return
+    if (!/^image\/(png|jpeg|webp)$/.test(f.type)) { photoErr = 'Choose a PNG, JPEG or WebP picture.'; return }
+    try {
+      const bmp = await createImageBitmap(f)
+      const cv = document.createElement('canvas')
+      cv.width = cv.height = 64
+      const g = cv.getContext('2d')!
+      const side = Math.min(bmp.width, bmp.height) // centre square crop
+      const draw = () => g.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, 64, 64)
+      draw()
+      let url = cv.toDataURL('image/webp', 0.82)
+      // browsers without a WebP encoder return PNG; a PNG photo can be too big, then JPEG on white
+      if (!url.startsWith('data:image/webp') && decoded(url) > PHOTO_MAX) { g.fillStyle = '#fff'; g.fillRect(0, 0, 64, 64); draw(); url = cv.toDataURL('image/jpeg', 0.85) }
+      bmp.close()
+      if (!/^data:image\/(png|jpeg|webp);base64,/.test(url) || decoded(url) > PHOTO_MAX) { photoErr = 'This picture could not be made small enough.'; return }
+      if (sharedSize() - (prefs.photos[c.mac]?.length ?? 0) + url.length > PREFS_MAX - 8000) { photoErr = 'No room for another picture: names, notes, tags and pictures share about 200 KB. Remove a picture from another device first.'; return }
+      prefs.photos[c.mac] = url
+    } catch { photoErr = 'This file could not be read as a picture.' }
+  }
+
+  // ---------- timeline (lib/timeline.ts) ----------
+  // top destinations of this client's address from the flow collector, when it runs
+  let flowDest = $state<{ ip: string; bytes: number; name: string | null }[]>([])
+  let flowsSince = $state<number | undefined>()
+  $effect(() => {
+    if (!isBackend || tab !== 'timeline') return
+    api<{ since?: number; talkers?: { ip: string; destinations?: { ip: string; bytes: number; name: string | null }[] }[] }>('/flows')
+      .then((f) => { flowDest = f?.talkers?.find((x) => x.ip === c.ip)?.destinations ?? []; flowsSince = f?.since }).catch(() => {})
+  })
+  let tlFilter = $state<Filter[]>(((v: unknown) => (Array.isArray(v) ? v.filter((f): f is Filter => Object.hasOwn(FILTERS, f)) : []))(kept<unknown>('client.tlFilter', [])))
+  const days = $derived(timeline({ mac: c.mac, online: c.online, clients, events, bandLog: c.bandLog, stored: storedAll, seen, hours: allHours, destinations: flowDest, flowsSince }))
+  const shownDays = $derived(only(days, tlFilter))
+  const toggleFilter = (f: Filter) => (tlFilter = tlFilter.includes(f) ? tlFilter.filter((x) => x !== f) : [...tlFilter, f])
+  const KIND_ICON: Record<Kind, string> = { join: 'wifi', leave: 'close', roam: 'route', seen: 'pin', traffic: 'traffic', apps: 'globe', event: 'events' }
+  const KIND_LABEL: Record<Kind, string> = { join: 'Joined', leave: 'Left', roam: 'Roamed', seen: 'Seen', traffic: 'Traffic', apps: 'Destinations', event: 'Log' }
+  function dayLabel(day: string) {
+    const [y, m, d] = day.split('-').map(Number)
+    const date = new Date(y, m - 1, d), today = new Date()
+    const diff = Math.round((new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime() - date.getTime()) / 86_400_000)
+    return diff === 0 ? 'Today' : diff === 1 ? 'Yesterday' : date.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: date.getFullYear() === today.getFullYear() ? undefined : 'numeric' })
+  }
+
   const area = $derived(`0,60 ${pts.map((v, i) => `${(i / 47) * 300},${60 - (v / max) * 56}`).join(' ')} 300,60`)
-  $effect(() => { keep('client.tab', tab) })
+  $effect(() => { keep('client.tab', tab); keep('client.tlFilter', tlFilter) })
 </script>
 
 <!-- a dialog opened from the panel closes first; one Esc closes one layer -->
@@ -130,7 +207,7 @@
 <aside class="side-panel" aria-label="Client details" tabindex="-1" bind:this={panel}>
   <header class="row between">
     <div class="row">
-      <div class="icon-box lg"><Icon name={iconOf(me)} size={22} /></div>
+      <div class="icon-box lg"><ClientIcon client={me} size={22} /></div>
       <div>
         {#if editing}
           <!-- svelte-ignore a11y_autofocus -->
@@ -147,6 +224,7 @@
   <div class="seg tabs">
     <button class:on={tab === 'overview'} onclick={() => (tab = 'overview')}>Overview</button>
     <button class:on={tab === 'insights'} onclick={() => (tab = 'insights')}>Insights</button>
+    <button class:on={tab === 'timeline'} onclick={() => (tab = 'timeline')}>Timeline</button>
     <button class:on={tab === 'settings'} onclick={() => (tab = 'settings')}>Settings</button>
   </div>
 
@@ -193,6 +271,7 @@
       {#if lease?.['expires-after']}<dt>Lease renews</dt><dd>in {lease['expires-after']}</dd>{/if}
       {#if c.bytesDown || c.bytesUp}<dt>Total traffic</dt><dd>{bytes(c.bytesDown)} down · {bytes(c.bytesUp)} up</dd>{/if}
       {#if prefs.notes[c.mac]}<dt>Notes</dt><dd>{prefs.notes[c.mac]}</dd>{/if}
+      {#if tagsOf(c.mac).length}<dt>Tags</dt><dd class="tags">{#each tagsOf(c.mac) as t}<span class="pill">{t}</span>{/each}</dd>{/if}
     </dl>
     {#if said || heard}
       <section>
@@ -244,8 +323,52 @@
     {#each history as e}<div class="row small ev"><span class="muted mono">{e.time.slice(11, 16)}</span> {e.text}</div>
     {:else}<div class="muted small">Nothing recent.</div>{/each}
     {#if !isBackend}<p class="tiny muted">Traffic chart is simulated without the tikontrol server.</p>{/if}
+  {:else if tab === 'timeline'}
+    <div class="tl-filter" role="group" aria-label="Show in the timeline">
+      {#each Object.entries(FILTERS) as [k, f] (k)}
+        <button class="chip" aria-pressed={tlFilter.includes(k as Filter)} onclick={() => toggleFilter(k as Filter)}>{f.label}</button>
+      {/each}
+      {#if tlFilter.length}<button class="btn ghost small" onclick={() => (tlFilter = [])}>Show all</button>{/if}
+    </div>
+    {#each shownDays as d (d.day)}
+      <section class="tl-day" aria-label={dayLabel(d.day)}>
+        <h3 class="row between"><span>{dayLabel(d.day)}</span>{#if d.down + d.up}<span class="muted tiny">{bytes(d.down)} down · {bytes(d.up)} up</span>{/if}</h3>
+        <ol class="tl">
+          {#each d.entries as e, i (i)}
+            <li class="tl-row small" class:warn={e.level !== 'info'}>
+              <span class="muted mono">{hhmm(e.t)}</span>
+              <span class="tl-dot {e.kind}" title={KIND_LABEL[e.kind]}><Icon name={KIND_ICON[e.kind]} size={12} /></span>
+              <div>
+                <span class="sr">{KIND_LABEL[e.kind]}: </span>
+                {#if e.kind === 'traffic'}Busy hour: {bytes(e.down ?? 0)} down · {bytes(e.up ?? 0)} up{:else}{e.text}{/if}
+                {#if e.items}<ul class="dest">{#each e.items as it}<li><span class="said mono">{it.name}</span> <span class="muted">{bytes(it.bytes)}</span></li>{/each}</ul>{/if}
+              </div>
+            </li>
+          {/each}
+        </ol>
+      </section>
+    {:else}
+      <p class="muted small">{days.length ? 'Nothing of this type.' : 'Nothing recorded for this device yet.'}</p>
+    {/each}
+    <p class="tiny muted">From the router log{isBackend ? ', the history tikontrol stores and, when flows are on, the flow collector' : ''}. Times are in your time zone.</p>
   {:else}
+    {#if prefsSave.error}<p class="small bad err" role="alert">{prefsSave.error}</p>{/if}
     <Field label="Icon"><div class="icons">{#each KINDS as k}<button class="ico" class:on={iconOf(c) === k} onclick={() => (prefs.icons[c.mac] = k)} aria-label={k}><Icon name={k} size={15} /></button>{/each}</div></Field>
+    <Field label="Picture" help="Shown instead of the icon. Scaled to 64×64 in this browser and kept by tikontrol only.">
+      <span class="icon-box lg"><ClientIcon client={me} size={22} /></span>
+      <label class="btn"><Icon name="plus" size={14} /> {prefs.photos[c.mac] ? 'Replace' : 'Upload'}<input class="sr" type="file" accept="image/png,image/jpeg,image/webp" onchange={pickPhoto} aria-label="Upload a picture for {displayName(me)}" /></label>
+      {#if prefs.photos[c.mac]}<button class="btn ghost" onclick={() => { delete prefs.photos[c.mac]; photoErr = '' }}><Icon name="trash" size={14} /> Remove picture</button>{/if}
+      {#if photoErr}<p class="small bad err" role="alert">{photoErr}</p>{/if}
+    </Field>
+    <Field label="Tags" help="Up to 8 short labels to filter and search clients by">
+      <div class="tags">
+        {#each tagsOf(c.mac) as t (t)}<span class="pill tag">{t}<button class="x" aria-label="Remove tag {t}" onclick={() => removeTag(t)}><Icon name="close" size={11} /></button></span>{/each}
+      </div>
+      <input type="text" list="tik-tags" maxlength="48" bind:value={tagDraft} aria-label="New tag" placeholder="e.g. kids" onkeydown={(e) => { if (!e.isComposing && (e.key === 'Enter' || e.key === ',')) { e.preventDefault(); addTag() } }} />
+      <datalist id="tik-tags">{#each allTags.filter((t) => !tagsOf(c.mac).includes(t)) as t}<option value={t}></option>{/each}</datalist>
+      <button class="btn" disabled={!tagDraft.trim()} onclick={addTag}>Add tag</button>
+      {#if tagErr}<p class="small bad err" role="alert">{tagErr}</p>{/if}
+    </Field>
     <Field label="Notes"><input type="text" value={prefs.notes[c.mac] ?? ''} oninput={(e) => (prefs.notes[c.mac] = (e.target as HTMLInputElement).value)} placeholder="e.g. Living room TV" /></Field>
     <Field label="Fixed IP"><input type="text" bind:value={s.fixedIp} /></Field>
     <Field label="Local DNS name" help="Reach it as name.lan"><input type="text" bind:value={s.dns} placeholder="tv" /></Field>
@@ -297,4 +420,25 @@
   .track { display: flex; height: 8px; background: var(--panel2); border-radius: 4px; overflow: hidden; }
   .track i { display: block; height: 100%; }
   .d { background: var(--down); } .u { background: var(--up); }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  label.btn { position: relative; cursor: pointer; }
+  label.btn:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .err { flex-basis: 100%; text-align: right; margin: 0; color: var(--bad); }
+  .tags { display: flex; gap: 4px; flex-wrap: wrap; }
+  .tag { padding-right: 3px; color: var(--text); }
+  .x { border: 0; background: none; padding: 1px; border-radius: 99px; cursor: pointer; color: var(--muted); display: grid; place-items: center; }
+  .x:hover { color: var(--text); }
+  .tl-filter { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 10px 0 4px; }
+  .chip { padding: 3px 10px; border-radius: 99px; border: 1px solid var(--line); background: none; cursor: pointer; font-size: 12px; color: var(--muted); }
+  .chip[aria-pressed='true'] { border-color: var(--accent); color: var(--text); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+  .btn.small { padding: 3px 9px; }
+  .tl { list-style: none; margin: 0; padding: 0; }
+  .tl-row { display: grid; grid-template-columns: 40px 22px 1fr; gap: 8px; align-items: start; padding: 4px 0; }
+  .tl-row > span.mono { line-height: 22px; }
+  .tl-row > div { padding-top: 3px; overflow-wrap: anywhere; }
+  .tl-row.warn { color: var(--warn); }
+  .tl-dot { width: 22px; height: 22px; border-radius: 99px; display: grid; place-items: center; background: var(--panel2); color: var(--muted); border: 1px solid var(--line); margin-left: 2px; }
+  .tl-dot.join { color: var(--ok); } .tl-dot.leave { color: var(--muted); } .tl-dot.roam { color: var(--accent); }
+  .tl-dot.traffic { color: var(--down); } .tl-dot.apps { color: var(--up); }
+  .dest { margin: 4px 0 0; padding-left: 16px; }
 </style>

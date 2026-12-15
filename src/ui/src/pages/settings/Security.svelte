@@ -100,6 +100,10 @@
   // lists tikontrol doesn't manage (yours, or other tools'): shown, not changed
   const others = [...new Set(lists.filter((l) => !String(l.comment ?? '').startsWith('tik:') && !String(l.list).startsWith('tik-')).map((l) => l.list as string))]
   let group = $state({ name: '', items: '' })
+  // IP groups filled daily from an https URL (url-group): the list is named like the group, the schedule is tagged tik:urlgroup:
+  const urlGroups = sched.map((s) => tagOf(s, 'tik:urlgroup:')).filter(Boolean)
+  let ug = $state({ name: '', url: '' })
+  const ugName = $derived(ug.name.trim())
 
   // ---------- device isolation: tik:isolate:<MAC> bridge filters ----------
   const isolated = [...new Set((raw.bridgeFilter ?? []).map((r: any) => tagOf(r, 'tik:isolate:')).filter(Boolean))] as string[]
@@ -274,15 +278,21 @@
   <div class="r"><button class="btn primary" disabled={!geoIntents().length} onclick={() => { const parts = geoIntents(); send('Region blocking', parts.map((i) => `# block ${i.country} from ${i.url}`), parts) }}>Review & apply</button></div>
 </Section>
 
-<Section title="IP groups" desc="Reusable address lists for rules: type a group name as the source or destination of a firewall rule." ros="/ip/firewall/address-list/print where dynamic=no">
+<Section title="IP groups" desc="Reusable address lists for rules: type a group name as the source or destination of a firewall rule." ros="/ip/firewall/address-list/print where dynamic=no; /system/scheduler/print where comment~&quot;tik:urlgroup:&quot;">
   {#each groups as g}{@const rows = lists.filter((l) => l.comment === `tik:group:${g}`)}
     <div class="row grp"><b>{g}</b><span class="mono small grow">{rows.map((l) => l.address).join(', ')}</span>
       <button class="btn small" onclick={() => review(`Remove IP group ${g}`, [`/ip/firewall/address-list/remove [find comment="tik:group:${g}"]`], { kind: 'remove-address-group', name: g })}>Remove</button></div>
   {/each}
+  {#each urlGroups as g}<div class="row grp"><b>{g}</b><span class="muted small grow">{count(g).toLocaleString()} address{count(g) === 1 ? '' : 'es'} · from a URL, refreshed daily</span>
+    <button class="btn small" onclick={() => review(`Remove IP group ${g}`, [`/system/scheduler/remove [find comment="tik:urlgroup:${g}"]`, `/system/script/remove [find comment="tik:urlgroup:${g}"]`, `/ip/firewall/address-list/remove [find comment="tik:urlgroup:${g}"]`], { kind: 'remove-url-group', name: g })}>Remove</button></div>{/each}
   {#each others as o}<div class="row grp"><b>{o}</b><span class="muted small grow">{count(o)} address{count(o) === 1 ? '' : 'es'} · not made by tikontrol</span></div>{/each}
-  {#if !groups.length && !others.length}<div class="muted small">No address lists yet.</div>{/if}
+  {#if !groups.length && !others.length && !urlGroups.length}<div class="muted small">No address lists yet.</div>{/if}
   <div class="add"><input type="text" bind:value={group.name} placeholder="Group name" aria-label="Group name" maxlength="32" /><input type="text" bind:value={group.items} placeholder="IPs, networks or ranges, comma separated" aria-label="Group addresses" style="flex:1" />
     <button class="btn primary" disabled={!group.name.trim() || !group.items.trim()} onclick={() => { const addresses = group.items.split(',').map((ip) => ip.trim()).filter(Boolean); review(`Group ${group.name}`, addresses.map((ip) => `/ip/firewall/address-list/add list=${group.name.trim()} address=${ip} comment=tik:group:${group.name.trim()}`), { kind: 'address-group', name: group.name.trim(), addresses }) }}><Icon name="plus" size={14} /> Add</button></div>
+  <h4>Add from a URL</h4>
+  <p class="muted small">The router downloads the list (one IP, network or range per line; # comments allowed) now and once a day. That server is a third party: it sees the router's public IP, and whatever it lists is in the group.</p>
+  <div class="add"><input type="text" bind:value={ug.name} placeholder="Group name" aria-label="URL group name" maxlength="32" /><input type="url" bind:value={ug.url} placeholder="https://… address list" aria-label="URL group list URL" style="flex:1" />
+    <button class="btn primary" disabled={!ugName || !ug.url.trim().startsWith('https://')} onclick={() => review(`IP group ${ugName} from a URL`, [`/system/script/add name=tik-urlgroup-${ugName} source=… (fetches ${ug.url.trim()} into list ${ugName}) comment=tik:urlgroup:${ugName}`, `/system/scheduler/add name=tik-urlgroup-${ugName} start-time=startup interval=1d on-event="/system/script/run tik-urlgroup-${ugName}" comment=tik:urlgroup:${ugName}`, `/system/script/run tik-urlgroup-${ugName}`], { kind: 'url-group', name: ugName, url: ug.url.trim() })}><Icon name="plus" size={14} /> Add</button></div>
   <div class="muted tiny">Port groups are not offered: RouterOS has no port lists, so rules take ports directly.</div>
 </Section>
 

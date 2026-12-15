@@ -85,9 +85,11 @@ const QUERIES: &[Q] = &[
     q("ospfInstances", "/routing/ospf/instance/print", &["name", "version", "router-id", "disabled"]),
     q("ospfNeighbors", "/routing/ospf/neighbor/print", &["instance", "address", "router-id", "state", "adjacency"]),
     q("bgpSessions", "/routing/bgp/session/print", &["name", "remote.address", "remote.as", "local.as", "established", "uptime", "prefix-count"]),
-    q("routes", "/ip/route/print", &["dst-address", "gateway", "distance", "routing-table", "active", "dynamic", "static", "comment", "disabled"]),
+    q("routes", "/ip/route/print", &["dst-address", "gateway", "distance", "routing-table", "active", "dynamic", "static", "comment", "disabled", "check-gateway"]),
     q("dnsStatic", "/ip/dns/static/print", &["name", "address", "type", "comment", "disabled"]),
     one("dnsCfg", "/ip/dns/print", &["servers", "use-doh-server", "allow-remote-requests", "mdns-repeat-ifaces"]).arrays(&["servers", "mdns-repeat-ifaces"]),
+    // DNS servers learned from DHCP/PPPoE: state, not config, so its own key (drift.rs ignores it)
+    one("dnsDyn", "/ip/dns/print", &["dynamic-servers"]).arrays(&["dynamic-servers"]),
     q("dnsCache", "/ip/dns/cache/print", &["name", "type", "data", "ttl"]),
     q("queues", "/queue/simple/print", &["name", "target", "max-limit", "disabled", "comment", "time"]).arrays(&["target"]),
     // speed profiles and QoS rules are queue tree entries (tik:profile:<group>, tik:qos:<name>)
@@ -159,7 +161,11 @@ const QUERIES: &[Q] = &[
     one("ipv6", "/ipv6/settings/print", &["disable-ipv6"]),
     q("ipv6Pools", "/ipv6/pool/print", &["name", "prefix", "prefix-length"]),
     q("ipv6Addresses", "/ipv6/address/print", &["address", "interface", "from-pool", "advertise", "dynamic", "comment"]),
+    // the ISP side of IPv6 (lib/ipv6.ts): is a prefix requested and handed out?
+    q("ipv6Dhcp", "/ipv6/dhcp-client/print", &["interface", "status", "prefix", "address", "request", "disabled", "comment"]).arrays(&["request"]),
     q("ipv6DhcpServers", "/ipv6/dhcp-server/print", &["name", "interface", "address-pool", "disabled", "comment"]),
+    // optional: the `ups` package; without it the key is missing and the UPS check reads "unknown" (lib/resilience.ts)
+    q("ups", "/system/ups/print", &["name", "port", "disabled", "offline-time", "comment"]),
     q("kidControl", "/ip/kid-control/print", &["name", "rate-limit", "disabled"]),
     q("services", "/ip/service/print", &["name", "port", "disabled", "address", "certificate", "dynamic"]),
     q("log", "/log/print", &["time", "topics", "message"]).arrays(&["topics"]),
@@ -471,6 +477,20 @@ pub mod tests {
             let w = f.seen.iter().find(|w| w[0] == path).unwrap();
             assert!(!w[1].contains("secret") && !w[1].contains("password"), "{w:?}");
         }
+    }
+
+    #[test]
+    fn resilience_reads_are_optional_and_named() {
+        let mut f = Fake::default();
+        f.answers.insert("/system/ups/print".into(), Err("no such command prefix".into()));
+        f.answers.insert("/ipv6/dhcp-client/print".into(), Ok(vec![row(&[("interface", "ether1"), ("status", "searching..."), ("request", "address,prefix")])]));
+        let s = snapshot(&mut f, false);
+        assert!(s.get("ups").is_none() && s["_errors"].as_array().unwrap().iter().any(|e| e["key"] == "ups"));
+        assert_eq!(s["ipv6Dhcp"][0]["request"], json!(["address", "prefix"]));
+        let props = |p: &str| f.seen.iter().filter(|w| w[0] == p).map(|w| w[1].clone()).collect::<Vec<_>>();
+        assert_eq!(props("/ipv6/dhcp-client/print"), ["=.proplist=interface,status,prefix,address,request,disabled,comment"]);
+        assert!(props("/ip/dns/print").contains(&"=.proplist=dynamic-servers".to_string()));
+        assert!(props("/ip/route/print")[0].ends_with(",check-gateway"));
     }
 
     #[test]

@@ -114,6 +114,7 @@ CASES = [
     ({"kind": "region-block", "country": "XX", "url": "https://example.com/xx.rsc"}, {"kind": "remove-region-block", "country": "XX"}, "ok"),
     ({"kind": "threat-feed", "name": "feed", "url": "https://example.com/feed.rsc"}, {"kind": "remove-threat-feed", "name": "feed"}, "ok"),
     ({"kind": "isolate-device", "mac": M2}, {"kind": "unisolate-device", "mac": M2}, "ok"),
+    ({"kind": "url-group", "name": "urlg", "url": "https://example.com/list.txt"}, {"kind": "remove-url-group", "name": "urlg"}, "ok"),
     # vpn
     ({"kind": "wireguard-server", "name": "wg-home", "listen_port": 13231, "address": "10.9.0.1/24"}, None, "ok"),
     ({"kind": "vpn-server", "server": "l2tp", "enabled": True, "ipsec_secret": "not-a-real-secret-1"}, None, "ok"),
@@ -224,6 +225,8 @@ CASES = [
     ({"kind": "remove-adlist", "url": "https://example.com/not-added.txt"}, None, "error"),
     ({"kind": "remove-region-block", "country": "YY"}, None, "error"),
     ({"kind": "remove-threat-feed", "name": "not-ours"}, None, "error"),
+    ({"kind": "remove-url-group", "name": "not-ours"}, None, "error"),
+    ({"kind": "unlock-port", "interface": "ether3"}, None, "error"),  # not locked
     ({"kind": "unisolate-device", "mac": M1}, None, "error"),  # not isolated
     # routing removes: hand-made rows (SETUP, comment "test: manual") must be refused
     ({"kind": "remove-dns-record", "name": "manual.lan"}, None, "error"),
@@ -273,6 +276,7 @@ ROWS = {
     "block-domain": "Simple app blocking", "unblock-domain": "Simple app blocking", "add-adlist": "Content filtering (ad-lists)", "set-adlist": "Content filtering (ad-lists)", "remove-adlist": "Content filtering (ad-lists)",
     "region-block": "Region (country) blocking", "remove-region-block": "Region (country) blocking", "threat-feed": "Threat intelligence feeds", "remove-threat-feed": "Threat intelligence feeds",
     "isolate-device": "Device isolation (per client)", "unisolate-device": "Device isolation (per client)", "address-group": "IP groups / port groups",
+    "url-group": "Network lists from a URL", "remove-url-group": "Network lists from a URL", "unlock-port": "Port lock",
     "port-forward": "P18 Routing: port forwarding", "remove-port-forward": "P18 Routing: port forwarding", "static-route": "P18 Routing: static routes", "remove-static-route": "P18 Routing: static routes",
     "dns-record": "P18 Routing: local DNS records", "remove-dns-record": "P18 Routing: local DNS records", "policy-route": "Policy-based routes", "remove-policy-route": "Policy-based routes",
     "block-client": "Clients: block / unblock", "unblock-client": "Clients: block / unblock", "pause-client": "Clients: pause / resume", "resume-client": "Clients: pause / resume",

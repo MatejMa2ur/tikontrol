@@ -164,6 +164,14 @@ Cross-cutting questions (dotted proplists, Safe apply under device mode or after
 - [ ] **Runs on Docker (home server)** 🟨: a Docker host reaches a real router through NAT
 - [ ] **One-paste RouterOS installer (`deploy/install.rsc`, checks, api-ssl, App, static lease, DNS) and uninstaller ([INSTALL.md](INSTALL.md))** 🟨: run `install.rsc` and `uninstall.rsc` on a real router
 
+## UniFi Network 10.1 – 11.1 releases
+
+- [ ] **Network lists from a URL: an IP group filled from an https list the router fetches daily, usable in firewall rules (`url-group`; not in policy routes: RouterOS routing rules have no address-list match)** 🟨: a real https list fills the group, refreshes daily, fits in memory on a small router, and a rule using it matches
+- [ ] **Port lock: lock a bridge port to the one device seen on it (`lock-port`, bridge filter drop in forward and input for any other MAC; refused unless exactly that device is on the port; High risk: the bridge host table only lists recently active devices, so quiet ones behind an unmanaged switch can be cut off; unlock's undo puts the rules back at the top of their chains)** 🟨: a second device on the locked port gets no DHCP, LAN or internet; check hardware-offloaded ports between two switch-chip ports
+- [ ] **Client timeline (client panel tab): joins, leaves, stored events, linked log rows, first/last seen, busiest hours and top destinations by day, with filters (`lib/timeline.ts`, tested)** 🟨: a day of real history and flows on a router: traffic and destination entries match the other tabs
+- [ ] **Resilience score (dashboard card): which single points of failure are left (second WAN, WAN monitoring, backup age, second DNS server, UPS, firmware, memory), unknown checks left out of the score, and the router itself always named as one (`lib/resilience.ts`, tested)** 🟨: a real router with a second WAN, `check-gateway`, a UPS and backups: fields and dates read as expected
+- [ ] **IPv6 readiness insight: IPv6 off, turned off, missing, or a DHCPv6 client that got no prefix, with the steps to turn it on (`lib/ipv6.ts`, tested)** 🟨: `/ipv6/dhcp-client` `status`/`prefix` values on a real ISP line
+
 ## Opening tikontrol from RouterOS
 
 - [ ] **Package tikontrol as a custom RouterOS App, with a `ui-url` link** 🟨: install `deploy/routeros-app.yaml` on a 7.22+ arm64/x86 router and check the generated `ui-url` opens tikontrol over HTTPS

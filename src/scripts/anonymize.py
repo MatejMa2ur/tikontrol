@@ -30,6 +30,10 @@ for n, net in enumerate(nets):
         ipmap[ip] = f"10.{10 + n}.0.{last if last in ('0', '1', '254', '255') else 100 + h}"
 s = re.sub(PRIVATE, lambda m: ipmap[m[0]], s)
 s = re.sub(r"fc00:0:0:\d+::", "fc00:0:0:99::", s)
+# Global IPv6 (the ISP's prefix and addresses) becomes the documentation prefix 2001:db8::/32
+GLOBAL6 = r"(?<![:\w])[23][0-9a-fA-F]{3}:[0-9a-fA-F:]*:[0-9a-fA-F]*"
+v6map = {a: "2001:db8:0:%x::%x" % (i + 1, i + 1) for i, a in enumerate(sorted(set(re.findall(GLOBAL6, s))))}
+s = re.sub(GLOBAL6, lambda m: v6map[m[0]], s)
 
 d = json.loads(s)
 
@@ -128,6 +132,11 @@ d["log"] = [
     for l in d.get("log") or []
     if re.match(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}@|.*assigned [\d.]+ for ", str(l.get("message")))
 ]
+# DNS servers handed out by the ISP identify the ISP: documentation addresses instead
+if isinstance(d.get("dnsDyn"), dict):
+    d["dnsDyn"] = {"dynamic-servers": ["192.0.2.53", "198.51.100.53"][: len(d["dnsDyn"].get("dynamic-servers") or [])]}
+for i, u in enumerate(d.get("ups") if isinstance(d.get("ups"), list) else []):
+    u.update({"name": f"ups{i + 1}", "comment": ""})
 # DNS cache = browsing history and VPN peer comments = personal devices: replace, never publish
 GENERIC = ["www.example.com", "www.example.org", "www.example.net", "pool.ntp.org"]
 if isinstance(d.get("dnsCache"), list):

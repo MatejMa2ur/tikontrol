@@ -69,7 +69,11 @@
   const disc: any = raw.discovery && typeof raw.discovery === 'object' ? raw.discovery : null
   const UPLINK = 'High risk if this is the port tikontrol or your browser reaches the router through: a mistake cuts you off until the change reverts (5 min).'
   let a = $state({ mirrorTo: '', bondWith: '', bondMode: '802.3ad', edge: 'auto', bpduGuard: false, storm: 100 })
-  const go = (title: string, cmd: string, intent: Intent) => { review(title, cmd, intent); edit = null }
+  const go = (title: string, cmd: string | string[], intent: Intent) => { review(title, cmd, intent); edit = null }
+  // port lock: tik:portlock:<port> bridge filter rules (lock-port in src/server/src/intents/ports.rs)
+  const lockOf = (p: string) => list(raw.bridgeFilter).find((r) => r?.comment === `tik:portlock:${p}`)
+  const lockedTo = (p: string) => String(lockOf(p)?.['src-mac-address'] ?? '').replace(/^!/, '').split('/')[0]
+  const lockCmds = (p: string, mac: string) => ['forward', 'input'].map((c) => `/interface/bridge/filter/add chain=${c} in-interface=${p} src-mac-address=!${mac}/FF:FF:FF:FF:FF:FF action=drop comment=tik:portlock:${p}`)
 </script>
 
 <div class="grid">
@@ -84,7 +88,7 @@
         {#each ports as p}
           {@const bp = bports.find((b) => b.interface === p.name)}
           <tr onclick={() => open(p.name)}>
-            <td class="row"><Icon name="ports" size={14} /> <button class="plain" onclick={(e) => { e.stopPropagation(); open(p.name) }}><b>{p.name}</b></button></td>
+            <td class="row"><Icon name="ports" size={14} /> <button class="plain" onclick={(e) => { e.stopPropagation(); open(p.name) }}><b>{p.name}</b></button>{#if lockOf(p.name)}<span class="pill lock" title="Locked to {name(lockedTo(p.name))}"><Icon name="lock" size={11} /> Locked</span>{/if}</td>
             <td><span class="pill {p.up ? 'ok' : ''}">{p.up ? 'Link up' : 'No link'}</span></td>
             <!-- virtual NICs (CHR) report no rate or duplex -->
             <td>{p.up && m(p.name).rate ? `${m(p.name).rate}${m(p.name)['full-duplex'] ? ' FD' : ' HD'}` : p.up ? 'Unknown' : '—'}</td>
@@ -108,7 +112,7 @@
   </section>
   {#if !compact}
     <section class="card small muted">Bridge <b>{bridge.name}</b> · STP mode <b>{bridge['protocol-mode']}</b> · VLAN filtering <b>{bridge['vlan-filtering'] ? 'on' : 'off'}</b> · IGMP snooping <b>{bridge['igmp-snooping'] ? 'on' : 'off'}</b> · PoE out: <b>{poeRows.length ? `${poeRows.length} port${poeRows.length === 1 ? '' : 's'}` : 'not reported by this router'}</b></section>
-    <Ros cmd="/interface/ethernet/monitor [find] once; /interface/print stats where type=ether; /interface/bridge/port/print; /interface/bridge/host/print where !local" />
+    <Ros cmd="/interface/ethernet/monitor [find] once; /interface/print stats where type=ether; /interface/bridge/port/print; /interface/bridge/host/print where !local; /interface/bridge/filter/print where comment~&quot;tik:portlock:&quot;" />
   {/if}
 </div>
 
@@ -122,6 +126,15 @@
     {#if f.profile === 'access'}<Field label="VLAN ID"><input type="number" bind:value={f.pvid} min="1" max="4094" /></Field>{/if}
     {#if f.profile === 'trunk'}<Field label="Native VLAN" help="Untagged traffic on this port"><input type="number" bind:value={f.pvid} min="1" max="4094" /></Field><Field label="Tagged VLANs" help="Comma separated"><input type="text" bind:value={f.tagged} placeholder="10,20,30" /></Field>{/if}
     <Field label="Link speed"><select bind:value={f.speed}><option value="auto">Auto</option><option>1G-baseT-full</option><option>100M-baseT-full</option><option>10M-baseT-full</option></select></Field>
+    {#if edit && bports.some((b) => b.interface === edit)}
+      {@const seen = ports.find((x) => x.name === edit)?.clients ?? []}
+      <Field label="Port lock" help="Only one device may use this port; anything else gets no network. The router lists only devices active lately, so if a switch is behind this port, quiet devices on it may be missing here and get cut off too.">
+        {#if lockOf(edit)}<span class="pill"><Icon name="lock" size={11} /> Locked to {name(lockedTo(edit))}</span>
+          <button class="btn" onclick={() => go(`Unlock ${edit}`, `/interface/bridge/filter/remove [find comment="tik:portlock:${edit}"]`, { kind: 'unlock-port', interface: edit })}>Unlock</button>
+        {:else if seen.length === 1}<button class="btn" onclick={() => go(`Lock ${edit} to ${name(seen[0])}`, lockCmds(edit ?? "", seen[0]), { kind: 'lock-port', interface: edit, mac: seen[0] })}><Icon name="lock" size={14} /> Lock to {name(seen[0])}</button>
+        {:else}<span class="muted small">Needs exactly one device seen on this port ({seen.length} now)</span>{/if}
+      </Field>
+    {/if}
     <details><summary class="small">Advanced</summary>
       <p class="tiny warn">{UPLINK}</p>
       {#if edit && poeOf(edit)}
@@ -189,5 +202,6 @@
   .chip { display: inline-block; padding: 2px 8px; margin-right: 6px; border-radius: 6px; background: var(--panel2); color: var(--text); font-size: 12px; }
   details { margin-top: 8px; }
   .warn { color: var(--warn); }
+  .lock { margin-left: 6px; font-size: 11px; }
   summary { cursor: pointer; color: var(--muted); padding: 6px 0; }
 </style>

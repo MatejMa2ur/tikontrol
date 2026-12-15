@@ -585,20 +585,103 @@ fn put_prefs(app: &App, req: &Req) -> Resp {
         Ok(p) => p,
         Err(r) => return r,
     };
-    if req.body.len() > 200_000 || !prefs_ok(&p) {
-        return Resp::error(413, "prefs too large or invalid");
+    if req.body.len() > PREFS_MAX_BYTES {
+        return Resp::error(413, "prefs too large: the whole body is at most 200 000 bytes");
+    }
+    if let Some(why) = prefs_problem(&p) {
+        return Resp::error(400, why);
     }
     let mut st = lock(&app.store);
     st.state.prefs = p;
     saved(st.save())
 }
 
+#[cfg(test)]
 fn prefs_ok(p: &Prefs) -> bool {
+    prefs_problem(p).is_none()
+}
+
+/// Which check the prefs fail, as a fixed sentence (never the user's own text), or None when they are fine.
+fn prefs_problem(p: &Prefs) -> Option<&'static str> {
     // names are shown in the UI and MCP output: cap their size, the UI escapes them
     let small = |m: &std::collections::BTreeMap<String, String>| m.len() <= 2000 && m.iter().all(|(k, v)| k.len() <= 64 && v.len() <= 500);
     // card ids are short slugs; the UI ignores ids it doesn't know
     let ids = |v: &[String]| v.len() <= 32 && v.iter().all(|i| !i.is_empty() && i.len() <= 32 && i.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'));
-    small(&p.aliases) && small(&p.icons) && small(&p.notes) && p.groups.len() <= 100 && p.port_profiles.len() <= 50 && serde_json::to_string(&p.port_profiles).is_ok_and(|j| j.len() <= 20_000) && p.hidden.len() <= 2000 && ids(&p.card_order) && ids(&p.hidden_cards) && ids(&p.wide_cards)
+    let tags = p.tags.len() <= MAX_TAGGED && p.tags.iter().all(|(k, v)| mac_key(k) && v.len() <= MAX_TAGS && v.iter().enumerate().all(|(i, t)| tag_ok(t) && !v[..i].contains(t)));
+    let photos = p.photos.len() <= MAX_PHOTOS && p.photos.iter().all(|(k, v)| mac_key(k) && photo_ok(v));
+    let checks = [
+        (tags, "tags: at most 8 different tags of 1-24 printable characters per client, keyed by an upper-case MAC"),
+        (photos, "photos: at most 100 PNG, JPEG or WebP pictures of at most 12 KB, keyed by an upper-case MAC"),
+        (small(&p.aliases) && small(&p.icons) && small(&p.notes), "names, icons or notes: too many or too long"),
+        (p.groups.len() <= 100, "groups: at most 100"),
+        (p.port_profiles.len() <= 50 && serde_json::to_string(&p.port_profiles).is_ok_and(|j| j.len() <= 20_000), "port profiles: too many or too large"),
+        (p.hidden.len() <= 2000, "hidden clients: at most 2000"),
+        (ids(&p.card_order) && ids(&p.hidden_cards) && ids(&p.wide_cards), "dashboard cards: unknown or too many card ids"),
+    ];
+    checks.iter().find(|(ok, _)| !ok).map(|(_, why)| *why)
+}
+
+/// The whole PUT /prefs body, in bytes.
+pub const PREFS_MAX_BYTES: usize = 200_000;
+
+/// Clients with tags, tags per client and characters per tag.
+pub const MAX_TAGGED: usize = 2000;
+pub const MAX_TAGS: usize = 8;
+pub const MAX_TAG_CHARS: usize = 24;
+/// Client photos, and the decoded bytes of one (the browser scales them to 64x64 first). A 64x64 WebP is 1-2 KB, so
+/// about 100 fit in the body limit; more could never arrive.
+pub const MAX_PHOTOS: usize = 100;
+pub const MAX_PHOTO_BYTES: usize = 12 * 1024;
+
+/// A client key: a MAC address as RouterOS and the UI write it (AA:BB:CC:DD:EE:FF, upper case), so one client has one key.
+fn mac_key(k: &str) -> bool {
+    k.len() == 17 && k.bytes().enumerate().all(|(i, b)| if i % 3 == 2 { b == b':' } else { b.is_ascii_digit() || (b'A'..=b'F').contains(&b) })
+}
+
+/// A tag: 1-24 printable characters, no surrounding spaces, no control (Cc) or invisible format (Cf) characters such
+/// as bidi overrides, soft hyphens or tag characters.
+fn tag_ok(t: &str) -> bool {
+    let n = t.chars().count();
+    (1..=MAX_TAG_CHARS).contains(&n) && t.trim() == t && !t.chars().any(|c| c.is_control() || invisible_format(c))
+}
+
+/// Unicode general category Cf (format characters), as explicit ranges: std has no category lookup.
+fn invisible_format(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{890}'..='\u{891}' | '\u{8e2}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e007f}')
+}
+
+/// A client photo, checked like the floor plan image (routes.rs): a PNG, JPEG or WebP data URL (no SVG: it can carry
+/// script), strict base64, small once decoded, and the bytes must really be the type the URL claims.
+fn photo_ok(url: &str) -> bool {
+    let magic: [(&str, &[u8]); 3] = [("png", b"\x89PNG\r\n\x1a\n"), ("jpeg", b"\xff\xd8\xff"), ("webp", b"RIFF")];
+    let Some((kind, data)) = url.strip_prefix("data:image/").and_then(|r| r.split_once(";base64,")) else { return false };
+    let Some((_, want)) = magic.iter().find(|(k, _)| *k == kind) else { return false };
+    let body = data.trim_end_matches('=');
+    let pad = data.len() - body.len();
+    if data.len() < 16 || data.len() % 4 != 0 || pad > 2 || !body.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/') {
+        return false;
+    }
+    if data.len() / 4 * 3 - pad > MAX_PHOTO_BYTES {
+        return false;
+    }
+    let head = b64_decode(&data[..16]);
+    head.starts_with(want) && (kind != "webp" || head[8..12] == *b"WEBP")
+}
+
+/// Decode base64 already checked to be in the standard alphabet; whole quads only.
+fn b64_decode(s: &str) -> Vec<u8> {
+    let val = |c: u8| match c {
+        b'A'..=b'Z' => c - b'A',
+        b'a'..=b'z' => c - b'a' + 26,
+        b'0'..=b'9' => c - b'0' + 52,
+        b'+' => 62,
+        b'/' => 63,
+        _ => 0,
+    };
+    s.as_bytes().chunks(4).flat_map(|q| {
+        let n = q.iter().fold(0u32, |a, &c| a << 6 | val(c) as u32);
+        [(n >> 16) as u8, (n >> 8) as u8, n as u8]
+    }).collect()
 }
 
 fn router_info(app: &App) -> Resp {
@@ -971,7 +1054,7 @@ pub mod tests {
     fn csrf_and_origin_are_enforced() {
         let app = new_app();
         let (c, csrf) = admin_session(&app);
-        let body = r#"{"aliases":{},"icons":{},"notes":{},"groups":[],"hidden":[]}"#;
+        let body = r#"{"aliases":{},"icons":{},"notes":{},"tags":{"AA:BB:CC:00:00:01":["media","kids"]},"photos":{},"groups":[],"hidden":[]}"#;
         assert_eq!(handle(&app, with_session(req("PUT", "/api/v1/prefs", body), &c, "wrong")).status, 403);
         let mut cross = with_session(req("PUT", "/api/v1/prefs", body), &c, &csrf);
         cross.headers.retain(|(k, _)| k != "origin");
@@ -1142,5 +1225,76 @@ mod prefs_tests {
         assert!(prefs_ok(&p));
         p.wide_cards = vec!["x\"y".into()];
         assert!(!prefs_ok(&p));
+    }
+
+    #[test]
+    fn prefs_tags_are_short_printable_and_few() {
+        let ok = |tags: serde_json::Value| prefs_ok(&serde_json::from_value::<Prefs>(json!({ "tags": tags })).unwrap());
+        let mac = "AA:BB:CC:00:00:01";
+        assert!(ok(json!({ mac: ["media", "Kids room", "IoT-2"] })));
+        assert!(ok(json!({ mac: [] })));
+        assert!(ok(json!({ mac: ["é".repeat(24)] })), "24 characters, not bytes");
+        assert!(!ok(json!({ mac: ["a".repeat(25)] })));
+        assert!(!ok(json!({ mac: [""] })));
+        assert!(!ok(json!({ mac: [" padded"] })));
+        assert!(!ok(json!({ mac: ["a\nb"] })));
+        assert!(!ok(json!({ mac: ["a\u{202e}b"] })), "bidi override");
+        for c in ['\u{61c}', '\u{ad}', '\u{180e}', '\u{2060}', '\u{2064}', '\u{206f}', '\u{fff9}', '\u{fffb}', '\u{e0001}', '\u{e0041}', '\u{e007f}', '\u{7f}', '\u{85}'] {
+            assert!(!ok(json!({ mac: [format!("a{c}b")] })), "invisible U+{:04X}", c as u32);
+        }
+        assert!(ok(json!({ mac: ["Café ✓ 日本"] })), "ordinary non-ASCII stays allowed");
+        assert!(!ok(json!({ mac: ["dup", "dup"] })));
+        assert!(!ok(json!({ mac: (0..9).map(|i| format!("t{i}")).collect::<Vec<_>>() })));
+        assert!(ok(json!({ mac: (0..8).map(|i| format!("t{i}")).collect::<Vec<_>>() })));
+        assert!(!ok(json!({ "not-a-mac": ["x"] })));
+        assert!(!ok(json!({ "AA:BB:CC:00:00:0G": ["x"] })));
+        assert!(!ok(json!({ "aa:bb:cc:00:00:01": ["x"] })), "lower case would give one client two keys");
+        assert!(!ok(json!({ "AA:BB:CC:00:00:0a": ["x"] })));
+        let many: serde_json::Map<String, Value> = (0..=MAX_TAGGED).map(|i| (format!("AA:BB:CC:{:02X}:{:02X}:00", i / 256, i % 256), json!(["x"]))).collect();
+        assert!(!ok(Value::Object(many)));
+    }
+
+    #[test]
+    fn prefs_photos_are_small_real_images() {
+        let ok = |url: &str| prefs_ok(&serde_json::from_value::<Prefs>(json!({ "photos": { "AA:BB:CC:00:00:01": url } })).unwrap());
+        // a 1x1 PNG
+        let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        // "RIFF" + size + "WEBPVP8 " and a few bytes: only the header is checked
+        let webp = "data:image/webp;base64,UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==";
+        // JPEG SOI + APP0 marker
+        let jpeg = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA==";
+        assert!(ok(png) && ok(webp) && ok(jpeg));
+        assert!(!ok(&png.replace("image/png", "image/jpeg")), "magic bytes must match the type");
+        assert!(!ok(&webp.replace("UklGRhoAAABXRUJQ", "UklGRhoAAABBVkkg")), "RIFF but not WebP");
+        assert!(!ok(&png.replace("png", "svg+xml")));
+        assert!(!ok("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4="));
+        assert!(!ok(&png.replace(";base64", "")));
+        assert!(!ok(&format!("{png}<script>")));
+        assert!(!ok(&png.replace("==", "=")), "length must be whole quads");
+        assert!(!ok(&png.replacen('A', "-", 1)), "base64 alphabet only");
+        assert!(!ok(&format!(" {png}")));
+        assert!(!ok("data:image/png;base64,"));
+        // 12 KB decoded is the limit
+        let head = &png[..png.len() - 4]; // whole quads, without the padded last one
+        let room = MAX_PHOTO_BYTES / 3 * 4 - (head.len() - "data:image/png;base64,".len());
+        let fill = |n: usize| format!("{head}{}", "A".repeat(n));
+        assert!(ok(&fill(room)));
+        assert!(!ok(&fill(room + 4)));
+        assert!(!prefs_ok(&serde_json::from_value::<Prefs>(json!({ "photos": { "nope": png } })).unwrap()));
+        let many: serde_json::Map<String, Value> = (0..=MAX_PHOTOS).map(|i| (format!("AA:BB:CC:00:{:02X}:{:02X}", i / 256, i % 256), json!(png))).collect();
+        assert!(!prefs_ok(&serde_json::from_value::<Prefs>(json!({ "photos": many })).unwrap()));
+        // the limit is reachable: 100 small pictures fit in the body cap
+        let full: serde_json::Map<String, Value> = (0..MAX_PHOTOS).map(|i| (format!("AA:BB:CC:00:00:{i:02X}"), json!(png))).collect();
+        let body = json!({ "photos": full });
+        assert!(prefs_ok(&serde_json::from_value::<Prefs>(body.clone()).unwrap()) && body.to_string().len() < PREFS_MAX_BYTES);
+    }
+
+    #[test]
+    fn prefs_problem_names_the_check_without_echoing_input() {
+        let why = |v: Value| prefs_problem(&serde_json::from_value::<Prefs>(v).unwrap());
+        assert_eq!(why(json!({})), None);
+        assert!(why(json!({ "tags": { "AA:BB:CC:00:00:01": ["<b>evil</b>\u{202e}"] } })).is_some_and(|w| w.starts_with("tags:") && !w.contains("evil")));
+        assert!(why(json!({ "photos": { "AA:BB:CC:00:00:01": "data:image/svg+xml;base64,AAAA" } })).is_some_and(|w| w.starts_with("photos:")));
+        assert!(why(json!({ "hiddenCards": ["<script>"] })).is_some_and(|w| w.starts_with("dashboard cards:")));
     }
 }

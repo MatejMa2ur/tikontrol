@@ -70,6 +70,9 @@ enum S {
     RemoveRegionBlock { country: String },
     ThreatFeed { name: String, url: String },
     RemoveThreatFeed { name: String },
+    /// An IP group filled daily from an https list (UniFi "Network Lists" from a URL): no rules of its own.
+    UrlGroup { name: String, url: String },
+    RemoveUrlGroup { name: String },
     IsolateDevice { mac: String },
     UnisolateDevice { mac: String },
 }
@@ -91,6 +94,8 @@ const KINDS: &[&str] = &[
     "remove-region-block",
     "threat-feed",
     "remove-threat-feed",
+    "url-group",
+    "remove-url-group",
     "isolate-device",
     "unisolate-device",
 ];
@@ -244,42 +249,61 @@ fn tagged(mut a: Vec<(&'static str, String)>, c: &str, before: &Option<String>) 
     a
 }
 
+/// A user's IP group name: a slug that doesn't start with `tik-`, which names tikontrol's own lists (region blocks,
+/// threat feeds) and scripts; a group of that name would mix with or be replaced by them.
+fn group_name(s: &str) -> Result<String, String> {
+    let n = slug(s)?;
+    if n.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("tik-")) {
+        return Err(format!("group names starting with tik- are reserved for tikontrol's own lists: pick another name than {n}"));
+    }
+    Ok(n)
+}
+
 fn exists(r: &mut dyn Router, path: &str, c: &str) -> Result<bool, String> {
     Ok(!print(r, path, &[".id"], Some(("comment", c)))?.is_empty())
 }
 
-/// Address list filled from an https feed by a daily script, plus raw drop rules both ways.
-fn feed(list: &str, url: &str, c: &str) -> Vec<Op> {
+/// Address list filled from an https feed by a daily script `name`, plus raw drop rules both ways when `drop`.
+fn feed(name: &str, list: &str, url: &str, c: &str, drop: bool) -> Vec<Op> {
     let src = format!(
         ":do {{ :local r [/tool/fetch url=\"{url}\" check-certificate=yes output=user as-value]; :if (($r->\"status\") = \"finished\") do={{ /ip/firewall/address-list/remove [find comment=\"{c}\"]; :local d ($r->\"data\"); :while ([:len $d] > 0) do={{ :local e [:find $d \"\\n\"]; :if ([:typeof $e] = \"nil\") do={{ :set e [:len $d] }}; :local l [:pick $d 0 $e]; :foreach x in={{\";\";\" \";\"\\r\";\"\\t\"}} do={{ :local s [:find $l $x]; :if ([:typeof $s] != \"nil\") do={{ :set l [:pick $l 0 $s] }} }}; :if ([:len $l] > 6 && [:pick $l 0 1] != \"#\") do={{ :do {{ /ip/firewall/address-list/add list=\"{list}\" address=$l comment=\"{c}\" }} on-error={{}} }}; :set d [:pick $d ($e + 1) [:len $d]] }} }} }} on-error={{ :log warning \"tikontrol: feed {list} could not be updated\" }}"
     );
-    vec![
-        Op::add(SCRIPT, vec![("name", list.to_string()), ("policy", "read,write,test".into()), ("source", src), ("comment", c.to_string())]),
-        Op::add(SCHED, vec![("name", list.to_string()), ("start-time", "startup".into()), ("interval", "1d".into()), ("policy", "read,write,test".into()), ("on-event", format!("/system/script/run {list}")), ("comment", c.to_string())]),
-        Op::add(RAW, vec![("chain", "prerouting".into()), ("src-address-list", list.to_string()), ("action", "drop".into()), ("comment", c.to_string())]),
-        Op::add(RAW, vec![("chain", "prerouting".into()), ("dst-address-list", list.to_string()), ("action", "drop".into()), ("comment", c.to_string())]),
-        Op::on(SCRIPT, "run", "name", list, vec![]),
-    ]
+    let mut ops = vec![
+        Op::add(SCRIPT, vec![("name", name.to_string()), ("policy", "read,write,test".into()), ("source", src), ("comment", c.to_string())]),
+        Op::add(SCHED, vec![("name", name.to_string()), ("start-time", "startup".into()), ("interval", "1d".into()), ("policy", "read,write,test".into()), ("on-event", format!("/system/script/run {name}")), ("comment", c.to_string())]),
+    ];
+    if drop {
+        ops.push(Op::add(RAW, vec![("chain", "prerouting".into()), ("src-address-list", list.to_string()), ("action", "drop".into()), ("comment", c.to_string())]));
+        ops.push(Op::add(RAW, vec![("chain", "prerouting".into()), ("dst-address-list", list.to_string()), ("action", "drop".into()), ("comment", c.to_string())]));
+    }
+    ops.push(Op::on(SCRIPT, "run", "name", name, vec![]));
+    ops
 }
 
-fn feed_undo(c: &str) -> Vec<Op> {
+fn feed_undo(c: &str, drop: bool) -> Vec<Op> {
     // entries the script added carry the same tag
-    vec![remove(SCHED, c), remove(SCRIPT, c), remove(RAW, c), remove(ALIST, c)]
+    let mut v = vec![remove(SCHED, c), remove(SCRIPT, c)];
+    if drop {
+        v.push(remove(RAW, c));
+    }
+    v.push(remove(ALIST, c));
+    v
 }
 
 fn feed_plan(title: String, list: &str, url: &str, c: &str) -> Plan {
-    let mut p = plan(title, Risk::Medium, feed(list, url, c), feed_undo(c));
+    let mut p = plan(title, Risk::Medium, feed(list, list, url, c, true), feed_undo(c, true));
     p.warnings.push(format!("The router downloads {url} now and once a day. Only use a feed you trust: every address in it gets blocked, in both directions."));
     p.warnings.push("Very large lists can exceed what /tool/fetch keeps in memory; the script then logs a warning and keeps the old list.".into());
     p
 }
 
-fn remove_feed(r: &mut dyn Router, title: String, list: &str, c: &str) -> Result<Plan, String> {
+/// The inverse of `feed(name, list, ..., drop)`, with the URL read back from the router's script.
+fn remove_feed(r: &mut dyn Router, title: String, name: &str, list: &str, c: &str, drop: bool) -> Result<Plan, String> {
     let rows = print(r, SCRIPT, &["source"], Some(("comment", c)))?;
     let src = rows.first().and_then(|x| x.get("source")).ok_or("only feeds created by tikontrol can be removed here")?;
     let url = src.split_once("url=\"").and_then(|(_, rest)| rest.split_once('"')).map(|(u, _)| u).ok_or("cannot read the feed URL")?;
     let url = https_url(url)?;
-    Ok(plan(title, Risk::Low, feed_undo(c), feed(list, &url, c)))
+    Ok(plan(title, Risk::Low, feed_undo(c, drop), feed(name, list, &url, c, drop)))
 }
 
 fn build(i: &S, r: &mut dyn Router) -> Result<Plan, String> {
@@ -363,12 +387,12 @@ fn build(i: &S, r: &mut dyn Router) -> Result<Plan, String> {
             p
         }
         AddressGroup { name, addresses } => {
-            let name = slug(name)?;
+            let name = group_name(name)?;
             if addresses.is_empty() || addresses.len() > 256 {
                 return Err("a group needs 1-256 addresses".into());
             }
             let c = format!("tik:group:{name}");
-            if exists(r, ALIST, &c)? {
+            if exists(r, ALIST, &c)? || exists(r, SCRIPT, &format!("tik:urlgroup:{name}"))? {
                 return Err(format!("group {name} already exists"));
             }
             let ops = addresses.iter().map(|a| addr(a).map(|a| Op::add(ALIST, vec![("list", name.clone()), ("address", a), ("comment", c.clone())]))).collect::<Result<Vec<_>, _>>()?;
@@ -455,7 +479,8 @@ fn build(i: &S, r: &mut dyn Router) -> Result<Plan, String> {
             if cc.len() != 2 || !cc.bytes().all(|b| b.is_ascii_uppercase()) {
                 return Err("country must be a two-letter ISO code".into());
             }
-            remove_feed(r, format!("Unblock region {cc}"), &format!("tik-geo-{cc}"), &format!("tik:geo:{cc}"))?
+            let list = format!("tik-geo-{cc}");
+            remove_feed(r, format!("Unblock region {cc}"), &list, &list, &format!("tik:geo:{cc}"), true)?
         }
         ThreatFeed { name, url } => {
             let n = slug(name)?;
@@ -468,7 +493,31 @@ fn build(i: &S, r: &mut dyn Router) -> Result<Plan, String> {
         }
         RemoveThreatFeed { name } => {
             let n = slug(name)?;
-            remove_feed(r, format!("Remove threat feed {n}"), &format!("tik-threat-{n}"), &format!("tik:threat:{n}"))?
+            let list = format!("tik-threat-{n}");
+            remove_feed(r, format!("Remove threat feed {n}"), &list, &list, &format!("tik:threat:{n}"), true)?
+        }
+        UrlGroup { name, url } => {
+            let n = group_name(name)?;
+            let u = https_url(url)?;
+            let c = format!("tik:urlgroup:{n}");
+            // one name, one list: refuse a tikontrol group, a URL group or anyone's address list of that name
+            if exists(r, SCRIPT, &c)? || exists(r, ALIST, &format!("tik:group:{n}"))? || !print(r, ALIST, &[".id"], Some(("list", &n)))?.is_empty() {
+                return Err(format!("an IP group or address list named {n} already exists"));
+            }
+            let script = format!("tik-urlgroup-{n}");
+            if !print(r, SCRIPT, &[".id"], Some(("name", &script)))?.is_empty() || !print(r, SCHED, &[".id"], Some(("name", &script)))?.is_empty() {
+                return Err(format!("a script or schedule named {script} already exists"));
+            }
+            let mut p = plan(format!("IP group {n} from a URL"), Risk::Low, feed(&script, &n, &u, &c, false), feed_undo(&c, false));
+            p.warnings.push(format!("Third-party list: the router downloads {u} now and once a day, and that server sees the router's public IP. Rules and routes using group {n} follow whatever the list contains."));
+            p.warnings.push("Very large lists can exceed what /tool/fetch keeps in memory; the script then logs a warning and keeps the old list.".into());
+            p
+        }
+        RemoveUrlGroup { name } => {
+            let n = slug(name)?;
+            let mut p = remove_feed(r, format!("Remove IP group {n}"), &format!("tik-urlgroup-{n}"), &n, &format!("tik:urlgroup:{n}"), false)?;
+            p.warnings.push("Rules that use this group stop matching anything.".into());
+            p
         }
         IsolateDevice { mac } => {
             let mac = norm_mac(mac)?;
@@ -667,11 +716,63 @@ mod tests {
     }
 
     #[test]
+    fn url_groups_fill_a_plain_list_without_drop_rules() {
+        let p = go(json!({"kind":"url-group","name":"cdn-ranges","url":"https://example.org/ranges.txt"}), &mut fake()).unwrap();
+        assert_eq!(p.risk, Risk::Low);
+        // the list is named exactly like the group, so rules (src_list/dst_list) can use it; no raw rules
+        assert_eq!(p.ops.iter().map(|o| (o.path, o.verb)).collect::<Vec<_>>(), [(SCRIPT, "add"), (SCHED, "add"), (SCRIPT, "run")]);
+        let src = &p.ops[0].args.iter().find(|(k, _)| *k == "source").unwrap().1;
+        assert!(src.contains(r#"url="https://example.org/ranges.txt""#) && src.contains(r#"list="cdn-ranges""#) && src.contains(r#"comment="tik:urlgroup:cdn-ranges""#), "{src}");
+        assert!(p.cli()[0].starts_with("/system/script/add name=tik-urlgroup-cdn-ranges "), "{}", p.cli()[0]);
+        assert_eq!(p.cli()[2], r#"/system/script/run [find name="tik-urlgroup-cdn-ranges"]"#);
+        assert_eq!(p.undo.iter().map(|o| o.path).collect::<Vec<_>>(), [SCHED, SCRIPT, ALIST]);
+        assert!(p.warnings.iter().any(|w| w.contains("Third-party") && w.contains("public IP")));
+        assert!(crate::apply::revert_script("u1", &p).unwrap().contains("tik:urlgroup:cdn-ranges"));
+
+        // removing reads the URL back from the script and the undo re-creates the same group
+        let mut f = Fake::default();
+        f.answers.insert("/system/script/print".into(), Ok(vec![row(&[("source", src.as_str())])]));
+        let r = go(json!({"kind":"remove-url-group","name":"cdn-ranges"}), &mut f).unwrap();
+        assert_eq!(r.cli(), p.undo_cli());
+        assert_eq!(r.undo_cli(), p.cli());
+        assert!(crate::apply::revert_script("u2", &r).is_ok(), "undo fits in a revert script");
+        assert!(go(json!({"kind":"remove-url-group","name":"cdn-ranges"}), &mut fake()).unwrap_err().contains("only"));
+
+        // a name already taken by a group, a URL group or another list is refused
+        let mut f = fake();
+        f.answers.insert("/ip/firewall/address-list/print".into(), Ok(vec![row(&[(".id", "*1")])]));
+        assert!(go(json!({"kind":"url-group","name":"cdn-ranges","url":"https://example.org/r.txt"}), &mut f).unwrap_err().contains("already exists"));
+        let mut f = fake();
+        f.answers.insert("/system/script/print".into(), Ok(vec![row(&[(".id", "*1")])]));
+        assert!(go(json!({"kind":"url-group","name":"cdn-ranges","url":"https://example.org/r.txt"}), &mut f).unwrap_err().contains("already exists"));
+        assert!(go(json!({"kind":"address-group","name":"cdn-ranges","addresses":["10.0.0.1"]}), &mut f).unwrap_err().contains("already exists"));
+
+        for bad in [
+            json!({"kind":"url-group","name":"g","url":"http://example.org/r.txt"}),
+            json!({"kind":"url-group","name":"g","url":"https://example.org/r.txt?key=1"}),
+            json!({"kind":"url-group","name":"g","url":"https://example.org/\"; /system/reboot; \""}),
+            json!({"kind":"url-group","name":"g","url":"https://example.org/$x"}),
+            json!({"kind":"url-group","name":"g","url":"https://user:pw@example.org/r.txt"}),
+            json!({"kind":"url-group","name":"g\"; /system/reboot","url":"https://example.org/r.txt"}),
+            json!({"kind":"url-group","name":"a b","url":"https://example.org/r.txt"}),
+            json!({"kind":"url-group","name":"g","url":"https://example.org/r.txt","drop":true}),
+            json!({"kind":"remove-url-group","name":"../g"}),
+            json!({"kind":"url-group","name":"tik-threat-x","url":"https://example.org/r.txt"}),
+            json!({"kind":"url-group","name":"TIK-geo-XX","url":"https://example.org/r.txt"}),
+            json!({"kind":"address-group","name":"tik-geo-XX","addresses":["10.0.0.1"]}),
+        ] {
+            assert!(go(bad.clone(), &mut fake()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn device_isolation_and_groups() {
         let p = go(json!({"kind":"isolate-device","mac":"aa-bb-cc-dd-ee-ff"}), &mut fake()).unwrap();
         assert!(p.cli()[0].starts_with("/interface/bridge/filter/add chain=forward src-mac-address=AA:BB:CC:DD:EE:FF/FF:FF:FF:FF:FF:FF action=drop"));
         let p = go(json!({"kind":"address-group","name":"servers","addresses":["10.0.0.2","10.0.1.0/24","10.0.2.1-10.0.2.9"]}), &mut fake()).unwrap();
         assert_eq!(p.ops.len(), 3);
+        assert!(go(json!({"kind":"address-group","name":"tik-threat-feed","addresses":["10.0.0.1"]}), &mut fake()).unwrap_err().contains("reserved"));
+        assert!(go(json!({"kind":"address-group","name":"tikka","addresses":["10.0.0.1"]}), &mut fake()).is_ok(), "only the tik- prefix");
         assert_eq!(p.undo_cli(), [r#"/ip/firewall/address-list/remove [find comment="tik:group:servers"]"#]);
     }
 

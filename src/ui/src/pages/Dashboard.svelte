@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { clients, internet, router, insights, radios, wifiTech, connectivity, adblock, signalQuality, bytes, bps, dur, hw } from '../lib/data'
+  import { clients, internet, router, insights, radios, wifiTech, connectivity, adblock, resilience, signalQuality, bytes, bps, dur, hw } from '../lib/data'
   import { live, displayName, activity, health, isp, type Range } from '../lib/live.svelte'
   import ActivityChart from '../lib/ActivityChart.svelte'
   import Donut from '../lib/Donut.svelte'
@@ -85,6 +85,7 @@
     link: { title: 'Radio Link Quality', body: linkCard },
     conn: { title: 'WiFi Connectivity', body: connCard },
     changes: { title: 'Recent Changes', body: changesCard },
+    resilience: { title: 'Resilience', body: resilienceCard },
   }
   // the latest admin events (changes, sign-ins, mode switches) from the server; this session's changes without it
   let adminEv = $state<{ t: number; level: string; text: string }[]>([])
@@ -286,6 +287,32 @@
     </section>
 {/snippet}
 
+{#snippet resilienceCard()}
+    {@const r = resilience}
+    <section class="card" aria-labelledby="res-h">
+      <header class="row between"><h3 id="res-h">Resilience</h3><a href="#/settings/internet" class="muted" aria-label="Internet settings">›</a></header>
+      <div class="res-head">
+        <span class="res-score {r.level}" aria-hidden="true">{r.score ?? '—'}</span>
+        <p class="res-sum"><b class={r.level === 'ok' ? 'good' : r.level}>{r.score == null ? 'Unknown' : `${r.score} of 100`}</b> · {r.summary}</p>
+      </div>
+      {#if internet.behind}<p class="muted small">This device sits behind another router, so internet failover and IPv6 are that router's job.</p>{/if}
+      <ul class="res-list">
+        {#each r.items as c (c.id)}
+          {@const st = c.weight === 0 ? 'note' : c.ok === true ? 'ok' : c.ok === false ? 'gap' : 'unknown'}
+          <li class={st}>
+            <span class="res-ic" aria-hidden="true">{#if st === 'ok'}<Icon name="check" size={13} />{:else if st === 'gap'}<Icon name="alert" size={13} />{:else}<span class="res-q">{st === 'note' ? 'i' : '?'}</span>{/if}</span>
+            <span class="res-txt">
+              <span class="row res-lbl"><b>{c.label}</b><span class="sr">:</span><span class="tiny {st === 'ok' ? 'good' : st === 'gap' ? 'warn' : 'muted'}">{st === 'ok' ? 'Done' : st === 'gap' ? 'Missing' : st === 'note' ? 'Not scored' : 'Unknown'}</span>
+                {#if c.fix && c.ok === false}<a class="tiny" href={c.fix} aria-label="Fix: {c.label}">Fix ›</a>{/if}</span>
+              <span class="tiny muted">{c.detail}</span>
+            </span>
+          </li>
+        {/each}
+      </ul>
+      <Ros cmd="/ip/route/print where dst-address=0.0.0.0/0; /tool/netwatch/print; /ip/dns/print; /system/ups/print; /file/print where type=backup" />
+    </section>
+{/snippet}
+
 {#snippet changesCard()}
     <section class="card">
       <header class="row between"><h3>Recent Changes</h3><a href="#/events" class="muted" aria-label="All events" onclick={() => keep('events.cat', 'Admin')}>›</a></header>
@@ -358,6 +385,17 @@
 {/snippet}
 
 <style>
+  .res-head { display: flex; gap: 12px; align-items: center; margin-bottom: 12px; }
+  .res-score { flex: none; width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; font-size: 16px; font-weight: 700; border: 3px solid var(--c, var(--muted)); color: var(--text); font-variant-numeric: tabular-nums; }
+  .res-sum { margin: 0; font-size: 12.5px; }
+  .res-list { list-style: none; margin: 0 0 4px; padding: 0; display: grid; gap: 8px; }
+  .res-list li { display: grid; grid-template-columns: 18px 1fr; gap: 6px; align-items: start; }
+  .res-ic { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; color: var(--muted); }
+  .res-list .ok .res-ic { color: var(--ok); } .res-list .gap .res-ic { color: var(--warn); }
+  .res-q { font-size: 11px; font-weight: 700; }
+  .res-txt { display: grid; gap: 2px; min-width: 0; font-size: 12.5px; }
+  .res-lbl { gap: 8px; flex-wrap: wrap; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .changes { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 12.5px; }
   .changes li { display: grid; grid-template-columns: 110px 1fr; gap: 8px; }
   .warnc { color: var(--warn); }

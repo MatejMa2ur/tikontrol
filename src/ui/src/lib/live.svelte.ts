@@ -1,7 +1,7 @@
 // Live state. With the tikontrol server the numbers arrive over Server-Sent Events (/api/v1/live)
 // and history comes from its store; in the mockup they are a random walk around the snapshot values.
 import { clients, internet, router, isBackend } from './data'
-import { api, site } from './backend'
+import { api, site, ApiError } from './backend'
 import { applyTheme, cleanTweaks, designs, palettes, DEFAULT_DESIGN, DEFAULT_PALETTE, type Tweaks } from './themes'
 
 const N = 120 // seconds of history in the WAN chart
@@ -72,6 +72,10 @@ export const prefs = $state({
   showRos: load<boolean>('tik.showRos', false),
   icons: load<Record<string, string>>('tik.icons', {}),
   notes: load<Record<string, string>>('tik.notes', {}),
+  // short labels per client for filtering and search (MAC -> tags; the server allows 8 of 1-24 characters)
+  tags: load<Record<string, string[]>>('tik.tags', {}),
+  // a 64x64 picture per client, scaled in this browser (MAC -> PNG/JPEG/WebP data URL); never sent anywhere but our server
+  photos: load<Record<string, string>>('tik.photos', {}),
   // example groups only without the server; with it the groups come from /prefs and a router starts with none
   groups: isBackend ? [] as { name: string; limit: string; members: string[] }[] : load<{ name: string; limit: string; members: string[] }[]>('tik.groups', [{ name: 'Family', limit: '', members: [] }, { name: 'IoT', limit: '10M/10M', members: [] }]),
   hidden: load<string[]>('tik.hidden', []),
@@ -82,10 +86,10 @@ export const prefs = $state({
   wideCards: load<string[]>('tik.wideCards', ['activity']),
   portProfiles: load<{ name: string; native: number; tagged: number[] }[]>('tik.portProfiles', []),
 })
-// Names, icons, notes, groups, hidden clients and the dashboard layout live on the server when there is one (shared by every
+// Names, icons, notes, tags, photos, groups, hidden clients and the dashboard layout live on the server when there is one (shared by every
 // browser and by MCP); the theme (mode, palette, design) and "show RouterOS" stay per browser, which is
 // per user as long as people don't share a browser profile.
-const SHARED = ['aliases', 'icons', 'notes', 'groups', 'hidden', 'cardOrder', 'hiddenCards', 'wideCards', 'portProfiles'] as const
+const SHARED = ['aliases', 'icons', 'notes', 'tags', 'photos', 'groups', 'hidden', 'cardOrder', 'hiddenCards', 'wideCards', 'portProfiles'] as const
 let loaded = !isBackend
 if (isBackend) api('/prefs').then((p) => { for (const k of SHARED) if (p?.[k]) (prefs as any)[k] = p[k]; loaded = true }).catch(() => (loaded = true))
 const dark = matchMedia('(prefers-color-scheme: dark)')
@@ -93,6 +97,17 @@ const follow = () => { if (prefs.auto) prefs.theme = dark.matches ? 'dark' : 'li
 dark.addEventListener('change', follow)
 $effect.root(() => { $effect(follow) })
 let saveTimer: ReturnType<typeof setTimeout> | undefined
+/** Why the last save of the shared prefs failed ('' once saved). The change stays in this browser and goes out again with
+ * the next change, or by itself after a network error; it is lost on reload until then. Shown by ClientDrawer. */
+export const prefsSave = $state({ error: '' })
+function pushPrefs(body: unknown) {
+  api('/prefs', { method: 'PUT', body }).then(() => (prefsSave.error = '')).catch((e) => {
+    // the server says which check failed (tags, photos, size...) in its own fixed words, never our text back
+    const refused = e instanceof ApiError && e.status >= 400 && e.status < 500
+    prefsSave.error = refused ? `Not saved: ${e.message}. Undo the last change and try again.` : 'Not saved: tikontrol could not be reached. Trying again in 15 seconds.'
+    if (!refused) { clearTimeout(saveTimer); saveTimer = setTimeout(() => pushPrefs(body), 15_000) }
+  })
+}
 $effect.root(() => {
   $effect(() => {
     localStorage.setItem('tik.theme', JSON.stringify(prefs.theme))
@@ -108,11 +123,15 @@ $effect.root(() => {
     if (!isBackend) { for (const k of SHARED) localStorage.setItem(`tik.${k}`, JSON.stringify(prefs[k])); return }
     if (!loaded) return
     clearTimeout(saveTimer)
-    saveTimer = setTimeout(() => api('/prefs', { method: 'PUT', body: JSON.parse(shared) }).catch(() => {}), 600)
+    saveTimer = setTimeout(() => pushPrefs(JSON.parse(shared)), 600)
   })
 })
 export const displayName = (c: { mac: string; name: string }) => prefs.aliases[c.mac] || c.name
 export const iconOf = (c: { mac: string; kind: string }) => prefs.icons[c.mac] || c.kind
+export const tagsOf = (mac: string): string[] => prefs.tags[mac] ?? []
+/** Bytes the shared prefs take as JSON: the server refuses more than 200 000 (api.rs put_prefs). */
+export const sharedSize = () => new TextEncoder().encode(JSON.stringify(Object.fromEntries(SHARED.map((k) => [k, prefs[k]])))).length
+export const PREFS_MAX = 200_000
 
 // ---------- Internet Activity history ----------
 // ponytail: synthetic until the backend stores samples (SQLite, PLAN §2). Seeded so it doesn't reshuffle on every render.

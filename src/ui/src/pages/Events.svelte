@@ -81,7 +81,7 @@
   let quiet = $state({ on: false, from: '23:00', to: '07:00' })
   let unacked = $state(0) // from the server when isBackend; AlarmManager keeps it current once opened
   if (isBackend) api<{ unacked: number }>('/alerts').then((v) => (unacked = v.unacked)).catch(() => {})
-  let history = $state(insights.filter((i) => i.level !== 'ok').map((i, n) => ({ id: n, title: i.title, sev: i.level === 'bad' ? 'critical' : 'warning', at: 'Today', ack: false })))
+  let history = $state(insights.filter((i) => i.level === 'warn' || i.level === 'bad').map((i, n) => ({ id: n, title: i.title, sev: i.level === 'bad' ? 'critical' : 'warning', at: 'Today', ack: false })))
   $effect(() => { keep('events.cat', cat); keep('events.q', q); keep('events.sev', sev) })
 </script>
 

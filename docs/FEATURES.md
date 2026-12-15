@@ -4,7 +4,8 @@ This is the single source of truth for **what UniFi Network has** and **where ti
 Update the Status column whenever a feature changes state. The progress numbers at the top are recounted by
 `src/scripts/progress.py` (run it after editing).
 
-Reference: UniFi Network Application 10.x (latest 10.6.109, Oct 2026), taken from public docs and release notes.
+Reference: UniFi Network Application 10.x and 11.x (up to 11.1, Nov 2026), taken from public docs and release notes.
+The release-by-release mapping for 10.1–11.1 is in [UniFi Network 10.1 – 11.1 releases](#unifi-network-101--111-releases).
 Clean-room: we copy the behaviour, never the assets.
 
 **Status:** ⬜ todo · 🎨 mockup (UI only, fake/snapshot data) · 🟨 in progress · ✅ done (real data, tested) · ➖ won't do
@@ -12,7 +13,7 @@ Clean-room: we copy the behaviour, never the assets.
 **Backing:** `ROS` = RouterOS API on the router · `CMR` = MikroTik CMR server · `tik` = our own logic/DB · `✗` = nothing can back it
 
 <!-- progress:start -->
-**Progress:** 130 ✅ · 112 🟨 · 0 🎨 · 5 ⬜ · 9 ➖ (256 items, 53% done) · 112 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
+**Progress:** 132 ✅ · 117 🟨 · 0 🎨 · 15 ⬜ · 17 ➖ (281 items, 50% done) · 117 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
 <!-- progress:end -->
 
 ---
@@ -325,6 +326,40 @@ Clean-room: we copy the behaviour, never the assets.
 | Runs on Docker (home server) 🔌 a Docker host reaches a real router through NAT | tik build | 0 | 🟨 |
 | One-paste RouterOS installer (`deploy/install.rsc`, checks, api-ssl, App, static lease, DNS) and uninstaller ([INSTALL.md](INSTALL.md)) 🔌 run `install.rsc` and `uninstall.rsc` on a real router | tik + ROS `/app` | 1 | 🟨 |
 | CHR dev/test router (`src/scripts/chr.sh`, QEMU) | – | 0 | ✅ |
+
+## UniFi Network 10.1 – 11.1 releases
+What each release announcement added, mapped to tikontrol. Rows for features already covered elsewhere point to their section and carry no status of their own, so they are not counted twice.
+Sources: the "Introducing UniFi Network" posts for 10.1, 10.2, 10.4, 10.5, 10.6, 11 and 11.1 on blog.ui.com (10.3 has no post; the 10.4 post says Time Machine arrived in 10.3).
+
+Already covered elsewhere: Topology Spotlight (10.6) → Topology · Device Supervisor (10.2) → Topology · Drift Inspector / Blueprints (10.6) → Topology · firewall rule hit statistics (10.5) → Routing · eBGP / OSPF view (10.4) → Routing · Test & Confirm and automatic rollback (10.5, 10.6 management VLAN) → Safe apply · STP edge, Auto STP Edge, BPDU Guard (10.2, 10.5) → Ports STP settings (`edge=auto` is the RouterOS default) · granular bulk updates (10.6) → scheduled fleet updates · roaming insights (10.1) → Client roaming history · enhanced system log filtering (10.1) → Events · Site Manager (10.1) → Sites switcher.
+
+| Release | Feature | Backing | Phase | Status |
+|---|---|---|---|---|
+| 11 | Network lists from a URL: an IP group filled from an https list the router fetches daily, usable in firewall rules (`url-group`; not in policy routes: RouterOS routing rules have no address-list match) 🔌 a real https list fills the group, refreshes daily, fits in memory on a small router, and a rule using it matches | ROS script + scheduler → address-list | 3 | 🟨 |
+| 10.6 | Port lock: lock a bridge port to the one device seen on it (`lock-port`, bridge filter drop in forward and input for any other MAC; refused unless exactly that device is on the port; High risk: the bridge host table only lists recently active devices, so quiet ones behind an unmanaged switch can be cut off; unlock's undo puts the rules back at the top of their chains) 🔌 a second device on the locked port gets no DHCP, LAN or internet; check hardware-offloaded ports between two switch-chip ports | ROS bridge filter | 3 | 🟨 |
+| 10.1 | Client tags: up to 8 per client, edited in the client panel, shown on rows, a tag filter and search (server-checked: printable, no bidi/format characters; checked end to end in a browser) | tik (prefs) | 2 | ✅ |
+| 11 | Custom device picture: upload a photo to label a device tikontrol doesn't recognise, cropped to 64×64 WebP in the browser; the server takes only PNG/JPEG/WebP data URLs ≤ 12 KB whose bytes match the type (no SVG); checked end to end in a browser. Pictures share the 200 KB prefs limit, so the server takes at most 100 | tik (prefs) | 2 | ✅ |
+| 10.5 | Client timeline (client panel tab): joins, leaves, stored events, linked log rows, first/last seen, busiest hours and top destinations by day, with filters (`lib/timeline.ts`, tested) 🔌 a day of real history and flows on a router: traffic and destination entries match the other tabs | tik | 2 | 🟨 |
+| 10.6 | Resilience score (dashboard card): which single points of failure are left (second WAN, WAN monitoring, backup age, second DNS server, UPS, firmware, memory), unknown checks left out of the score, and the router itself always named as one (`lib/resilience.ts`, tested) 🔌 a real router with a second WAN, `check-gateway`, a UPS and backups: fields and dates read as expected | tik on ROS data | 2 | 🟨 |
+| 10.4 | IPv6 readiness insight: IPv6 off, turned off, missing, or a DHCPv6 client that got no prefix, with the steps to turn it on (`lib/ipv6.ts`, tested) 🔌 `/ipv6/dhcp-client` `status`/`prefix` values on a real ISP line | tik on ROS `/ipv6` | 2 | 🟨 |
+| 11 | Topology history ("time machine"): how the topology changed over time | tik (stored neighbour/link snapshots) | 3 | ⬜ |
+| 10.4 | Port history: when a port went up/down or changed speed | tik history on ROS `/interface` | 3 | ⬜ |
+| 11.1 | Supernets: one address plan across sites, so New Network never suggests a subnet another site already uses | tik (sites) | 4 | ⬜ |
+| 11.1 | Blueprints: push the same policy (DNS, VLANs, Wi-Fi, content filter) to several sites and check compliance | tik (sites + intents) | 4 | ⬜ |
+| 11.1 | Zero-touch switch provisioning: port profiles applied when a matching switch connects | CMR vlan provisioning | 4 | ⬜ |
+| 10.2 | Enhanced Open (OWE) password-free encrypted guest Wi-Fi | ROS wifi security (driver dependent) | 4 | ⬜ |
+| 11 | Wi-Fi as WAN (a hotspot or phone as backup internet) | ROS wifi station + dhcp-client | 4 | ⬜ |
+| 10.2 | One-click firmware rollback | ROS `/system/package/downgrade` (needs the old packages on the router) | 4 | ⬜ |
+| 10.6 | Nightly automatic channel optimisation | ROS wifi channel settings + scheduler | 4 | ⬜ |
+| 10.4 | UPS battery thresholds | ROS `/system/ups` (USB UPS only) | 4 | ⬜ |
+| 11.1 | Guest-managed private passwords (guests create their own PPSK and VLAN) | ✗ needs a guest-facing write path; out of scope for a home router | – | ➖ |
+| 11.1 | Hotspot fields linked to property management systems | ✗ out of scope (commercial) | – | ➖ |
+| 11 | Matter and Thread devices in the topology | ✗ no RouterOS source | – | ➖ |
+| 11 | AI explanations for threat signatures (subscription) | ✗ no IDS | – | ➖ |
+| 11 | SD-WAN application routing across sites | ✗ beyond site-to-site VPN and policy routes | – | ➖ |
+| 10.6 | Multicast Suppressor, Link Debounce (10.5), AP name broadcasting (10.1) | ✗ UniFi device firmware features with no RouterOS setting | – | ➖ |
+| 10.4 | 4G/5G radio telemetry and LEO satellite RF view (10.1) | ✗ needs cellular/satellite hardware we don't target | – | ➖ |
+| 10.1 | Gateway high availability (shadow gateway) | ✗ see Shadow mode above | – | ➖ |
 
 ## Themes
 Not a UniFi feature: this is our own addition. Light or dark, the colour theme and the design theme are three separate choices. Themes are sets of CSS variables, so they need no router support.

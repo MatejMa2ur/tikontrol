@@ -330,8 +330,18 @@ paths:
       requestBody: { content: { application/json: { schema: { type: object, required: [days], properties: { days: { type: integer } } } } } }
       responses: { '200': { description: ok }, '400': { description: out of range }, '403': { description: not admin } }
   /api/v1/prefs:
-    get: { summary: Shared names, icons, notes, groups and hidden clients, responses: { '200': { description: ok } } }
-    put: { security: [{ session: [], csrf: [] }], summary: Replace prefs (size-capped), responses: { '200': { description: ok }, '413': { description: too large } } }
+    get: { summary: Shared names, icons, notes, tags, photos, groups and hidden clients, responses: { '200': { description: ok } } }
+    put:
+      security: [{ session: [], csrf: [] }]
+      summary: Replace prefs (size-capped)
+      description: >-
+        The whole body is at most 200 000 bytes. tags maps a client MAC (upper case, AA:BB:CC:DD:EE:FF) to at most 8
+        distinct tags of 1-24 characters (no control or format characters such as bidi overrides, soft hyphens or tag
+        characters, no surrounding spaces), for at most 2000 clients. photos maps a client MAC to a PNG, JPEG or WebP
+        base64 data URL (no SVG) of at most 12 KB once decoded, whose bytes must match the claimed type, for at most 100
+        clients; the browser scales pictures to 64x64 first. A refusal says which check failed in fixed words, never
+        echoing the request.
+      responses: { '200': { description: ok }, '400': { description: 'invalid: error names the failed check (tags, photos, names, groups, port profiles, hidden clients, dashboard cards)' }, '413': { description: body over 200 000 bytes } }
   /api/v1/router:
     get: { summary: Router connection (no passwords) and detected policies; selfAddress is tikontrol's own address toward the router (target for flows and syslog), responses: { '200': { description: ok } } }
     post:
