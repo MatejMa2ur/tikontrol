@@ -115,8 +115,14 @@ components:
     Intent:
       type: object
       required: [kind]
-      description: A Safe apply intent. `kind` selects the change; see src/server/src/apply.rs and src/server/src/intents/. `batch` groups up to 8 intents (`title`, `intents`) into one change, undone in reverse order. `switch-mode` (high risk) turns the router into a managed switch: `bridge`, `address` (a private address the bridge already has; refused otherwise), `gateway` (in that subnet), `dns`, `wifi` (`on`/`off`); it disables rather than deletes, tagging `tik:switch-off|<old comment>`, so `leave-switch-mode` (no fields) restores it exactly.
-      properties: { kind: { type: string, examples: [block-client, dns-record, port-forward, traffic-rule, set-port-mirror, create-bond, ssh-key, remove-ssh-key, switch-mode, leave-switch-mode, batch] } }
+      description: >-
+        A Safe apply intent. `kind` selects the change; see src/server/src/apply.rs and src/server/src/intents/. `batch` groups up to 8 intents (`title`, `intents`) into one change, undone in reverse order. `switch-mode` (high risk) turns the router into a managed switch: `bridge`, `address` (a private address the bridge already has; refused otherwise), `gateway` (in that subnet), `dns`, `wifi` (`on`/`off`); it disables rather than deletes, tagging `tik:switch-off|<old comment>`, so `leave-switch-mode` (no fields) restores it exactly.
+        `wifi-network` takes `security: owe` (Enhanced Open, new wifi package only, no passphrase allowed).
+        `wifi-wan` (high risk, new wifi package only) `{ radio, ssid, passphrase, distance (1-255, default 20) }` puts a free radio (disabled, no enabled virtual networks, not a bridge port, no DHCP client) in station mode, adds a DHCP client with a default route at `distance` (must be higher than the main default route's) and a WAN list entry, all tagged `tik:wifiwan`; the undo restores the radio's non-secret fields and unsets the uplink password. `remove-wifi-wan` (no fields) is one-shot: it leaves the radio disabled in `ap` mode without the uplink SSID and password.
+        `wifi-night-optimise` `{ time: "HH:MM" }` (new wifi package only) adds scheduler `tik-chanopt` (daily, fixed script) that restarts every enabled radio with an automatic channel, except radios in station mode and the `tik:wifiwan` uplink; `remove-wifi-night-optimise` (no fields).
+        `firmware-rollback` `{ version }` (high risk, one-shot) runs `/system/package/downgrade`. Refused unless the version is 7.18 or newer (tikontrol's minimum) and older than the installed one, routeros-<version>-<architecture-name>.npk is on the router (routeros-<version>.npk only on x86/x86_64), and it is the only RouterOS package file older than the installed version (the downgrade takes no version).
+        `ups-thresholds` `{ name, offline_time_min: 0-1440 | "never", min_runtime_min: 0-120 | "never" }` sets `/system/ups` offline-time (minutes on battery; 0 and "never" both mean no time limit, written as 0s) and min-runtime (hibernate at this much runtime left; "never" waits for the UPS's battery-low signal). High risk with an offline time of 1-2 minutes or a minimum runtime of 30 minutes or more (near-immediate hibernation on power loss). The undo restores the previous raw values.
+      properties: { kind: { type: string, examples: [block-client, dns-record, port-forward, traffic-rule, set-port-mirror, create-bond, ssh-key, remove-ssh-key, switch-mode, leave-switch-mode, wifi-wan, remove-wifi-wan, wifi-night-optimise, remove-wifi-night-optimise, firmware-rollback, ups-thresholds, batch] } }
       additionalProperties: true
     Preview:
       type: object
@@ -239,9 +245,35 @@ paths:
       responses: { '200': { description: '{ since, flows, talkers[{ ip, down, up, destinations[{ ip, bytes, name }] }], destinations[{ ip, bytes, name }], ports[{ proto, port, service, bytes }], geoip, countries[{ country (ISO code, ?? = unknown), bytes }] }' } }
   /api/v1/clients/offline:
     get: { summary: Clients seen before but not in the last 2 minutes, responses: { '200': { description: ok } } }
+  /api/v1/topology/history:
+    get:
+      summary: 'Neighbour (topology) history of this router: one entry each time the /ip/neighbor set changed (up to 500, older ones dropped by data retention, the newest always kept). Values come from other devices: plain text'
+      responses:
+        '200':
+          description: newest last
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [snaps]
+                properties:
+                  snaps:
+                    type: array
+                    items:
+                      type: object
+                      required: [t, links]
+                      properties:
+                        t: { type: integer, description: unix seconds }
+                        links:
+                          type: array
+                          maxItems: 128
+                          items:
+                            type: object
+                            required: [interface, identity, mac, board, address]
+                            properties: { interface: { type: string }, identity: { type: string }, mac: { type: string }, board: { type: string }, address: { type: string } }
   /api/v1/events:
     get:
-      summary: Derived events (newest first, max 500); format=csv exports with formula cells neutralised
+      summary: 'Derived events (newest first, max 500 of a 1000-event ring whose oldest non-Admin events are dropped first, so the admin audit trail survives floods): { t, cat, level, text, mac?, port? }. cat Topology: "<MAC> appeared on / disappeared from <port>" (the MAC only; names are resolved where shown), at most 8 per change plus "and N more neighbour changes". cat Ports (port = interface name): went down (warning), is up at <rate>, changed speed <old> → <new> (info); the first reading is a baseline, disabled ports are left out. format=csv exports with formula cells neutralised' 
       parameters:
         - { name: q, in: query, schema: { type: string } }
         - { name: cat, in: query, schema: { type: string } }
@@ -292,6 +324,41 @@ paths:
       summary: Remove an extra router (admin) with its sealed credentials, history and blueprint. Nothing on the router changes
       parameters: [{ name: id, in: query, required: true, schema: { type: string } }]
       responses: { '200': { description: ok }, '404': { description: no such site (the main router can't be removed here) } }
+  /api/v1/sites/subnets:
+    get:
+      summary: 'IPv4 networks of every site (Supernets), main router first: from each site''s last snapshot of /ip/address, as network CIDRs (192.0.2.1/24 -> 192.0.2.0/24), sorted. Any signed-in role; the same answer whatever X-Tik-Site names'
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sites: { type: array, items: { type: object, properties: { id: { type: string }, name: { type: string }, subnets: { type: array, items: { type: string } } } } }
+  /api/v1/sites/policy:
+    get:
+      summary: 'Settings of every site side by side (Blueprints), main router first, from each site''s last snapshot. No secrets: passphrases are never read. Any signed-in role'
+      responses:
+        '200':
+          description: 'error is the site''s last poll error, or "no router data yet"; security is null when the reader can''t tell (inherited from a security profile)'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sites:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+                        error: { type: [string, 'null'] }
+                        dns: { type: array, items: { type: string } }
+                        vlans: { type: array, items: { type: object, properties: { vlanId: { type: [integer, 'null'] }, name: { type: string }, subnet: { type: [string, 'null'] } } } }
+                        ssids: { type: array, items: { type: object, properties: { ssid: { type: string }, security: { enum: [wpa2, wpa2-wpa3, wpa3, open, owe, null] } } } }
+                        adlists: { type: array, items: { type: string }, description: URLs without query string or fragment (they can carry tokens) }
   /api/v1/drift:
     get: { summary: 'Config drift since the saved blueprint: { saved, changes: [{ menu, added[], removed[] }] }. Built from the reader''s structured prints (no secrets), not /export', responses: { '200': { description: ok }, '503': { description: no router data yet } } }
   /api/v1/drift/baseline:
@@ -339,9 +406,15 @@ paths:
         distinct tags of 1-24 characters (no control or format characters such as bidi overrides, soft hyphens or tag
         characters, no surrounding spaces), for at most 2000 clients. photos maps a client MAC to a PNG, JPEG or WebP
         base64 data URL (no SVG) of at most 12 KB once decoded, whose bytes must match the claimed type, for at most 100
-        clients; the browser scales pictures to 64x64 first. A refusal says which check failed in fixed words, never
-        echoing the request.
-      responses: { '200': { description: ok }, '400': { description: 'invalid: error names the failed check (tags, photos, names, groups, port profiles, hidden clients, dashboard cards)' }, '413': { description: body over 200 000 bytes } }
+        clients; the browser scales pictures to 64x64 first. supernet is "" (none) or a private IPv4 network (inside
+        10/8, 172.16/12 or 192.168/16) with a prefix of /8 to /24, stored as its network address (10.1.2.3/16 is saved as
+        10.1.0.0/16). provision holds at most 20 zero-touch switch rules { board (1-40 printable characters, as for
+        tags), uplink (an interface name: letters, digits, - _ . and spaces), pvid (1-4094), tagged (at most 32 distinct
+        VLAN ids 1-4094, not the pvid) }; the UI applies a matching rule with the port-profile intent. Only an admin may
+        change supernet, provision and portProfiles: a viewer's PUT that changes any of them (compared with the stored
+        value) is refused with 403; the other fields stay writable for viewers. A refusal says which check failed in
+        fixed words, never echoing the request.
+      responses: { '403': { description: 'a viewer changed supernet, provision or portProfiles' }, '200': { description: ok }, '400': { description: 'invalid: error names the failed check (tags, photos, names, groups, port profiles, hidden clients, dashboard cards, supernet, provision)' }, '413': { description: body over 200 000 bytes } }
   /api/v1/router:
     get: { summary: Router connection (no passwords) and detected policies; selfAddress is tikontrol's own address toward the router (target for flows and syslog), responses: { '200': { description: ok } } }
     post:

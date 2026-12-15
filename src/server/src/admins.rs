@@ -30,7 +30,7 @@ struct NewPassword {
 }
 
 fn audit(app: &App, s: &Session, text: String) {
-    lock(&app.live.history).event(Ev { t: crate::app::now(), cat: "Admin".into(), level: "warning".into(), text: format!("{}: {text}", s.user), mac: None });
+    lock(&app.live.history).event(Ev { t: crate::app::now(), cat: "Admin".into(), level: "warning".into(), text: format!("{}: {text}", s.user), mac: None, port: None });
 }
 
 pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
@@ -134,7 +134,7 @@ fn change_password(app: &App, req: &Req, s: &Session) -> Resp {
     sessions.remove_user(&s.user);
     let (token, ns) = sessions.create(&s.user, s.role.clone());
     drop(sessions);
-    lock(&app.live.history).event(Ev { t: crate::app::now(), cat: "Admin".into(), level: "info".into(), text: format!("{}: changed their password", s.user), mac: None });
+    lock(&app.live.history).event(Ev { t: crate::app::now(), cat: "Admin".into(), level: "info".into(), text: format!("{}: changed their password", s.user), mac: None, port: None });
     Resp::json(200, &json!({ "user": ns.user, "role": ns.role, "csrf": ns.csrf })).with("set-cookie", auth::session_cookie(&token, app.tls))
 }
 

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { internet, raw, bps, ports, dur } from '../../lib/data'
+  import { internet, raw, bps, ports, dur, hw, router } from '../../lib/data'
+  import { freeRadios, wifiWan } from '../../lib/wifiplus'
   import { review } from '../../lib/apply.svelte'
   import { isp } from '../../lib/live.svelte'
   import Icon from '../../lib/Icon.svelte'
@@ -36,6 +37,11 @@
     ...(wan.type === 'static' ? [`/ip/dhcp-client/set [find interface=${wanIf}] disabled=yes`, `/ip/address/add address=${wan.ip} interface=${wanIf}`, `/ip/route/add dst-address=0.0.0.0/0 gateway=${wan.gw}`] : []),
     ...(wan.type === 'pppoe' ? [`/interface/pppoe-client/add name=pppoe-wan interface=${wanIf} user=${wan.user} password="********" add-default-route=yes use-peer-dns=yes`, '/interface/list/member/add list=WAN interface=pppoe-wan'] : []),
   ]
+  // Wi-Fi as backup internet (wifi package): a free radio joins another network as a client, behind the wired WAN
+  const wwan = wifiWan(raw)
+  const free = freeRadios(raw)
+  let ww = $state({ radio: free[0]?.name ?? '', ssid: '', pass: '', distance: 20 })
+  const wwProblem = $derived(!ww.radio ? 'Pick a radio.' : !ww.ssid.trim() || new TextEncoder().encode(ww.ssid).length > 32 ? 'SSID: 1 to 32 bytes.' : ww.pass && (ww.pass.length < 8 || ww.pass.length > 63) ? 'Passphrase: 8 to 63 characters (or empty for an open network).' : !Number.isInteger(+ww.distance) || +ww.distance < 1 || +ww.distance > 50 ? 'Distance: 1 to 50.' : '')
   const serverList = () => d.servers.split(/[\s,]+/).filter(Boolean)
 </script>
 
@@ -78,6 +84,29 @@
         <button class="btn primary" disabled={!wan2.gw || !!second} onclick={() => review('Load balancing', [`/interface/list/member/add list=WAN interface=${wan2.port}`, `/ip/route/add dst-address=0.0.0.0/0 gateway=${wan2.gw} distance=${primaryDist === 99 ? 1 : primaryDist} check-gateway=ping`], { kind: 'wan-balance', interface: wan2.port, gateway: wan2.gw })}>Review & apply</button>
       {/if}
     </div>
+  {/if}
+</Section>
+
+<Section title="Wi-Fi as backup internet" desc="Use a free Wi-Fi radio as a client of another network (a phone hotspot, a neighbour's guest Wi-Fi) as a backup way out, behind the wired WAN." ros="/interface/wifi/print proplist=name,configuration.ssid,configuration.mode,disabled,comment where comment~&quot;tik:wifiwan&quot;; /ip/dhcp-client/print">
+  {#if hw.wifiPackage !== 'wifi'}
+    <Field label="Wi-Fi uplink" na={hw.wifiPackage === 'none' ? `${router.board ?? 'This router'} has no Wi-Fi` : `Needs the new wifi package (hAP ax/be). Not available on ${router.board ?? 'this router'}`}><span></span></Field>
+  {:else if wwan}
+    <div class="kv small">
+      <span class="muted">Radio</span><span class="mono">{wwan.interface || '—'}</span>
+      <span class="muted">Network</span><span>{wwan.ssid || '—'}</span>
+      <span class="muted">Status</span><span>{#if wwan.status === 'bound'}<span class="pill ok"><span class="dot ok"></span>Connected</span>{:else}<span class="pill warn">{wwan.status || 'not connected'}</span>{/if}</span>
+      <span class="muted">Address</span><span class="mono">{wwan.address || '—'}</span>
+    </div>
+    <div class="r"><button class="btn" onclick={() => review('Remove Wi-Fi backup internet', ['# remove-wifi-wan: the tik:wifiwan interface settings, DHCP client and WAN list entry'], { kind: 'remove-wifi-wan' })}>Remove</button></div>
+  {:else if !free.length}
+    <p class="muted small">Every Wi-Fi radio on this router serves an access point. A radio can either serve your devices or connect to another network, not both: turn one off under Settings → WiFi → Radios first.</p>
+  {:else}
+    <Field label="Radio" help="Only radios no access point uses"><select bind:value={ww.radio}>{#each free as r}<option value={r.name}>{r.name}{r.band ? ` (${r.band})` : ''}</option>{/each}</select></Field>
+    <Field label="Network name (SSID)"><input type="text" bind:value={ww.ssid} autocomplete="off" spellcheck="false" maxlength="32" /></Field>
+    <Field label="Passphrase" help="Sent to the router only, never stored or shown. Empty for an open network."><input type="password" bind:value={ww.pass} autocomplete="new-password" /></Field>
+    <Field label="Distance" help="Default route distance: higher than the wired WAN's, so it is only used when that one fails"><input type="number" min="1" max="50" bind:value={ww.distance} /></Field>
+    {#if wwProblem && (ww.ssid || ww.pass)}<p class="bad small" role="alert">{wwProblem}</p>{/if}
+    <div class="r"><button class="btn primary" disabled={!!wwProblem} onclick={() => review(`Wi-Fi backup internet via ${ww.radio}`, [`# wifi-wan: ${ww.radio} joins ${ww.ssid.trim()} as a station, DHCP client with distance ${ww.distance}, member of WAN`], { kind: 'wifi-wan', radio: ww.radio, ssid: ww.ssid.trim(), passphrase: ww.pass, distance: +ww.distance })}>Review & apply</button></div>
   {/if}
 </Section>
 
@@ -137,4 +166,5 @@
   .small { font-size: 12px; }
   .btn.small { padding: 3px 9px; }
   .down { color: var(--down); } .up { color: var(--up); }
+  .bad { color: var(--bad); }
 </style>

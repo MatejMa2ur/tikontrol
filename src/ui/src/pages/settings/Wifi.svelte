@@ -9,6 +9,7 @@
   import Modal from '../../lib/ui/Modal.svelte'
   import Qr from '../../lib/ui/Qr.svelte'
   import { cmr, loadCmr } from '../../lib/cmr.svelte'
+  import { nightOptimise, validTime } from '../../lib/wifiplus'
 
   const legacy = hw.wifiPackage !== 'wifi'
   const pkg = legacy ? 'wireless' : 'wifi'
@@ -19,7 +20,7 @@
   const pvidOf = (ifn: string) => +((raw.bridgePorts ?? []).find((p: any) => p.interface === ifn)?.pvid ?? 1)
   const networks: { id: number; name: string }[] = [{ id: 1, name: 'Default' }, ...(raw.vlans ?? []).map((v: any) => ({ id: +v['vlan-id'], name: String(v.comment ?? '').startsWith('tik:net:') ? v.comment.slice(8) : v.name }))]
   const netName = (id: number) => networks.find((n) => n.id === id)?.name ?? `VLAN ${id}`
-  const secOf = (auth?: string[]) => (!auth ? 'wpa2' : !auth.length ? 'open' : auth.includes('wpa3-psk') ? (auth.includes('wpa2-psk') ? 'wpa2-wpa3' : 'wpa3') : 'wpa2')
+  const secOf = (auth?: string[]) => (!auth ? 'wpa2' : !auth.length ? 'open' : auth.includes('owe') ? 'owe' : auth.includes('wpa3-psk') ? (auth.includes('wpa2-psk') ? 'wpa2-wpa3' : 'wpa3') : 'wpa2')
   const mbit = (n: unknown) => (+(n ?? 0) ? `${+(+n! / 1e6).toFixed(1)}M` : '0')
   const sched = (ifn: string, on: boolean) => String((raw.scheduler ?? []).find((x: any) => x.name === `tik-wifi-${on ? 'on' : 'off'}-${ifn}`)?.['start-time'] ?? '').slice(0, 5)
   // physical radios (virtual APs ride on their master); one checkbox per band
@@ -57,7 +58,7 @@
       ...(s.hidden !== before.hidden ? { hidden: s.hidden } : {}),
       ...(s.isolation !== before.isolation ? { isolated: s.isolation } : {}),
       ...(s.security !== before.security && s.security !== 'open' ? { security: s.security } : {}),
-      ...(s.password ? { passphrase: s.password } : {}),
+      ...(s.password && s.security !== 'owe' ? { passphrase: s.password } : {}),
       ...(before.ifaces.some((i) => !keep.includes(i)) ? { off: before.ifaces.filter((i) => !keep.includes(i)) } : {}),
       ...(s.network !== before.network ? { vlan: s.network } : {}),
       ...(legacy && s.limit !== before.limit ? { limit_down: down || '0', limit_up: up || down || '0' } : {}),
@@ -95,7 +96,18 @@
   const mloOk = !legacy && (raw.wifiRadios ?? []).some((r: any) => r['ml-group'])
   // WIFI: QR payload; \ ; , : " are escaped (zxing spec). The password is typed here and never leaves the browser.
   const esc = (v: string) => v.replace(/([\\;,:"])/g, '\\$1')
-  const wifiQr = (s: Ssid) => `WIFI:T:${s.security === 'open' ? 'nopass' : 'WPA'};S:${esc(s.name)};${s.security === 'open' ? '' : `P:${esc(qrPass)};`}${s.hidden ? 'H:true;' : ''};`
+  const noPass = (s: Ssid) => s.security === 'open' || s.security === 'owe'
+  const wifiQr = (s: Ssid) => `WIFI:T:${noPass(s) ? 'nopass' : 'WPA'};S:${esc(s.name)};${noPass(s) ? '' : `P:${esc(qrPass)};`}${s.hidden ? 'H:true;' : ''};`
+  const SEC_LABEL: Record<string, string> = { wpa2: 'WPA2', wpa3: 'WPA3', open: 'Open', owe: 'Enhanced Open', 'wpa2-wpa3': 'WPA2/WPA3' }
+
+  // nightly channel optimisation (wifi package): a tik-chanopt scheduler re-picks channels at a quiet hour
+  const night = nightOptimise(raw)
+  let nightEd = $state({ on: night.on, time: night.time })
+  const nightDirty = $derived(nightEd.on !== night.on || (nightEd.on && nightEd.time !== night.time))
+  function reviewNight() {
+    const i: Intent = nightEd.on ? { kind: 'wifi-night-optimise', time: nightEd.time } : { kind: 'remove-wifi-night-optimise' }
+    review(nightEd.on ? `Optimise Wi-Fi channels nightly at ${nightEd.time}` : 'Stop the nightly channel optimisation', cmds(i), i)
+  }
 
   // per-radio channel / power
   let rf = $state(phys.map((r) => ({ name: r.name, band: r.band, widths: r.widths.filter((w) => w <= r.maxWidth), channel: 'auto', width: r.width ?? r.maxWidth, power: 'default', on: r.running })))
@@ -141,7 +153,7 @@
       {#each list as s, i}
         <tr onclick={() => open(i)}>
           <td><span class="row"><Icon name="wifi" size={15} /><button class="plain" onclick={(e) => { e.stopPropagation(); open(i) }}><b>{s.name}</b></button>{#if s.hidden}<span class="pill">hidden</span>{/if}{#if s.guest}<span class="pill">guest</span>{/if}</span></td>
-          <td>{s.security === 'wpa2' ? 'WPA2' : s.security === 'wpa3' ? 'WPA3' : s.security === 'open' ? 'Open' : 'WPA2/WPA3'}</td>
+          <td>{SEC_LABEL[s.security] ?? s.security}</td>
           <td>{s.bands.join(' + ')}</td>
           <td>{netName(s.network)}</td>
           <td>{clients.filter((c) => c.ssid === s.name).length}</td>
@@ -165,6 +177,11 @@
       <button class="btn small" onclick={() => review(`${r.on ? 'Turn off' : 'Turn on'} ${r.name}`, [`${pkgPath}/${r.on ? 'disable' : 'enable'} [find name="${r.name}"]`], { kind: 'wifi-radio-enabled', package: pkg, interface: r.name, enabled: !r.on })}>{r.on ? 'Turn off' : 'Turn on'}</button>
     </Field>
   {/each}
+  <Field label="Optimise channels nightly" help={legacy ? undefined : `Each night at this time the router scans and moves its radios to the quietest channels. Clients drop for a few seconds.${night.disabled ? ' The schedule is disabled on the router now.' : ''}`} na={legacy ? NEW_PKG : undefined}>
+    <Toggle bind:checked={nightEd.on} disabled={legacy} label="Optimise channels nightly" />
+    {#if !legacy && nightEd.on}<input type="time" bind:value={nightEd.time} aria-label="Time of the nightly optimisation" required />{/if}
+    {#if !legacy && nightDirty}<button class="btn small" disabled={nightEd.on && !validTime(nightEd.time)} onclick={reviewNight}>Review</button>{/if}
+  </Field>
   <div class="r"><button class="btn" disabled={!rf.length} onclick={() => review('Radio settings', rf.map(radioCli), rf.length === 1 ? radioIntent(rf[0]) : { kind: 'batch', title: 'Radio settings', intents: rf.slice(0, 8).map(radioIntent) })}>Apply all radios</button></div>
 </Section>
 
@@ -205,8 +222,8 @@
 {#if edit}
   <Modal title={editIdx < 0 ? 'Create WiFi network' : `Edit ${edit.name}`} onclose={() => (edit = null)} wide>
     <Field label="Name (SSID)"><input type="text" bind:value={edit.name} /></Field>
-    <Field label="Password" help="Never read back from the router"><input type="password" bind:value={edit.password} placeholder="unchanged" /></Field>
-    <Field label="Security"><select bind:value={edit.security}><option value="wpa2">WPA2</option><option value="wpa2-wpa3">WPA2/WPA3</option><option value="wpa3">WPA3</option><option value="open">Open</option></select></Field>
+    {#if edit.security !== 'owe'}<Field label="Password" help="Never read back from the router"><input type="password" bind:value={edit.password} placeholder="unchanged" autocomplete="new-password" /></Field>{/if}
+    <Field label="Security" help={edit.security === 'owe' ? 'Encrypted without a password: anyone can join, but nobody can read the traffic of others. Devices from before 2020 may not see the network.' : !legacy && editIdx < 0 ? 'For Enhanced Open, create the network first, then edit it' : undefined}><select bind:value={edit.security}><option value="wpa2">WPA2</option><option value="wpa2-wpa3">WPA2/WPA3</option><option value="wpa3">WPA3</option>{#if !legacy}<option value="owe" disabled={editIdx < 0}>Enhanced Open (OWE, no password)</option>{/if}<option value="open">Open</option></select></Field>
     <Field label="Bands" help={editIdx < 0 ? 'A new network starts on one radio' : 'Unticking a band turns that radio off; ticking one renames the SSID that radio broadcasts'}>{#each phys as r}<label class="chk"><input type="checkbox" checked={edit.bands.includes(r.band)} onchange={() => (edit!.bands = edit!.bands.includes(r.band) ? edit!.bands.filter((b) => b !== r.band) : [...edit!.bands, r.band])} /> {r.band}</label>{/each}{#if !hw.bands.includes('6 GHz')}<label class="chk na" title="No 6 GHz radio on this router"><input type="checkbox" disabled /> 6 GHz</label>{/if}</Field>
     <Field label="Network" help={editIdx < 0 ? 'Set it after creating the network' : 'Bridge VLAN (PVID) for this SSID'}><select bind:value={edit.network} disabled={editIdx < 0}>{#each networks as n}<option value={n.id}>{n.name}{n.id > 1 ? ` (VLAN ${n.id})` : ''}</option>{/each}</select></Field>
     {@const cw = cmrAps(edit.name)}
@@ -247,8 +264,8 @@
 {#if qr}
   <Modal title="Join {qr.name}" onclose={() => { qr = null; qrPass = '' }}>
     <p class="muted small">tikontrol never reads Wi-Fi passwords from the router. Type it to make the code; it stays in this browser.</p>
-    {#if qr.security !== 'open'}<Field label="Password"><input type="password" bind:value={qrPass} autocomplete="off" /></Field>{/if}
-    <div class="qrbox">{#if qr.security === 'open' || qrPass.length >= 8}<Qr text={wifiQr(qr)} />{:else}<span class="muted small">Type the password to show the code</span>{/if}<span class="muted small">Point a phone camera at it</span></div>
+    {#if !noPass(qr)}<Field label="Password"><input type="password" bind:value={qrPass} autocomplete="off" /></Field>{/if}
+    <div class="qrbox">{#if noPass(qr) || qrPass.length >= 8}<Qr text={wifiQr(qr)} />{:else}<span class="muted small">Type the password to show the code</span>{/if}<span class="muted small">Point a phone camera at it</span></div>
   </Modal>
 {/if}
 

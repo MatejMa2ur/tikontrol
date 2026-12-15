@@ -15,6 +15,7 @@
   import Topology from './pages/Topology.svelte'
   import Devices from './pages/Devices.svelte'
   import SafeApply from './lib/ui/SafeApply.svelte'
+  import PushDialog from './lib/ui/PushDialog.svelte'
   import Events from './pages/Events.svelte'
   import Insights from './pages/Insights.svelte'
   import Hotspot from './pages/Hotspot.svelte'
@@ -146,6 +147,7 @@
 </header>
 
 <SafeApply />
+<PushDialog />
 <div class="shell">
   <nav class="rail" aria-label="Main">
     {#each pages as p, i}

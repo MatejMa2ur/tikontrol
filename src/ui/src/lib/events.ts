@@ -26,3 +26,18 @@ export function fold<E extends Ev>(rows: E[]): Folded<E>[] {
   }
   return out
 }
+
+const escRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/** A network device (neighbour) an event names by MAC, e.g. topology "AA:BB:… appeared on ether3": its alias, else the
+ *  identity it announces, else nothing. Only for MACs that are no client (clients are named by the client list). */
+export function neighborOf(e: Ev, neighbors: { 'mac-address'?: string; identity?: string }[], aliases: Record<string, string>): { mac: string; name: string } | undefined {
+  const mac = (e.mac ?? e.text.match(MAC)?.[0])?.toUpperCase()
+  if (!mac) return undefined
+  const n = neighbors.find((x) => (x['mac-address'] ?? '').toUpperCase() === mac)
+  const name = aliases[mac] || n?.identity || ''
+  return n || name ? { mac, name } : undefined
+}
+
+/** The event text with the MAC replaced by a name (any case); unchanged without a name. */
+export const withName = (text: string, mac: string, name: string) => (name ? text.replace(new RegExp(escRe(mac), 'gi'), name) : text)

@@ -155,6 +155,20 @@ pub struct Prefs {
     pub wide_cards: Vec<String>,
     /// named port templates (name, native VLAN, tagged VLANs) applied per port from the Ports page
     pub port_profiles: Vec<serde_json::Value>,
+    /// the address block every site's networks should fit in (Supernets), as a network CIDR; empty = none
+    pub supernet: String,
+    /// zero-touch switch provisioning: a newly adopted switch whose board matches gets this port profile on its uplink
+    pub provision: Vec<ProvisionRule>,
+}
+
+/// One provisioning rule (validated in api.rs). The UI applies it with the `port-profile` intent.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct ProvisionRule {
+    pub board: String,
+    pub uplink: String,
+    pub pvid: u16,
+    pub tagged: Vec<u16>,
 }
 
 impl Default for Prefs {
@@ -171,6 +185,8 @@ impl Default for Prefs {
             hidden_cards: Default::default(),
             wide_cards: default_wide(),
             port_profiles: Default::default(),
+            supernet: Default::default(),
+            provision: Default::default(),
         }
     }
 }

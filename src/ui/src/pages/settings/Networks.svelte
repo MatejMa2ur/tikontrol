@@ -1,12 +1,15 @@
 <script lang="ts">
-  import { raw, adblock } from '../../lib/data'
+  import { raw, adblock, isBackend } from '../../lib/data'
+  import { api, site } from '../../lib/backend'
+  import { prefs, prefsSave, canEditShared } from '../../lib/live.svelte'
+  import { cleanRules, parseTagged, ruleProblem, MAX_RULES, MAX_TAGGED } from '../../lib/provision'
   import { review, type Intent } from '../../lib/apply.svelte'
   import Icon from '../../lib/Icon.svelte'
   import Section from '../../lib/ui/Section.svelte'
   import Field from '../../lib/ui/Field.svelte'
   import Toggle from '../../lib/ui/Toggle.svelte'
   import Modal from '../../lib/ui/Modal.svelte'
-  import { poolUsage, overlap, suggest, span } from '../../lib/pool'
+  import { poolUsage, overlap, suggest, span, subnetFor, siteClash, insideSupernet, supernetProblem, cleanSites, type SiteNets } from '../../lib/pool'
 
   const addrs: any[] = raw.addresses ?? []
   const dhcp: any[] = raw.dhcpServers ?? []
@@ -83,9 +86,23 @@
   // suggest a VLAN ID and subnet nothing uses yet; the checks below and the server refuse clashes anyway
   const addrList: string[] = addrs.map((a) => String(a.address))
   const vlanIds: number[] = vlans.map((v) => Number(v['vlan-id']))
+  // other sites' subnets (GET /sites/subnets) are never suggested, and the site-wide supernet bounds the suggestion
+  let sites = $state<SiteNets[]>([])
+  if (isBackend) api('/sites/subnets').then((r) => (sites = cleanSites(r))).catch(() => {})
+  const others = $derived(sites.filter((x) => x.id !== site).flatMap((x) => x.subnets))
+  const sn = $derived(supernetProblem(prefs.supernet) ? '' : prefs.supernet.trim())
   const first = suggest(vlanIds, addrList)
+  function newNet() {
+    const s0 = suggest(vlanIds, addrList, others, sn)
+    n.vlan = s0.vlan
+    n.subnet = s0.subnet
+    open = true
+  }
   let n = $state({ name: 'IoT', vlan: first.vlan, subnet: first.subnet, dhcp: true, lease: '1d', dns: 'router', isolate: true, internet: true, mdns: false, igmp: false, ipv6: false, domain: 'iot.lan', filter: 'none' })
-  $effect(() => { n.subnet = `192.168.${n.vlan}.0/24` })
+  $effect(() => { n.subnet = subnetFor(n.vlan, [...addrList, ...others], sn) ?? '' })
+  // warnings, not refusals: another site's subnet only clashes once the sites are linked (VPN)
+  const clash = $derived(span(n.subnet) ? siteClash(n.subnet, sites, site) : undefined)
+  const outside = $derived(!!sn && !!span(n.subnet) && !insideSupernet(n.subnet, sn))
   const gw = $derived(n.subnet.replace(/\.0\/(\d+)$/, '.1'))
   const nDns = $derived(n.filter !== 'none' ? dnsFor(n.filter, gw, '') : n.dns === 'router' ? [] : [n.dns])
   const prefix = $derived(n.subnet.split('/')[1] ?? '24')
@@ -115,6 +132,7 @@
     : existing.some((e) => e.name.toLowerCase() === n.name.toLowerCase()) ? `A network named ${n.name} exists already.`
     : !Number.isInteger(n.vlan) || n.vlan < 2 || n.vlan > 4094 ? 'VLAN ID must be 2 to 4094.'
     : vlanIds.includes(n.vlan) ? `VLAN ${n.vlan} is in use already.`
+    : !n.subnet ? `No free /24 left${sn ? ` in the supernet ${sn}` : ''}: type a subnet.`
     : !/^\d+\.\d+\.\d+\.\d+\/(1[6-9]|2[0-9]|30)$/.test(n.subnet) || !span(n.subnet) ? 'Subnet: like 192.168.30.0/24 (prefix /16 to /30).'
     : overlap(n.subnet, addrList) ? `${n.subnet} overlaps ${overlap(n.subnet, addrList)} on this router.`
     : n.ipv6 && !v6pool ? 'IPv6 needs a delegated prefix.' : '')
@@ -129,6 +147,19 @@
     return parts.length === 1 ? parts[0] : { kind: 'batch', title: `Create network ${n.name}`, intents: parts }
   })
   const FILTER_HELP = 'Sets the DNS server DHCP hands out. Devices with their own DNS or DNS over HTTPS bypass it.'
+
+  const admin = canEditShared()
+  const ADMIN_ONLY = 'Only an admin can change this'
+  let snText = $state(prefs.supernet)
+  const snProblem = $derived(supernetProblem(snText))
+
+  // ---- one-click switch provisioning rules (shared pref, lib/provision.ts); Devices offers "Provision" ----
+  const rules = $derived(cleanRules(prefs.provision))
+  let rf = $state({ board: '', uplink: '', pvid: 10, tagged: '' })
+  const rfRule = $derived({ board: rf.board.trim(), uplink: rf.uplink.trim(), pvid: Number(rf.pvid), tagged: parseTagged(rf.tagged) })
+  const rfProblem = $derived(rules.length >= MAX_RULES ? `At most ${MAX_RULES} rules.` : rules.some((r) => r.board.toLowerCase() === rfRule.board.toLowerCase()) ? `A rule for “${rfRule.board}” exists already.` : ruleProblem(rfRule))
+  const addRule = () => { prefs.provision = [...rules, rfRule]; rf = { board: '', uplink: '', pvid: 10, tagged: '' } }
+  const dropRule = (i: number) => (prefs.provision = rules.filter((_, j) => j !== i))
 
   // ---- network-wide options ----
   const mdnsSupported = 'mdns-repeat-ifaces' in dns
@@ -167,7 +198,7 @@
 </script>
 
 <Section title="Networks" desc="Each network is a subnet with its own DHCP, optionally on its own VLAN." ros="/ip/address/print; /ip/pool/print; /ip/dhcp-server/print; /ip/dhcp-server/network/print; /interface/vlan/print; /ipv6/address/print; /ipv6/dhcp-server/print">
-  {#snippet actions()}<button class="btn primary" onclick={() => (open = true)}><Icon name="plus" size={14} /> New Network</button>{/snippet}
+  {#snippet actions()}<button class="btn primary" onclick={newNet}><Icon name="plus" size={14} /> New Network</button>{/snippet}
   <table>
     <thead><tr><th>Name</th><th>VLAN</th><th>Subnet</th><th>Gateway</th><th>DHCP range</th><th>Leases used</th><th>Lease</th><th>Domain</th><th>Filter</th><th>IPv6</th></tr></thead>
     <tbody>
@@ -178,6 +209,14 @@
 
 <Section title="Network-wide options" ros="/ip/dns/print; /interface/bridge/print; /ipv6/settings/print; /ipv6/pool/print">
   <Field label="DNS servers"><span class="mono small">{(dns.servers ?? []).join(', ')}</span></Field>
+  {#if sites.length >= 2}
+    <Field label="Supernet for all sites" help="New networks on every site are suggested inside it, never overlapping another site. A private range, /8 to /24. Saved in tikontrol, nothing changes on the routers.{admin ? '' : ` ${ADMIN_ONLY}.`}">
+      <input type="text" bind:value={snText} placeholder="10.20.0.0/16" aria-invalid={!!snProblem} readonly={!admin} />
+      {#if admin}<button class="btn small" disabled={!!snProblem || snText.trim() === prefs.supernet} onclick={() => (prefs.supernet = snText.trim())}>Save</button>{/if}
+    </Field>
+    {#if snProblem}<p class="bad small r" role="alert">{snProblem}</p>{/if}
+    {#if prefsSave.error}<p class="bad small r" role="alert">{prefsSave.error}</p>{/if}
+  {/if}
   <Field label="mDNS across networks" help="Lets AirPlay/Chromecast work between the networks you tick (at least two)" na={mdnsSupported ? undefined : 'Needs RouterOS 7.16 or later'}>
     {#if mdnsSupported}
       <fieldset class="checks"><legend class="sr">Networks that share mDNS</legend>
@@ -211,13 +250,36 @@
   {:else}<p class="muted small">No DHCP options.</p>{/if}
 </Section>
 
+<Section title="Switch provisioning" desc="Rules for MikroTik switches: when Devices finds one whose model matches, it offers a one-click Provision that sets every bridge port to the access VLAN and the uplink to carry the tagged VLANs. Each change still opens Safe apply and needs your confirmation; nothing is applied automatically.">
+  {#if rules.length}
+    <table>
+      <thead><tr><th>Model contains</th><th>Uplink</th><th>Access VLAN</th><th>Tagged on uplink</th><th><span class="sr">Actions</span></th></tr></thead>
+      <tbody>{#each rules as r, i}<tr class="nohover"><td><b>{r.board}</b></td><td class="mono">{r.uplink}</td><td>{r.pvid}</td><td>{r.tagged.join(', ') || '—'}</td><td class="r">{#if admin}<button class="btn small" onclick={() => dropRule(i)} aria-label="Remove the rule for {r.board}">Remove</button>{/if}</td></tr>{/each}</tbody>
+    </table>
+  {:else}<p class="muted small">No rules yet.</p>{/if}
+  {#if !admin}<p class="muted small">{ADMIN_ONLY}: the rules are shared by every site.</p>
+  {:else}
+  <div class="prov">
+    <label class="small">Model contains<input type="text" bind:value={rf.board} placeholder="CRS326" maxlength="40" /></label>
+    <label class="small">Uplink port<input type="text" bind:value={rf.uplink} placeholder="sfp-sfpplus1" maxlength="32" /></label>
+    <label class="small">Access VLAN<input type="number" bind:value={rf.pvid} min="1" max="4094" /></label>
+    <label class="small">Tagged VLANs (up to {MAX_TAGGED})<input type="text" bind:value={rf.tagged} placeholder="10,20,30" /></label>
+    <button class="btn" disabled={!!rfProblem} onclick={addRule}><Icon name="plus" size={14} /> Add rule</button>
+  </div>
+  {#if rfProblem && (rf.board || rf.uplink || rf.tagged)}<p class="bad small" role="alert">{rfProblem}</p>{/if}
+  {/if}
+  {#if prefsSave.error}<p class="bad small" role="alert">{prefsSave.error}</p>{/if}
+</Section>
+
 {#if open}
   <Modal title="New network" onclose={() => (open = false)} wide>
     <div class="cols">
       <div>
         <Field label="Name"><input type="text" bind:value={n.name} /></Field>
         <Field label="VLAN ID"><input type="number" bind:value={n.vlan} min="2" max="4094" /></Field>
-        <Field label="Subnet" help="Gateway {gw}"><input type="text" bind:value={n.subnet} /></Field>
+        <Field label="Subnet" help="Gateway {gw}{sn ? ` · suggested inside the supernet ${sn}` : ''}"><input type="text" bind:value={n.subnet} /></Field>
+        {#if clash}<p class="warnbox small" role="status"><Icon name="alert" size={14} /> {n.subnet} overlaps {clash.subnet} at the site “{clash.site}”. Fine while the sites stay apart; linking them (site-to-site VPN) would make addresses ambiguous.</p>{/if}
+        {#if outside}<p class="warnbox small" role="status"><Icon name="alert" size={14} /> {n.subnet} is outside the supernet {sn} set for your sites.</p>{/if}
         <Field label="Isolate network" help="No access to other networks, internet only"><Toggle bind:checked={n.isolate} label="Isolate" /></Field>
         <Field label="Internet access"><Toggle bind:checked={n.internet} label="Internet" /></Field>
         <details><summary class="small">Advanced</summary>
@@ -313,5 +375,9 @@
   .warnbox { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--warn) 14%, transparent); color: var(--warn); margin: 0 0 8px; }
   .bad { color: var(--bad); }
   .r { text-align: right; }
+  p.warnbox { margin: 4px 0 8px; }
+  .prov { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-top: 12px; }
+  .prov label { display: flex; flex-direction: column; gap: 3px; color: var(--muted); }
+  .prov input { width: 150px; }
   @media (max-width: 800px) { .cols { grid-template-columns: minmax(0, 1fr); } }
 </style>

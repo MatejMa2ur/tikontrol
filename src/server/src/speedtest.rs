@@ -168,7 +168,7 @@ fn run(app: &Arc<App>, s: &Session) -> Resp {
     let ok = save(app, sv);
     drop(g);
     let mbps = |b: f64| format!("{:.1} Mbit/s", b / 1e6);
-    lock(&app.live.history).event(Ev { t: r.t, cat: "System".into(), level: "info".into(), text: format!("{}: speed test via {}: down {}, up {}, {:.0} ms", s.user, r.host, mbps(r.down), mbps(r.up), r.ping), mac: None });
+    lock(&app.live.history).event(Ev { t: r.t, cat: "System".into(), level: "info".into(), text: format!("{}: speed test via {}: down {}, up {}, {:.0} ms", s.user, r.host, mbps(r.down), mbps(r.up), r.ping), mac: None, port: None });
     match ok {
         Ok(()) => Resp::json(200, &json!(r)),
         Err(_) => Resp::error(500, "could not save state"),

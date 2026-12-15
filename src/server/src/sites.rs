@@ -69,14 +69,123 @@ fn client_count(d: &Value) -> usize {
     macs.len()
 }
 
+/// IPv4 networks of a snapshot's `/ip/address` rows, as network CIDRs ("192.0.2.1/24" -> "192.0.2.0/24"), sorted, once each.
+fn subnets(d: &Value) -> Vec<String> {
+    let mut v: Vec<String> = d["addresses"].as_array().into_iter().flatten().filter_map(|a| network(a["address"].as_str()?)).collect();
+    v.sort_by_key(|n| net_key(n));
+    v.dedup();
+    v
+}
+
+/// "192.0.2.1/24" -> "192.0.2.0/24"; None for anything that isn't an IPv4 CIDR.
+pub fn network(cidr: &str) -> Option<String> {
+    let (a, n) = cidr.split_once('/')?;
+    let (ip, n) = (a.parse::<std::net::Ipv4Addr>().ok()?, n.parse::<u32>().ok().filter(|n| *n <= 32)?);
+    let mask = if n == 0 { 0 } else { u32::MAX << (32 - n) };
+    Some(format!("{}/{n}", std::net::Ipv4Addr::from(u32::from(ip) & mask)))
+}
+
+fn net_key(n: &str) -> (u32, u32) {
+    let (a, p) = n.split_once('/').unwrap_or((n, "0"));
+    (a.parse::<std::net::Ipv4Addr>().map(u32::from).unwrap_or(0), p.parse().unwrap_or(0))
+}
+
+/// Wi-Fi security as the Blueprints view names it, from RouterOS authentication types. None: not known
+/// from what the reader sees (the new wifi package can inherit it from a security profile).
+fn security(types: &[&str]) -> Option<&'static str> {
+    let has = |t: &str| types.contains(&t);
+    if has("owe") {
+        return Some("owe");
+    }
+    match (has("wpa2-psk") || has("wpa-psk"), has("wpa3-psk")) {
+        (true, true) => Some("wpa2-wpa3"),
+        (false, true) => Some("wpa3"),
+        (true, false) => Some("wpa2"),
+        _ => None,
+    }
+}
+
+fn strs(v: &Value) -> Vec<&str> {
+    v.as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default()
+}
+
+/// One site's settings for the Blueprints comparison: DNS servers, VLANs with their subnet, SSIDs with their
+/// security type (never a passphrase: the snapshot doesn't hold any) and ad-block lists.
+fn policy_of(d: &Value) -> Value {
+    let arr = |k: &str| d[k].as_array().cloned().unwrap_or_default();
+    let dns: Vec<&str> = strs(&d["dnsCfg"]["servers"]);
+    let addrs = arr("addresses");
+    let vlans: Vec<Value> = arr("vlans")
+        .iter()
+        .map(|v| {
+            let name = v["name"].as_str().unwrap_or_default();
+            let subnet = addrs.iter().filter(|a| a["interface"].as_str() == Some(name)).find_map(|a| network(a["address"].as_str()?));
+            json!({ "vlanId": v["vlan-id"].as_u64().or_else(|| v["vlan-id"].as_str().and_then(|s| s.parse().ok())), "name": name, "subnet": subnet })
+        })
+        .collect();
+    let mut ssids: Vec<(String, Option<&str>)> = vec![];
+    let profiles = arr("secProfiles");
+    for w in arr("wifi") {
+        let (Some(ssid), mode) = (w["ssid"].as_str(), w["mode"].as_str().unwrap_or("ap-bridge")) else { continue };
+        if mode.starts_with("station") {
+            continue;
+        }
+        let prof = profiles.iter().find(|p| p["name"] == w["security-profile"]);
+        let sec = prof.and_then(|p| if p["mode"] == "none" { Some("open") } else { security(&strs(&p["authentication-types"])) });
+        ssids.push((ssid.to_string(), sec));
+    }
+    for w in arr("wifiNew") {
+        let Some(ssid) = w["configuration.ssid"].as_str() else { continue };
+        ssids.push((ssid.to_string(), security(&strs(&w["security.authentication-types"]))));
+    }
+    ssids.sort();
+    ssids.dedup();
+    // query and fragment can carry an access token: only scheme, host and path leave here
+    let adlists: Vec<String> = arr("adlist").iter().filter_map(|a| a["url"].as_str().map(|u| u.split(['?', '#']).next().unwrap_or_default().to_string())).collect();
+    json!({ "dns": dns, "vlans": vlans, "ssids": ssids.iter().map(|(s, sec)| json!({ "ssid": s, "security": sec })).collect::<Vec<_>>(), "adlists": adlists })
+}
+
+/// Every site with its name: the main router first, then the extra ones in the order they were added.
+fn each_site(app: &Arc<App>) -> Vec<(Arc<App>, String)> {
+    let names: Vec<(String, String)> = lock(&app.store).state.sites.iter().map(|x| (x.id.clone(), x.name.clone())).collect();
+    let apps = lock(&app.sites).clone();
+    let mut v = vec![(app.clone(), "Main".to_string())];
+    v.extend(names.into_iter().filter_map(|(id, n)| apps.get(&id).map(|a| (a.clone(), n))));
+    v
+}
+
+/// Read-only views across sites (any signed-in role): subnets (Supernets) and settings (Blueprints).
+fn across(app: &Arc<App>, path: &str) -> Resp {
+    let rows: Vec<Value> = each_site(app)
+        .iter()
+        .map(|(a, name)| {
+            let snap = a.snap.read().unwrap_or_else(|e| e.into_inner());
+            let d = snap.data.as_deref();
+            if path.ends_with("/subnets") {
+                json!({ "id": a.site, "name": name, "subnets": d.map(subnets).unwrap_or_default() })
+            } else {
+                let mut p = d.map(policy_of).unwrap_or_else(|| json!({ "dns": [], "vlans": [], "ssids": [], "adlists": [] }));
+                p["id"] = json!(a.site);
+                p["name"] = json!(name);
+                p["error"] = json!(snap.error.clone().or_else(|| d.is_none().then(|| "no router data yet".to_string())));
+                p
+            }
+        })
+        .collect();
+    Resp::json(200, &json!({ "sites": rows }))
+}
+
 pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Resp {
-    let audit = |text: String| lock(&app.live.history).event(Ev { t: now(), cat: "Admin".into(), level: "warning".into(), text: format!("{}: {text}", s.user), mac: None });
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", p @ ("/api/v1/sites/subnets" | "/api/v1/sites/policy")) => return across(app, p),
+        (_, "/api/v1/sites/subnets" | "/api/v1/sites/policy") => return Resp::error(405, "use GET"),
+        (_, "/api/v1/sites") => {}
+        _ => return Resp::error(404, "not found"),
+    }
+    let audit = |text: String| lock(&app.live.history).event(Ev { t: now(), cat: "Admin".into(), level: "warning".into(), text: format!("{}: {text}", s.user), mac: None, port: None });
     match req.method.as_str() {
         "GET" => {
-            let names: Vec<(String, String)> = lock(&app.store).state.sites.iter().map(|x| (x.id.clone(), x.name.clone())).collect();
-            let mut list = vec![entry(app, "Main")];
-            let apps = lock(&app.sites).clone();
-            list.extend(names.iter().filter_map(|(id, n)| apps.get(id).map(|a| entry(a, n))));
+            let list: Vec<Value> = each_site(app).iter().map(|(a, n)| entry(a, n)).collect();
             Resp::json(200, &json!(list))
         }
         _ if s.role != Role::Admin => Resp::error(403, "admin role required"),
@@ -249,6 +358,72 @@ mod tests {
     }
 
     #[test]
+    fn subnets_and_policy_are_read_from_each_snapshot() {
+        let d = serde_json::json!({
+            "addresses": [{ "address": "192.0.2.1/24", "interface": "bridge" }, { "address": "198.51.100.7/29", "interface": "vlan-iot" }, { "address": "192.0.2.9/24", "interface": "bridge" }, { "address": "2001:db8::1/64" }, { "address": "10.9.0.1/30", "interface": "wg" }],
+            "dnsCfg": { "servers": ["192.0.2.53", "9.9.9.9"], "use-doh-server": "" },
+            "vlans": [{ "name": "vlan-iot", "vlan-id": 30, "interface": "bridge" }, { "name": "vlan-cam", "vlan-id": 40, "interface": "bridge" }],
+            "wifi": [{ "name": "wlan1", "ssid": "Home", "security-profile": "default", "mode": "ap-bridge" }, { "name": "wlan2", "ssid": "Upstream", "security-profile": "up", "mode": "station-bridge" }, { "name": "wlan3", "ssid": "Cafe", "security-profile": "open" }],
+            "secProfiles": [{ "name": "default", "mode": "dynamic-keys", "authentication-types": ["wpa2-psk"] }, { "name": "open", "mode": "none", "authentication-types": [] }],
+            "wifiNew": [{ "name": "wifi1", "configuration.ssid": "Home", "security.authentication-types": ["wpa2-psk", "wpa3-psk"] }, { "name": "wifi2", "configuration.ssid": "Lobby", "security.authentication-types": ["owe"] }, { "name": "wifi3", "configuration.ssid": "Inherited" }],
+            "adlist": [{ "url": "https://example.com/hosts.txt", "disabled": false }, { "url": "https://example.net/list?token=not-a-real-token#x" }, { "url": "https://example.org/a#frag" }],
+        });
+        assert_eq!(super::subnets(&d), ["10.9.0.0/30", "192.0.2.0/24", "198.51.100.0/29"]);
+        assert_eq!(super::network("10.1.2.3/0").as_deref(), Some("0.0.0.0/0"));
+        assert_eq!(super::network("10.1.2.3/33"), None);
+        let p = super::policy_of(&d);
+        assert_eq!(p["dns"], serde_json::json!(["192.0.2.53", "9.9.9.9"]));
+        assert_eq!(p["vlans"], serde_json::json!([{ "vlanId": 30, "name": "vlan-iot", "subnet": "198.51.100.0/29" }, { "vlanId": 40, "name": "vlan-cam", "subnet": null }]));
+        assert_eq!(p["ssids"], serde_json::json!([
+            { "ssid": "Cafe", "security": "open" }, { "ssid": "Home", "security": "wpa2" }, { "ssid": "Home", "security": "wpa2-wpa3" },
+            { "ssid": "Inherited", "security": null }, { "ssid": "Lobby", "security": "owe" },
+        ]), "station links are not this site's SSIDs");
+        assert_eq!(p["adlists"], serde_json::json!(["https://example.com/hosts.txt", "https://example.net/list", "https://example.org/a"]), "no query or fragment: they can hold tokens");
+        assert!(!p.to_string().contains("passphrase") && !p.to_string().contains("pre-shared"));
+    }
+
+    #[test]
+    fn cross_site_views_cover_every_site_for_any_role() {
+        let app = new_app();
+        let (c, csrf) = admin_session(&app);
+        let call = |r| handle(&app, with_session(r, &c, &csrf));
+        let id = json_of(&call(req("POST", "/api/v1/sites", r#"{"name":"Office"}"#)))["id"].as_str().unwrap().to_string();
+        app.snap.write().unwrap().data = Some(std::sync::Arc::new(serde_json::json!({ "addresses": [{ "address": "192.0.2.1/24", "interface": "bridge" }], "dnsCfg": { "servers": ["192.0.2.1"] } })));
+        let v = json_of(&call(req("GET", "/api/v1/sites/subnets", "")));
+        assert_eq!(v, serde_json::json!({ "sites": [{ "id": "", "name": "Main", "subnets": ["192.0.2.0/24"] }, { "id": id, "name": "Office", "subnets": [] }] }));
+        // the same answer whichever site the request names: the list is always across all of them
+        assert_eq!(json_of(&call(on(req("GET", "/api/v1/sites/subnets", ""), &id))), v);
+        let v = json_of(&call(req("GET", "/api/v1/sites/policy", "")));
+        assert_eq!(v["sites"][0], serde_json::json!({ "id": "", "name": "Main", "error": null, "dns": ["192.0.2.1"], "vlans": [], "ssids": [], "adlists": [] }));
+        assert_eq!(v["sites"][1]["error"], "no router data yet");
+        assert_eq!(v["sites"][1]["dns"], serde_json::json!([]));
+        assert_eq!(call(req("POST", "/api/v1/sites/policy", "{}")).status, 405);
+        assert_eq!(call(req("GET", "/api/v1/sites/other", "")).status, 404);
+        assert_eq!(handle(&app, req("GET", "/api/v1/sites/subnets", "")).status, 401);
+    }
+
+    #[test]
+    fn topology_history_and_supernet_pref_over_the_api() {
+        let app = new_app();
+        let (c, csrf) = admin_session(&app);
+        let call = |r| handle(&app, with_session(r, &c, &csrf));
+        assert_eq!(json_of(&call(req("GET", "/api/v1/topology/history", ""))), serde_json::json!({ "snaps": [] }));
+        app.live.observe(100, &serde_json::json!({ "neighbors": [{ "interface": "ether2", "identity": "sw", "mac-address": "AA:BB:CC:00:00:01", "board": "CRS", "address": "192.0.2.2" }] }));
+        let v = json_of(&call(req("GET", "/api/v1/topology/history", "")));
+        assert_eq!(v, serde_json::json!({ "snaps": [{ "t": 100, "links": [{ "interface": "ether2", "identity": "sw", "mac": "AA:BB:CC:00:00:01", "board": "CRS", "address": "192.0.2.2" }] }] }));
+        assert_eq!(handle(&app, req("GET", "/api/v1/topology/history", "")).status, 401);
+        // supernet: normalised on save, refused outside private space
+        assert_eq!(call(req("PUT", "/api/v1/prefs", r#"{"supernet":"10.20.3.4/16","provision":[{"board":"CRS326-24G-2S+","uplink":"sfp-sfpplus1","pvid":1,"tagged":[30]}]}"#)).status, 200);
+        let p = json_of(&call(req("GET", "/api/v1/prefs", "")));
+        assert_eq!(p["supernet"], "10.20.0.0/16");
+        assert_eq!(p["provision"], serde_json::json!([{ "board": "CRS326-24G-2S+", "uplink": "sfp-sfpplus1", "pvid": 1, "tagged": [30] }]));
+        let r = call(req("PUT", "/api/v1/prefs", r#"{"supernet":"203.0.113.0/24"}"#));
+        assert_eq!(r.status, 400);
+        assert!(json_of(&r)["error"].as_str().unwrap().starts_with("supernet:"));
+        assert_eq!(call(req("PUT", "/api/v1/prefs", r#"{"provision":[{"board":"x","uplink":"a;b","pvid":1,"tagged":[]}]}"#)).status, 400);
+    }
+
+    #[test]
     fn viewers_can_list_but_not_change_sites() {
         let app = new_app();
         let (c, csrf) = admin_session(&app);
@@ -258,5 +433,23 @@ mod tests {
         let vcsrf = json_of(&r)["csrf"].as_str().unwrap().to_string();
         assert_eq!(handle(&app, with_session(req("GET", "/api/v1/sites", ""), &vc, &vcsrf)).status, 200);
         assert_eq!(handle(&app, with_session(req("POST", "/api/v1/sites", r#"{"name":"x"}"#), &vc, &vcsrf)).status, 403);
+
+        // prefs: viewers keep names and tags, but the fields that steer router changes are the admin's
+        let put = |cookie: &str, csrf: &str, body: &str| handle(&app, with_session(req("PUT", "/api/v1/prefs", body), cookie, csrf));
+        let control = r#"{"supernet":"10.20.0.0/16","provision":[{"board":"CRS","uplink":"ether1","pvid":1,"tagged":[]}],"portProfiles":[{"name":"trunk"}]}"#;
+        assert_eq!(put(&c, &csrf, control).status, 200);
+        assert_eq!(put(&vc, &vcsrf, &control.replacen('{', r#"{"aliases":{"AA:BB:CC:00:00:01":"Phone"},"#, 1)).status, 200, "viewer: same control fields, new name");
+        for (body, what) in [
+            (control.replace("10.20.0.0/16", "10.30.0.0/16"), "supernet"),
+            (control.replace(r#""pvid":1"#, r#""pvid":2"#), "provision"),
+            (control.replace("trunk", "access"), "port profiles"),
+            (r#"{"aliases":{}}"#.to_string(), "supernet"),
+        ] {
+            let r = put(&vc, &vcsrf, &body);
+            assert_eq!(r.status, 403, "{body}");
+            assert!(json_of(&r)["error"].as_str().unwrap().contains(&format!("admin role required to change {what}")), "{body}");
+        }
+        let p = json_of(&handle(&app, with_session(req("GET", "/api/v1/prefs", ""), &c, &csrf)));
+        assert_eq!((p["supernet"].as_str(), p["aliases"]["AA:BB:CC:00:00:01"].as_str()), (Some("10.20.0.0/16"), Some("Phone")));
     }
 }

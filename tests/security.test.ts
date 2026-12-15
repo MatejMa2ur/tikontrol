@@ -18,6 +18,13 @@ test('versions compare numerically', () => {
   assert.equal(cmpVersion('7.18.2', '7.18.2'), 0)
   assert.equal(cmpVersion('7.19', '7.19rc1'), 1)
   assert.equal(cmpVersion('7.19rc1', '7.19'), -1)
+  // beta < rc < release, and the numbers after them compare as numbers
+  assert.equal(cmpVersion('7.21rc10', '7.21rc2'), 1)
+  assert.equal(cmpVersion('7.21rc2', '7.21rc10'), -1)
+  assert.equal(cmpVersion('7.21beta9', '7.21rc1'), -1)
+  assert.equal(cmpVersion('7.21rc1', '7.21beta9'), 1)
+  assert.equal(cmpVersion('7.21beta10', '7.21beta9'), 1)
+  assert.equal(cmpVersion('7.21rc3', '7.21rc3'), 0)
 })
 
 test('a clean router has no findings', () => {

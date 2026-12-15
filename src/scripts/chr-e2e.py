@@ -208,6 +208,15 @@ CASES = [
     ({"kind": "wifi-schedule", "interface": "wlan1", "on": "07:00", "off": "23:00"}, None, "error"),
     ({"kind": "wifi-schedule", "package": "wifi", "interface": "wifi1", "on": "07:00", "off": "23:00"}, None, "error"),
     ({"kind": "remove-wifi-schedule", "interface": "wlan1"}, None, "error"),
+    ({"kind": "wifi-network", "package": "wifi", "interfaces": ["wifi1"], "security": "owe"}, None, "error"),
+    ({"kind": "wifi-wan", "radio": "wifi2", "ssid": "Upstream", "passphrase": "not-a-real-secret-7"}, None, "error"),
+    ({"kind": "remove-wifi-wan"}, None, "error"),
+    ({"kind": "wifi-night-optimise", "time": "03:30"}, None, "error"),
+    ({"kind": "remove-wifi-night-optimise"}, None, "error"),
+    # system: no package file and no UPS on a CHR, so both are refused
+    ({"kind": "firmware-rollback", "version": "7.18.2"}, None, "error"),
+    ({"kind": "firmware-rollback", "version": "99.1"}, None, "error"),  # not older than the installed version
+    ({"kind": "ups-thresholds", "name": "ups1", "offline_time_min": 10, "min_runtime_min": 5}, None, "error"),
     # ports
     ({"kind": "remove-port-mirror"}, None, "error"),
     # security
@@ -258,6 +267,8 @@ SKIPPED = [
     ("routerboot-upgrade", "CHR has no RouterBOOT"),
     ("wifi-* success paths", "CHR has no Wi-Fi package: needs an AP (HARDWARE_TESTS.md)"),
     ("set-poe / poe-power-cycle success", "CHR has no PoE-out: needs a PoE board"),
+    ("firmware-rollback success", "installs an older RouterOS and restarts: needs a spare router with the .npk uploaded"),
+    ("ups-thresholds success", "CHR has no UPS: needs a router with the ups package and a UPS"),
 ]
 
 # FEATURES.md row each kind (or scenario) gives evidence for, printed in the summary.
@@ -289,7 +300,7 @@ ROWS = {
     "switch-mode": "Switch mode", "leave-switch-mode": "Switch mode",
     "remove-port-mirror": "Port mirroring", "set-port-mirror": "Port mirroring",
 }
-for k in ("wifi-radio-enabled", "wifi-guest", "remove-wifi-guest", "wifi-access-list", "remove-wifi-access-list", "wifi-signal-range", "remove-wifi-signal-range", "wifi-schedule", "remove-wifi-schedule"):
+for k in ("wifi-radio-enabled", "wifi-guest", "remove-wifi-guest", "wifi-access-list", "remove-wifi-access-list", "wifi-signal-range", "remove-wifi-signal-range", "wifi-schedule", "remove-wifi-schedule", "wifi-wan", "remove-wifi-wan", "wifi-night-optimise", "remove-wifi-night-optimise"):
     ROWS[k] = "Settings → WiFi (CHR refusal only)"
 
 

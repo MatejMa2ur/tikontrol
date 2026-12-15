@@ -156,6 +156,9 @@ const QUERIES: &[Q] = &[
     q("backups", "/file/print", &["name", "type", "size", "last-modified"]).query(&[("type", "backup")]),
     // tikontrol's text exports (tik-*.rsc); RouterOS lists .rsc files as type "script"
     q("exports", "/file/print", &["name", "type", "size", "last-modified"]).query(&[("type", "script")]),
+    // RouterOS package files on the router's storage (firmware rollback: routeros-<version>-<arch>.npk); trim() keeps *.npk
+    // ponytail: the "package" file type is from WinBox, unverified over the API
+    q("npk", "/file/print", &["name", "type", "size"]).query(&[("type", "package")]),
     q("addressLists", "/ip/firewall/address-list/print", &["list", "address", "dynamic", "comment"]),
     q("etherStats", "/interface/print", &["name", "rx-byte", "tx-byte", "rx-error", "tx-error", "rx-drop", "tx-drop"]).args(&[("stats", "")]).query(&[("type", "ether")]),
     one("ipv6", "/ipv6/settings/print", &["disable-ipv6"]),
@@ -165,7 +168,7 @@ const QUERIES: &[Q] = &[
     q("ipv6Dhcp", "/ipv6/dhcp-client/print", &["interface", "status", "prefix", "address", "request", "disabled", "comment"]).arrays(&["request"]),
     q("ipv6DhcpServers", "/ipv6/dhcp-server/print", &["name", "interface", "address-pool", "disabled", "comment"]),
     // optional: the `ups` package; without it the key is missing and the UPS check reads "unknown" (lib/resilience.ts)
-    q("ups", "/system/ups/print", &["name", "port", "disabled", "offline-time", "comment"]),
+    q("ups", "/system/ups/print", &["name", "port", "disabled", "offline-time", "min-runtime", "alarm-setting", "comment"]),
     q("kidControl", "/ip/kid-control/print", &["name", "rate-limit", "disabled"]),
     q("services", "/ip/service/print", &["name", "port", "disabled", "address", "certificate", "dynamic"]),
     q("log", "/log/print", &["time", "topics", "message"]).arrays(&["topics"]),
@@ -368,6 +371,9 @@ fn trim(out: &mut Map<String, Value>) {
         let n = log.len().saturating_sub(40);
         log.drain(..n);
     }
+    if let Some(Value::Array(f)) = out.get_mut("npk") {
+        f.retain(|x| x["name"].as_str().is_some_and(|n| n.ends_with(".npk")));
+    }
     if let Some(Value::Array(c)) = out.get_mut("dnsCache") {
         c.retain(|x| matches!(x["type"].as_str(), Some("A" | "AAAA")));
         c.truncate(300);
@@ -491,6 +497,17 @@ pub mod tests {
         assert_eq!(props("/ipv6/dhcp-client/print"), ["=.proplist=interface,status,prefix,address,request,disabled,comment"]);
         assert!(props("/ip/dns/print").contains(&"=.proplist=dynamic-servers".to_string()));
         assert!(props("/ip/route/print")[0].ends_with(",check-gateway"));
+        assert!(props("/system/ups/print")[0].contains(",offline-time,min-runtime,alarm-setting,"));
+    }
+
+    #[test]
+    fn npk_files_are_listed_by_name_type_and_size_only() {
+        let mut f = Fake::default();
+        f.answers.insert("/file/print".into(), Ok(vec![row(&[("name", "routeros-7.19.4-arm64.npk"), ("type", "package"), ("size", "13000000")]), row(&[("name", "flash/skins"), ("type", "directory")])]));
+        let s = snapshot(&mut f, false);
+        assert_eq!(s["npk"], json!([{ "name": "routeros-7.19.4-arm64.npk", "type": "package", "size": 13000000 }]));
+        let w = f.seen.iter().find(|w| w.contains(&"?type=package".to_string())).unwrap();
+        assert_eq!(w[1], "=.proplist=name,type,size");
     }
 
     #[test]

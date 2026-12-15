@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { ports, clients, raw, bytes, router } from '../lib/data'
+  import { ports, clients, raw, bytes, router, isBackend } from '../lib/data'
+  import { api, ApiError } from '../lib/backend'
+  import { drops24h, dropsSince, isDrop, portHistory, type PortEv } from '../lib/porthistory'
   import { displayName, prefs } from '../lib/live.svelte'
   import { review, type Intent } from '../lib/apply.svelte'
   import Icon from '../lib/Icon.svelte'
@@ -73,6 +75,14 @@
   // port lock: tik:portlock:<port> bridge filter rules (lock-port in src/server/src/intents/ports.rs)
   const lockOf = (p: string) => list(raw.bridgeFilter).find((r) => r?.comment === `tik:portlock:${p}`)
   const lockedTo = (p: string) => String(lockOf(p)?.['src-mac-address'] ?? '').replace(/^!/, '').split('/')[0]
+  // link history per port: the server's events that carry `port` (lib/porthistory.ts); not on the compact dashboard card
+  let pev = $state<{ list: PortEv[]; error: string; loaded: boolean }>({ list: [], error: '', loaded: false })
+  $effect(() => { if (isBackend && !compact && !pev.loaded) api<any[]>('/events')
+    .then((l) => (pev = { list: (Array.isArray(l) ? l : []).filter((e) => e && typeof e.port === 'string' && Number.isFinite(+e.t)).map((e) => ({ t: +e.t, text: String(e.text ?? ''), level: String(e.level ?? ''), port: e.port })), error: '', loaded: true }))
+    .catch((e) => (pev = { list: [], error: e instanceof ApiError && e.status === 404 ? '' : (e as Error).message, loaded: true })) })
+  const nowS = Math.floor(Date.now() / 1000)
+  const drops = $derived(drops24h(pev.list, nowS))
+  const when = (t: number) => new Date(t * 1000).toLocaleString()
   const lockCmds = (p: string, mac: string) => ['forward', 'input'].map((c) => `/interface/bridge/filter/add chain=${c} in-interface=${p} src-mac-address=!${mac}/FF:FF:FF:FF:FF:FF action=drop comment=tik:portlock:${p}`)
 </script>
 
@@ -89,7 +99,7 @@
           {@const bp = bports.find((b) => b.interface === p.name)}
           <tr onclick={() => open(p.name)}>
             <td class="row"><Icon name="ports" size={14} /> <button class="plain" onclick={(e) => { e.stopPropagation(); open(p.name) }}><b>{p.name}</b></button>{#if lockOf(p.name)}<span class="pill lock" title="Locked to {name(lockedTo(p.name))}"><Icon name="lock" size={11} /> Locked</span>{/if}</td>
-            <td><span class="pill {p.up ? 'ok' : ''}">{p.up ? 'Link up' : 'No link'}</span></td>
+            <td><span class="pill {p.up ? 'ok' : ''}">{p.up ? 'Link up' : 'No link'}</span>{#if drops[p.name]} <span class="pill warn" title="Link went down {drops[p.name]} time{drops[p.name] === 1 ? '' : 's'} in the last 24 hours">{drops[p.name]} drop{drops[p.name] === 1 ? '' : 's'} / 24 h</span>{/if}</td>
             <!-- virtual NICs (CHR) report no rate or duplex -->
             <td>{p.up && m(p.name).rate ? `${m(p.name).rate}${m(p.name)['full-duplex'] ? ' FD' : ' HD'}` : p.up ? 'Unknown' : '—'}</td>
             {#if !compact && poeRows.length}<td class="muted">{poeText(p.name) || '—'}</td>{/if}
@@ -134,6 +144,20 @@
         {:else if seen.length === 1}<button class="btn" onclick={() => go(`Lock ${edit} to ${name(seen[0])}`, lockCmds(edit ?? "", seen[0]), { kind: 'lock-port', interface: edit, mac: seen[0] })}><Icon name="lock" size={14} /> Lock to {name(seen[0])}</button>
         {:else}<span class="muted small">Needs exactly one device seen on this port ({seen.length} now)</span>{/if}
       </Field>
+    {/if}
+    {#if edit}
+      {@const hist = portHistory(pev.list, edit)}
+      {@const n = dropsSince(pev.list, edit, nowS - 86400)}
+      <div class="hist">
+        <div class="row between"><b class="small">Link history</b>{#if pev.loaded}<span class="pill {n ? 'warn' : ''}">{n} link drop{n === 1 ? '' : 's'} in the last 24 h</span>{/if}</div>
+        {#if !isBackend}<p class="muted small">Recorded by the tikontrol server while it runs; this preview has none.</p>
+        {:else if !pev.loaded}<p class="muted small" role="status">Loading…</p>
+        {:else if pev.error}<p class="bad small" role="alert">Couldn't load the events: {pev.error}</p>
+        {:else if !hist.length}<p class="muted small">No link changes recorded for {edit}.</p>
+        {:else}
+          <ul class="evs small">{#each hist as e}<li><span class="muted mono">{when(e.t)}</span> <span class:bad={isDrop(e)}>{e.text}</span></li>{/each}</ul>
+        {/if}
+      </div>
     {/if}
     <details><summary class="small">Advanced</summary>
       <p class="tiny warn">{UPLINK}</p>
@@ -204,4 +228,7 @@
   .warn { color: var(--warn); }
   .lock { margin-left: 6px; font-size: 11px; }
   summary { cursor: pointer; color: var(--muted); padding: 6px 0; }
+  .hist { padding: 10px 0; border-top: 1px solid var(--line); }
+  .evs { list-style: none; margin: 6px 0 0; padding: 0; max-height: 180px; overflow-y: auto; line-height: 1.7; }
+  .small { font-size: 12px; }
 </style>

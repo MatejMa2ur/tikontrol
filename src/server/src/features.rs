@@ -125,7 +125,7 @@ struct Id {
 }
 
 fn audit(app: &App, s: &Session, text: String, level: &str) {
-    lock(&app.live.history).event(Ev { t: now(), cat: "Admin".into(), level: level.into(), text: format!("{}: {text}", s.user), mac: None });
+    lock(&app.live.history).event(Ev { t: now(), cat: "Admin".into(), level: level.into(), text: format!("{}: {text}", s.user), mac: None, port: None });
 }
 
 pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {

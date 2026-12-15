@@ -13,7 +13,7 @@ Clean-room: we copy the behaviour, never the assets.
 **Backing:** `ROS` = RouterOS API on the router · `CMR` = MikroTik CMR server · `tik` = our own logic/DB · `✗` = nothing can back it
 
 <!-- progress:start -->
-**Progress:** 132 ✅ · 117 🟨 · 0 🎨 · 15 ⬜ · 17 ➖ (281 items, 50% done) · 117 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
+**Progress:** 132 ✅ · 127 🟨 · 0 🎨 · 5 ⬜ · 17 ➖ (281 items, 50% done) · 127 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
 <!-- progress:end -->
 
 ---
@@ -342,16 +342,16 @@ Already covered elsewhere: Topology Spotlight (10.6) → Topology · Device Supe
 | 10.5 | Client timeline (client panel tab): joins, leaves, stored events, linked log rows, first/last seen, busiest hours and top destinations by day, with filters (`lib/timeline.ts`, tested) 🔌 a day of real history and flows on a router: traffic and destination entries match the other tabs | tik | 2 | 🟨 |
 | 10.6 | Resilience score (dashboard card): which single points of failure are left (second WAN, WAN monitoring, backup age, second DNS server, UPS, firmware, memory), unknown checks left out of the score, and the router itself always named as one (`lib/resilience.ts`, tested) 🔌 a real router with a second WAN, `check-gateway`, a UPS and backups: fields and dates read as expected | tik on ROS data | 2 | 🟨 |
 | 10.4 | IPv6 readiness insight: IPv6 off, turned off, missing, or a DHCPv6 client that got no prefix, with the steps to turn it on (`lib/ipv6.ts`, tested) 🔌 `/ipv6/dhcp-client` `status`/`prefix` values on a real ISP line | tik on ROS `/ipv6` | 2 | 🟨 |
-| 11 | Topology history ("time machine"): how the topology changed over time | tik (stored neighbour/link snapshots) | 3 | ⬜ |
-| 10.4 | Port history: when a port went up/down or changed speed | tik history on ROS `/interface` | 3 | ⬜ |
-| 11.1 | Supernets: one address plan across sites, so New Network never suggests a subnet another site already uses | tik (sites) | 4 | ⬜ |
-| 11.1 | Blueprints: push the same policy (DNS, VLANs, Wi-Fi, content filter) to several sites and check compliance | tik (sites + intents) | 4 | ⬜ |
-| 11.1 | Zero-touch switch provisioning: port profiles applied when a matching switch connects | CMR vlan provisioning | 4 | ⬜ |
-| 10.2 | Enhanced Open (OWE) password-free encrypted guest Wi-Fi | ROS wifi security (driver dependent) | 4 | ⬜ |
-| 11 | Wi-Fi as WAN (a hotspot or phone as backup internet) | ROS wifi station + dhcp-client | 4 | ⬜ |
-| 10.2 | One-click firmware rollback | ROS `/system/package/downgrade` (needs the old packages on the router) | 4 | ⬜ |
-| 10.6 | Nightly automatic channel optimisation | ROS wifi channel settings + scheduler | 4 | ⬜ |
-| 10.4 | UPS battery thresholds | ROS `/system/ups` (USB UPS only) | 4 | ⬜ |
+| 11 | Topology history ("time machine"): the neighbour set stored on each change (500 change points), a History control in Topology showing the links at a past time and the diff with now, and "appeared / disappeared" Topology events (MAC only in the text, name shown from aliases; at most 8 per change, and a spoofed flood can't evict real neighbours or push Admin events out of the log) 🔌 plug a real MikroTik switch in and out: change points and events appear | tik (stored neighbour snapshots) | 3 | 🟨 |
+| 10.4 | Port history: up/down and speed-change events per port from the snapshot's ethernet state and rate (no extra router read), shown in the port panel with link drops in the last 24 h 🔌 unplug a cable and force 100 Mbps on a real port: one event each | tik history on ROS `/interface/ethernet` | 3 | 🟨 |
+| 11.1 | Supernets: an optional private address block shared by all sites (server-checked), New Network suggests only free subnets inside it and warns when a subnet overlaps another site (`GET /api/v1/sites/subnets`) 🔌 two real routers as sites | tik (sites) | 4 | 🟨 |
+| 11.1 | Blueprints: DNS servers, VLANs, SSIDs and ad-block lists of this site compared with every other site (`GET /api/v1/sites/policy`, no secrets), and Push opens Safe apply on the other site with the same intent (Wi-Fi asks for the password, which is never read back) 🔌 two real routers as sites: push each kind and confirm | tik (sites + intents) | 4 | 🟨 |
+| 11.1 | Switch provisioning rules: board match, uplink, access VLAN and tagged VLANs (shared, server-checked); a matching switch gets a one-click Provision that opens Safe apply with `port-profile` intents. Not automatic: every write is still confirmed in the browser 🔌 a real switch as a site: rule matches and the plan sets the ports | tik (sites + port-profile intent) | 4 | 🟨 |
+| 10.2 | Enhanced Open (OWE) password-free encrypted Wi-Fi: `security:"owe"` on the `wifi` package only, refused on legacy `wireless`, with a warning that older devices can't see it 🔌 a real AP on the `wifi` package: a phone joins encrypted without a password | ROS wifi security | 4 | 🟨 |
+| 11 | Wi-Fi as WAN (`wifi-wan`): a free radio (disabled, no AP on it) joins a hotspot as a station with a DHCP client at a higher route distance than the main WAN, in the WAN list; High risk; refused on a radio that serves an AP; password masked and never in the revert script 🔌 a real AP radio joins a phone hotspot and takes over when the main WAN fails | ROS wifi station + dhcp-client | 4 | 🟨 |
+| 10.2 | Firmware rollback (`firmware-rollback`): offered for each older `routeros-<version>.npk` already in the router's files, High risk, reboots, no automatic way back; tikontrol never downloads packages 🔌 on a CHR: the `package` file type, and `/system/package/downgrade` over the API without a prompt | ROS `/system/package/downgrade` | 4 | 🟨 |
+| 10.6 | Nightly channel optimisation (`wifi-night-optimise`): a daily scheduler `tik-chanopt` running a fixed script that restarts each radio on automatic channel, so it picks the least busy one; clients drop for a few seconds at that time 🔌 a real AP on the `wifi` package: the script runs and the channel changes | ROS wifi + scheduler | 4 | 🟨 |
+| 10.4 | UPS thresholds (`ups-thresholds`): time on battery and minimum runtime before the router hibernates, each a number of minutes or never, High risk when a short offline time or a long minimum runtime would take the router down on a power blip, with undo 🔌 a real USB UPS: confirm what `0s` and `never` mean for `offline-time` and `min-runtime` (the manual was unreachable, so the help text is from the older manual) and that the router hibernates at the threshold | ROS `/system/ups` | 4 | 🟨 |
 | 11.1 | Guest-managed private passwords (guests create their own PPSK and VLAN) | ✗ needs a guest-facing write path; out of scope for a home router | – | ➖ |
 | 11.1 | Hotspot fields linked to property management systems | ✗ out of scope (commercial) | – | ➖ |
 | 11 | Matter and Thread devices in the topology | ✗ no RouterOS source | – | ➖ |

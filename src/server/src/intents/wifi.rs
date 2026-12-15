@@ -137,9 +137,25 @@ enum W {
     /// Hotspot 2.0 / Passpoint: a tagged interworking profile attached to one interface.
     WifiPasspoint { interface: String, domain: String, realm_method: String, network_type: String, internet: bool },
     RemoveWifiPasspoint { interface: String },
+    /// Wi-Fi as WAN: a free radio joins another network as a station and becomes a backup internet uplink.
+    WifiWan {
+        radio: String,
+        ssid: String,
+        passphrase: String,
+        #[serde(default = "wan_distance")]
+        distance: u8,
+    },
+    RemoveWifiWan {},
+    /// Every night at `time`, restart each radio on an automatic channel so it picks the least busy one again.
+    WifiNightOptimise { time: String },
+    RemoveWifiNightOptimise {},
 }
 
-const KINDS: &[&str] = &["wifi-network", "wifi-radio", "wifi-radio-enabled", "wifi-guest", "remove-wifi-guest", "wifi-access-list", "remove-wifi-access-list", "wifi-signal-range", "remove-wifi-signal-range", "wifi-schedule", "remove-wifi-schedule", "wifi-client-vlan", "remove-wifi-client-vlan", "wifi-private-psk", "remove-wifi-private-psk", "wifi-roaming", "wifi-mlo", "wifi-passpoint", "remove-wifi-passpoint"];
+fn wan_distance() -> u8 {
+    20
+}
+
+const KINDS: &[&str] = &["wifi-network", "wifi-radio", "wifi-radio-enabled", "wifi-guest", "remove-wifi-guest", "wifi-access-list", "remove-wifi-access-list", "wifi-signal-range", "remove-wifi-signal-range", "wifi-schedule", "remove-wifi-schedule", "wifi-client-vlan", "remove-wifi-client-vlan", "wifi-private-psk", "remove-wifi-private-psk", "wifi-roaming", "wifi-mlo", "wifi-passpoint", "remove-wifi-passpoint", "wifi-wan", "remove-wifi-wan", "wifi-night-optimise", "remove-wifi-night-optimise"];
 
 /// Which Wi-Fi package this router runs: the one whose menu lists at least one interface. An empty menu
 /// isn't enough: RouterOS 7.25 has `/interface/wifi` even on a CHR with no radio at all.
@@ -185,7 +201,7 @@ fn auth_types(sec: &str) -> Result<&'static str, String> {
         "wpa2" => Ok("wpa2-psk"),
         "wpa2-wpa3" => Ok("wpa2-psk,wpa3-psk"),
         "wpa3" => Ok("wpa3-psk"),
-        _ => Err("security must be wpa2, wpa2-wpa3 or wpa3".into()),
+        _ => Err("security must be wpa2, wpa2-wpa3, wpa3 or owe (new wifi package)".into()),
     }
 }
 
@@ -297,8 +313,16 @@ fn build(w: W, r: &mut dyn Router) -> Result<Plan, String> {
                 return Err("a radio can't both broadcast and stop broadcasting the SSID".into());
             }
             let name = name.as_deref().map(ssid).transpose()?;
-            let auth = security.as_deref().map(auth_types).transpose()?;
+            // OWE (Enhanced Open): encrypted without a password, new wifi package only
+            let owe = security.as_deref() == Some("owe");
+            if owe && pkg != Pkg::Wifi {
+                return Err(format!("OWE (Enhanced Open) {NEW_PKG_ONLY}"));
+            }
+            let auth = if owe { Some("owe") } else { security.as_deref().map(auth_types).transpose()? };
             let pass = pass.as_deref().filter(|p| !p.is_empty()).map(passphrase).transpose()?;
+            if owe && pass.is_some() {
+                return Err("an OWE (Enhanced Open) network has no password: leave the passphrase empty".into());
+            }
             if vlan.is_some_and(|v| !(1..=4094).contains(&v)) {
                 return Err("VLAN must be 1-4094".into());
             }
@@ -393,7 +417,9 @@ fn build(w: W, r: &mut dyn Router) -> Result<Plan, String> {
                 }
             }
             let risk = if pass.is_some() || auth.is_some() { Risk::High } else if name.is_some() || vlan.is_some() || !off.is_empty() { Risk::Medium } else { Risk::Low };
-            if pass.is_some() {
+            if owe {
+                warnings.push("High risk: every client disconnects. OWE encrypts traffic without a password, but anyone in range can still join. Older devices (before about 2019, many IoT devices) can't see or join an OWE network at all.".into());
+            } else if pass.is_some() {
                 warnings.insert(0, PASS_WARNING.into());
             } else if auth.is_some() {
                 warnings.push("High risk: changing the security type disconnects every client; older devices may not support WPA3.".into());
@@ -798,8 +824,135 @@ fn build(w: W, r: &mut dyn Router) -> Result<Plan, String> {
             undo.extend(back);
             Ok(plan(format!("Remove Passpoint on {i}"), Risk::Low, ops, undo))
         }
+        W::WifiWan { radio, ssid: name, passphrase: pass, distance } => {
+            let (radio, name, pass) = (ifname(&radio)?, ssid(&name)?, passphrase(&pass)?);
+            if distance == 0 {
+                return Err("distance must be 1-255".into());
+            }
+            if detect(r)? != Pkg::Wifi {
+                return Err(format!("Wi-Fi as WAN {NEW_PKG_ONLY}"));
+            }
+            let w = Pkg::Wifi.path();
+            if !r.run(&Cmd::new(&format!("{w}/print")).proplist(&["name"]).query("comment", WAN_TAG))?.is_empty() {
+                return Err("a Wi-Fi uplink from tikontrol already exists: remove it first".into());
+            }
+            let rows = r.run(&Cmd::new(&format!("{w}/print")).proplist(&["name", "master-interface", "disabled"]).query("name", &radio))?;
+            let row = rows.first().ok_or_else(|| format!("this router has no Wi-Fi interface {radio}"))?;
+            if row.get("master-interface").is_some_and(|m| !m.is_empty()) {
+                return Err(format!("{radio} is a virtual interface: pick a radio (a master interface)"));
+            }
+            // tikontrol never reads Wi-Fi passwords, so it can't put back an access point it took over: only a free radio
+            let slaves = r.run(&Cmd::new(&format!("{w}/print")).proplist(&["name", "disabled"]).query("master-interface", &radio))?;
+            if !row.get("disabled").is_some_and(|v| is_true(v)) || slaves.iter().any(|x| !x.get("disabled").is_some_and(|v| is_true(v))) {
+                return Err(format!("{radio} serves Wi-Fi now: pick a free radio, or turn off its Wi-Fi networks (the radio and every virtual network on it) first"));
+            }
+            if !r.run(&Cmd::new("/interface/bridge/port/print").proplist(&["bridge"]).query("interface", &radio))?.is_empty() {
+                return Err(format!("{radio} is a bridge port: an uplink in the LAN bridge would join the other network to yours. Remove it from the bridge first"));
+            }
+            if !r.run(&Cmd::new("/ip/dhcp-client/print").proplist(&["interface"]).query("interface", &radio))?.is_empty() {
+                return Err(format!("{radio} already has a DHCP client"));
+            }
+            if r.run(&Cmd::new("/interface/list/print").proplist(&["name"]).query("name", "WAN"))?.is_empty() {
+                return Err("this router has no WAN interface list: the default firewall protects the internet side through it, so the uplink can't be added safely".into());
+            }
+            // the main WAN must stay preferred: the backup's default route gets a higher distance
+            let routes = r.run(&Cmd::new("/ip/route/print").proplist(&["distance", "routing-table", "disabled"]).query("dst-address", "0.0.0.0/0"))?;
+            let main = routes.iter().filter(|x| !x.get("disabled").is_some_and(|v| is_true(v)) && x.get("routing-table").is_none_or(|t| t.is_empty() || t == "main")).filter_map(|x| x.get("distance")?.parse::<u8>().ok()).min();
+            if let Some(m) = main {
+                if distance <= m {
+                    return Err(format!("distance must be higher than the main internet route's ({m}), or the Wi-Fi uplink would take over all traffic"));
+                }
+            }
+            let (set, mut undo) = set_fields(
+                r,
+                w,
+                &radio,
+                vec![
+                    ("configuration.mode", Some("station".into())),
+                    ("configuration.ssid", Some(name.clone())),
+                    ("security.authentication-types", Some("wpa2-psk,wpa3-psk".into())),
+                    ("security.passphrase", Some(pass)),
+                    ("disabled", Some("no".into())),
+                    ("comment", Some(WAN_TAG.into())),
+                ],
+            )?;
+            // the uplink's password must not stay behind on the radio after a revert
+            undo.push(Op::on(w, "unset", "name", &radio, vec![("value-name", "security.passphrase".into())]));
+            let mut ops = set;
+            // use-peer-dns=no: the other network's DNS server doesn't replace yours
+            ops.push(Op::add("/ip/dhcp-client", vec![("interface", radio.clone()), ("add-default-route", "yes".into()), ("default-route-distance", distance.to_string()), ("use-peer-dns", "no".into()), ("use-peer-ntp", "no".into()), ("comment", WAN_TAG.into())]));
+            ops.push(Op::add("/interface/list/member", vec![("list", "WAN".into()), ("interface", radio.clone()), ("comment", WAN_TAG.into())]));
+            let mut all_undo = vec![Op::on("/interface/list/member", "remove", "comment", WAN_TAG, vec![]), Op::on("/ip/dhcp-client", "remove", "comment", WAN_TAG, vec![])];
+            all_undo.extend(undo);
+            let mut p = plan(format!("Use {radio} as a backup internet uplink through {name}"), Risk::High, ops, all_undo);
+            p.warnings.push(format!("High risk: the router joins another Wi-Fi network ({name}) and gets a second way to the internet. Its owner can see your internet traffic, and the radio joins the WAN list so the firewall treats it as internet side: check your input and forward rules use the WAN list."));
+            match main {
+                Some(m) => p.warnings.push(format!("The uplink's default route has distance {distance}, the main one {m}: it only carries traffic while the main route is inactive. With check-gateway off on the main route, that is only when its link goes down, not when the provider fails behind it.")),
+                None => p.warnings.push("This router has no other default route: the Wi-Fi uplink becomes its only way to the internet.".into()),
+            }
+            p.warnings.push(format!("{radio} can't serve your own Wi-Fi while it is the uplink. If it had a Wi-Fi password saved, an automatic revert leaves it unset: enter it again."));
+            p.warnings.push(format!("If {name} hands out addresses from the same range as one of your own networks (often 192.168.88.0/24 or 192.168.1.0/24), routing breaks for that network: tikontrol can't know the other network's range in advance. Check the address {radio} gets, and change your LAN range if they overlap."));
+            Ok(p)
+        }
+        W::RemoveWifiWan {} => {
+            let w = Pkg::Wifi.path();
+            let radio = r.run(&Cmd::new(&format!("{w}/print")).proplist(&["name"]).query("comment", WAN_TAG)).ok().and_then(|x| x.into_iter().next()).and_then(|x| x.get("name").cloned());
+            let clients = r.run(&Cmd::new("/ip/dhcp-client/print").proplist(&["interface"]).query("comment", WAN_TAG))?;
+            let Some(radio) = radio.or_else(|| clients.first().and_then(|x| x.get("interface").cloned())) else { return Err("only a Wi-Fi uplink set up by tikontrol can be removed here".into()) };
+            let radio = ifname(&radio)?;
+            let ops = vec![
+                Op::on("/interface/list/member", "remove", "comment", WAN_TAG, vec![]),
+                Op::on("/ip/dhcp-client", "remove", "comment", WAN_TAG, vec![]),
+                // left off and clean for reuse as an access point: AP mode, no uplink SSID or password
+                Op::on(w, "set", "name", &radio, vec![("disabled", "yes".into()), ("configuration.mode", "ap".into()), ("comment", String::new())]),
+                Op::on(w, "unset", "name", &radio, vec![("value-name", "configuration.ssid".into())]),
+                Op::on(w, "unset", "name", &radio, vec![("value-name", "security.passphrase".into())]),
+            ];
+            Ok(Plan {
+                title: format!("Stop using {radio} as an internet uplink"),
+                risk: Risk::Medium,
+                warnings: vec![
+                    format!("{radio} is turned off and set back to access point mode, without the uplink's network name and password. If the main internet connection is down, the router loses internet now."),
+                    "This can't be undone automatically: tikontrol never reads Wi-Fi passwords. Set the uplink up again to bring it back.".into(),
+                ],
+                ops,
+                undo: vec![],
+                revertible: false,
+            })
+        }
+        W::WifiNightOptimise { time } => {
+            let at = hhmm(&time)?;
+            if detect(r)? != Pkg::Wifi {
+                return Err(format!("nightly channel optimisation {NEW_PKG_ONLY}"));
+            }
+            let old = r.run(&Cmd::new(&format!("{SCHED}/print")).proplist(&SCHED_KEYS).query("comment", CHANOPT_TAG))?;
+            let job = Op::add(SCHED, vec![("name", CHANOPT_JOB.into()), ("start-time", at.clone()), ("interval", "1d".into()), ("policy", "read,write,test".into()), ("on-event", CHANOPT_SCRIPT.into()), ("comment", CHANOPT_TAG.into())]);
+            let ops = vec![Op::on(SCHED, "remove", "comment", CHANOPT_TAG, vec![]), job];
+            let mut undo = vec![Op::on(SCHED, "remove", "comment", CHANOPT_TAG, vec![])];
+            undo.extend(readd(SCHED, &SCHED_KEYS, &old));
+            let mut p = plan(format!("Pick the least busy Wi-Fi channel every night at {}", &at[..5]), Risk::Medium, ops, undo);
+            p.warnings.push(format!("Every night at {} (router clock) each radio on an automatic channel restarts: its clients drop for a few seconds and reconnect. Radios with a fixed channel are left alone. Check the router's time zone.", &at[..5]));
+            Ok(p)
+        }
+        W::RemoveWifiNightOptimise {} => {
+            let old = r.run(&Cmd::new(&format!("{SCHED}/print")).proplist(&SCHED_KEYS).query("comment", CHANOPT_TAG))?;
+            if old.is_empty() {
+                return Err("nightly channel optimisation is not set up by tikontrol".into());
+            }
+            Ok(plan("Stop the nightly channel optimisation".into(), Risk::Low, vec![Op::on(SCHED, "remove", "comment", CHANOPT_TAG, vec![])], readd(SCHED, &SCHED_KEYS, &old)))
+        }
     }
 }
+
+/// Tag on everything Wi-Fi as WAN creates or takes over (the radio, its DHCP client, its WAN list entry).
+const WAN_TAG: &str = "tik:wifiwan";
+const CHANOPT_TAG: &str = "tik:chanopt";
+const CHANOPT_JOB: &str = "tik-chanopt";
+/// Fixed script, no user text: restarts every enabled radio (master interface) that has no fixed frequency, so it
+/// scans again and starts on the least busy channel. Virtual networks follow their radio. Radios in station mode
+/// and the Wi-Fi uplink (comment tik:wifiwan) are left alone: restarting them would drop the uplink every night.
+/// ponytail: unverified on hardware (HARDWARE_TESTS.md): `get` of an unset value is caught and read as empty.
+pub const CHANOPT_SCRIPT: &str = ":foreach i in=[/interface/wifi/find where !disabled and !master-interface] do={ :local f \"\"; :local m \"\"; :local c \"\"; :do { :set f [/interface/wifi/get $i channel.frequency] } on-error={}; :do { :set m [/interface/wifi/get $i configuration.mode] } on-error={}; :do { :set c [/interface/wifi/get $i comment] } on-error={}; :if ([:len $f] = 0 && !($m ~ \"^station\") && [:pick $c 0 11] != \"tik:wifiwan\") do={ /interface/wifi/disable $i; :delay 3s; /interface/wifi/enable $i } }";
 
 const NEW_PKG_ONLY: &str = "needs the new wifi package (hAP ax and newer); the legacy wireless package doesn't have it";
 const WNET: &str = "/interface/wifi/network";
@@ -945,6 +1098,165 @@ mod tests {
         let p = go(json!({"kind": "remove-wifi-passpoint", "interface": "wifi1"}), &mut f).unwrap();
         assert_eq!(p.undo_cli()[0], "/interface/wifi/interworking/add name=tik-passpoint-wifi1 hotspot20=yes domain-names=example.com comment=tik:passpoint:wifi1");
         assert_eq!(p.undo_cli()[1], r#"/interface/wifi/set [find name="wifi1"] interworking=tik-passpoint-wifi1"#);
+    }
+
+    #[test]
+    fn owe_is_open_without_a_password_on_the_new_package_only() {
+        let mut f = new_pkg();
+        f.answers.insert("/interface/wifi/print".into(), Ok(vec![row(&[("name", "wifi1"), ("security.authentication-types", "wpa2-psk,wpa3-psk")])]));
+        let p = go(json!({"kind": "wifi-network", "package": "wifi", "interfaces": ["wifi1"], "security": "owe"}), &mut f).unwrap();
+        assert_eq!(p.cli(), [r#"/interface/wifi/set [find name="wifi1"] security.authentication-types=owe"#]);
+        assert_eq!(p.undo_cli(), [r#"/interface/wifi/set [find name="wifi1"] security.authentication-types=wpa2-psk,wpa3-psk"#]);
+        assert!(p.warnings.iter().any(|w| w.contains("Older devices")));
+        assert!(p.risk >= Risk::Medium);
+        assert!(go(json!({"kind": "wifi-network", "package": "wifi", "interfaces": ["wifi1"], "security": "owe", "passphrase": "correct horse battery"}), &mut f).unwrap_err().contains("no password"));
+        assert!(go(json!({"kind": "wifi-network", "interfaces": ["wlan1"], "security": "owe"}), &mut legacy()).unwrap_err().contains("new wifi package"));
+        assert!(go(json!({"kind": "wifi-network", "package": "wifi", "interfaces": ["wifi1"], "security": "OWE"}), &mut f).is_err());
+    }
+
+    /// A hAP ax with a free (disabled) second radio, a WAN list and a main default route at distance 1.
+    fn wan_router() -> Fake {
+        let mut f = new_pkg();
+        f.answers.insert("/interface/wifi/print".into(), Ok(vec![row(&[("name", "wifi2"), ("disabled", "true"), ("configuration.mode", "ap"), ("configuration.ssid", "Old AP"), ("comment", "spare")])]));
+        f.answers.insert("/interface/list/print".into(), Ok(vec![row(&[("name", "WAN")])]));
+        f.answers.insert("/ip/route/print".into(), Ok(vec![row(&[("distance", "1"), ("routing-table", "main")]), row(&[("distance", "1"), ("routing-table", "other"), ("disabled", "false")])]));
+        f
+    }
+
+    /// Fake that answers `/interface/wifi/print` per query word, so the tag lookup and the radio lookup differ.
+    struct WanFake {
+        inner: Fake,
+        radio: Vec<crate::ros::conn::Row>,
+        slaves: Vec<crate::ros::conn::Row>,
+        tagged: Vec<crate::ros::conn::Row>,
+    }
+    impl Router for WanFake {
+        fn run(&mut self, cmd: &Cmd) -> Result<Vec<crate::ros::conn::Row>, String> {
+            let w = cmd.words()?.to_vec();
+            if w[0] == "/interface/wifi/print" && w.len() > 2 {
+                self.inner.seen.push(w.clone());
+                return Ok(if w[2].starts_with("?comment=") { self.tagged.clone() } else if w[2].starts_with("?master-interface=") { self.slaves.clone() } else { self.radio.clone() });
+            }
+            self.inner.run(cmd)
+        }
+    }
+    fn wan(radio: &[(&str, &str)]) -> WanFake {
+        WanFake { inner: wan_router(), radio: vec![row(radio)], slaves: vec![], tagged: vec![] }
+    }
+
+    #[test]
+    fn wifi_wan_plan_tags_everything_and_never_shows_the_password() {
+        let v = json!({"kind": "wifi-wan", "radio": "wifi2", "ssid": "Neighbour", "passphrase": "uplink secret 1"});
+        let mut f = wan(&[("name", "wifi2"), ("disabled", "true"), ("configuration.mode", "ap"), ("configuration.ssid", "Old AP"), ("comment", "spare")]);
+        let p = compile_value(&v, &mut f).unwrap();
+        assert_eq!(p.risk, Risk::High);
+        assert_eq!(p.cli(), [
+            r#"/interface/wifi/set [find name="wifi2"] configuration.mode=station configuration.ssid=Neighbour security.authentication-types=wpa2-psk,wpa3-psk security.passphrase="********" disabled=no comment=tik:wifiwan"#,
+            "/ip/dhcp-client/add interface=wifi2 add-default-route=yes default-route-distance=20 use-peer-dns=no use-peer-ntp=no comment=tik:wifiwan",
+            "/interface/list/member/add list=WAN interface=wifi2 comment=tik:wifiwan",
+        ]);
+        assert_eq!(p.undo_cli(), [
+            r#"/interface/list/member/remove [find comment="tik:wifiwan"]"#,
+            r#"/ip/dhcp-client/remove [find comment="tik:wifiwan"]"#,
+            r#"/interface/wifi/set [find name="wifi2"] configuration.mode=ap configuration.ssid="Old AP" disabled=yes comment=spare"#,
+            r#"/interface/wifi/unset [find name="wifi2"] value-name=security.authentication-types"#,
+            r#"/interface/wifi/unset [find name="wifi2"] value-name=security.passphrase"#,
+        ]);
+        let script = revert_script("w", &p).unwrap();
+        assert!(!script.contains("uplink secret") && p.cli().iter().all(|c| !c.contains("uplink secret")));
+        assert!(f.inner.seen.iter().flatten().all(|w| !w.contains("passphrase")), "the old password is never read");
+        assert!(p.ops[0].args.iter().any(|(_, v)| v == "uplink secret 1"));
+        assert!(p.warnings[0].contains("High risk") && p.warnings.iter().any(|w| w.contains("distance 20")));
+        assert!(p.warnings.iter().any(|w| w.contains("same range as one of your own networks")));
+
+        // the distance must be above the main route's
+        let mut f = wan(&[("name", "wifi2"), ("disabled", "true")]);
+        f.inner.answers.insert("/ip/route/print".into(), Ok(vec![row(&[("distance", "30")])]));
+        assert!(compile_value(&v, &mut f).unwrap_err().contains("higher than the main internet route's (30)"));
+        let mut f = wan(&[("name", "wifi2"), ("disabled", "true")]);
+        assert!(compile_value(&json!({"kind": "wifi-wan", "radio": "wifi2", "ssid": "N", "passphrase": "uplink secret 1", "distance": 1}), &mut f).is_err());
+        // no other default route: allowed, and said so
+        let mut f = wan(&[("name", "wifi2"), ("disabled", "true")]);
+        f.inner.answers.insert("/ip/route/print".into(), Ok(vec![]));
+        assert!(compile_value(&v, &mut f).unwrap().warnings.iter().any(|w| w.contains("only way to the internet")));
+    }
+
+    #[test]
+    fn wifi_wan_refuses_a_radio_that_serves_wifi_or_is_not_free() {
+        let v = json!({"kind": "wifi-wan", "radio": "wifi2", "ssid": "Neighbour", "passphrase": "uplink secret 1"});
+        let refuse = |f: &mut WanFake, why: &str| assert!(compile_value(&v, f).unwrap_err().contains(why), "{why}");
+        refuse(&mut wan(&[("name", "wifi2"), ("disabled", "false")]), "serves Wi-Fi now");
+        let mut f = wan(&[("name", "wifi2"), ("disabled", "true")]);
+        f.slaves = vec![row(&[("name", "guest"), ("disabled", "false")])];
+        refuse(&mut f, "serves Wi-Fi now");
+        refuse(&mut wan(&[("name", "wifi2"), ("disabled", "true"), ("master-interface", "wifi1")]), "virtual interface");
+        let mut f = wan(&[("name", "wifi2"), ("disabled", "true")]);
+        f.radio = vec![];
+        refuse(&mut f, "no Wi-Fi interface wifi2");
+        let mut f = wan(&[("name", "wifi2"), ("disabled", "true")]);
+        f.tagged = vec![row(&[("name", "wifi3")])];
+        refuse(&mut f, "already exists");
+        let mut f = wan(&[("name", "wifi2"), ("disabled", "true")]);
+        f.inner.answers.insert("/interface/bridge/port/print".into(), Ok(vec![row(&[("bridge", "bridge")])]));
+        refuse(&mut f, "bridge port");
+        let mut f = wan(&[("name", "wifi2"), ("disabled", "true")]);
+        f.inner.answers.insert("/ip/dhcp-client/print".into(), Ok(vec![row(&[("interface", "wifi2")])]));
+        refuse(&mut f, "already has a DHCP client");
+        let mut f = wan(&[("name", "wifi2"), ("disabled", "true")]);
+        f.inner.answers.insert("/interface/list/print".into(), Ok(vec![]));
+        refuse(&mut f, "no WAN interface list");
+        assert!(go(v.clone(), &mut legacy()).unwrap_err().contains("new wifi package"));
+        assert!(go(v, &mut no_wifi()).unwrap_err().contains("no Wi-Fi"));
+        for bad in [
+            json!({"kind": "wifi-wan", "radio": "wifi2\"]", "ssid": "N", "passphrase": "uplink secret 1"}),
+            json!({"kind": "wifi-wan", "radio": "wifi2", "ssid": "", "passphrase": "uplink secret 1"}),
+            json!({"kind": "wifi-wan", "radio": "wifi2", "ssid": "N", "passphrase": "short"}),
+            json!({"kind": "wifi-wan", "radio": "wifi2", "ssid": "N", "passphrase": "uplink secret 1", "distance": 0}),
+            json!({"kind": "wifi-wan", "radio": "wifi2", "ssid": "N", "passphrase": "uplink secret 1", "takeover": true}),
+        ] {
+            assert!(go(bad.clone(), &mut new_pkg()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn remove_wifi_wan_is_one_shot_and_only_ours() {
+        let mut f = Fake::default();
+        assert!(go(json!({"kind": "remove-wifi-wan"}), &mut f).unwrap_err().contains("only a Wi-Fi uplink set up by tikontrol"));
+        f.answers.insert("/interface/wifi/print".into(), Ok(vec![row(&[("name", "wifi2")])]));
+        let p = go(json!({"kind": "remove-wifi-wan"}), &mut f).unwrap();
+        assert!(!p.revertible && p.undo.is_empty());
+        assert_eq!(p.cli(), [
+            r#"/interface/list/member/remove [find comment="tik:wifiwan"]"#,
+            r#"/ip/dhcp-client/remove [find comment="tik:wifiwan"]"#,
+            r#"/interface/wifi/set [find name="wifi2"] disabled=yes configuration.mode=ap comment="""#,
+            r#"/interface/wifi/unset [find name="wifi2"] value-name=configuration.ssid"#,
+            r#"/interface/wifi/unset [find name="wifi2"] value-name=security.passphrase"#,
+        ]);
+    }
+
+    #[test]
+    fn night_optimise_is_a_fixed_script_with_undo() {
+        let p = go(json!({"kind": "wifi-night-optimise", "time": "3:30"}), &mut new_pkg()).unwrap();
+        assert_eq!(p.risk, Risk::Medium);
+        assert_eq!(p.ops[1].args[0], ("name", "tik-chanopt".to_string()));
+        assert_eq!(p.ops[1].args[1], ("start-time", "03:30:00".to_string()));
+        assert_eq!(p.ops[1].args[2], ("interval", "1d".to_string()));
+        assert_eq!(p.ops[1].args[4], ("on-event", CHANOPT_SCRIPT.to_string()));
+        assert!(p.cli()[1].ends_with("comment=tik:chanopt"));
+        assert!(CHANOPT_SCRIPT.contains("/interface/wifi/disable $i") && CHANOPT_SCRIPT.contains("!master-interface"));
+        assert!(CHANOPT_SCRIPT.contains(r#"!($m ~ "^station")"#) && CHANOPT_SCRIPT.contains(&format!(r#"[:pick $c 0 {}] != "{WAN_TAG}""#, WAN_TAG.len())), "the uplink is never restarted");
+        assert_eq!(p.undo_cli(), [r#"/system/scheduler/remove [find comment="tik:chanopt"]"#]);
+        assert!(p.warnings[0].contains("03:30"));
+        for bad in [json!({"kind": "wifi-night-optimise", "time": "24:00"}), json!({"kind": "wifi-night-optimise", "time": "3:30; /system/reboot"}), json!({"kind": "wifi-night-optimise", "time": "03:30", "script": "x"})] {
+            assert!(go(bad.clone(), &mut new_pkg()).is_err(), "{bad}");
+        }
+        assert!(go(json!({"kind": "wifi-night-optimise", "time": "03:30"}), &mut legacy()).unwrap_err().contains("new wifi package"));
+        assert!(go(json!({"kind": "remove-wifi-night-optimise"}), &mut Fake::default()).unwrap_err().contains("not set up"));
+        let mut f = Fake::default();
+        f.answers.insert("/system/scheduler/print".into(), Ok(vec![row(&[("name", "tik-chanopt"), ("start-time", "03:30:00"), ("interval", "1d"), ("policy", "read,write,test"), ("on-event", CHANOPT_SCRIPT), ("comment", "tik:chanopt")])]));
+        let p = go(json!({"kind": "remove-wifi-night-optimise"}), &mut f).unwrap();
+        assert_eq!(p.cli(), [r#"/system/scheduler/remove [find comment="tik:chanopt"]"#]);
+        assert!(p.undo_cli()[0].starts_with("/system/scheduler/add name=tik-chanopt start-time=03:30:00 interval=1d"));
     }
 
     #[test]

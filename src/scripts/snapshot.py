@@ -104,6 +104,8 @@ Q = {
     "pppProfiles": "[/ppp/profile/print as-value proplist=name]",
     "backups": "[/file/print as-value proplist=name,type,size,last-modified where type=backup]",
     "exports": "[/file/print as-value proplist=name,type,size,last-modified where type=script]",
+    # RouterOS package files on the router's storage (firmware rollback)
+    "npk": "[/file/print as-value proplist=name,type,size where type=package]",
     "addressLists": "[/ip/firewall/address-list/print as-value proplist=list,address,dynamic,comment]",
     "etherStats": "[/interface/print stats as-value proplist=name,rx-byte,tx-byte,rx-error,tx-error,rx-drop,tx-drop where type=ether]",
     "etherMon": "[/interface/ethernet/monitor [find] once as-value]",
@@ -116,7 +118,7 @@ Q = {
     "ipv6Dhcp": "[/ipv6/dhcp-client/print as-value proplist=interface,status,prefix,address,request,disabled,comment]",
     "ipv6DhcpServers": "[/ipv6/dhcp-server/print as-value proplist=name,interface,address-pool,disabled,comment]",
     # optional: the `ups` package (others give an error string: the UPS check reads "unknown")
-    "ups": "[/system/ups/print as-value proplist=name,port,disabled,offline-time,comment]",
+    "ups": "[/system/ups/print as-value proplist=name,port,disabled,offline-time,min-runtime,alarm-setting,comment]",
     "kidControl": "[/ip/kid-control/print as-value proplist=name,rate-limit,disabled]",
     "services": "[/ip/service/print as-value proplist=name,port,disabled,address,dynamic]",
     "log": "[/log/print as-value proplist=time,topics,message]",

@@ -1,7 +1,7 @@
 // Live state. With the tikontrol server the numbers arrive over Server-Sent Events (/api/v1/live)
 // and history comes from its store; in the mockup they are a random walk around the snapshot values.
 import { clients, internet, router, isBackend } from './data'
-import { api, site, ApiError } from './backend'
+import { api, site, ApiError, session } from './backend'
 import { applyTheme, cleanTweaks, designs, palettes, DEFAULT_DESIGN, DEFAULT_PALETTE, type Tweaks } from './themes'
 
 const N = 120 // seconds of history in the WAN chart
@@ -85,11 +85,15 @@ export const prefs = $state({
   // cards drawn full width (Internet Activity by default)
   wideCards: load<string[]>('tik.wideCards', ['activity']),
   portProfiles: load<{ name: string; native: number; tagged: number[] }[]>('tik.portProfiles', []),
+  // site-wide IPv4 supernet new networks are suggested from ('' = none; lib/pool.ts supernetProblem)
+  supernet: load<string>('tik.supernet', ''),
+  // one-click switch provisioning rules (lib/provision.ts), at most 20
+  provision: load<{ board: string; uplink: string; pvid: number; tagged: number[] }[]>('tik.provision', []),
 })
 // Names, icons, notes, tags, photos, groups, hidden clients and the dashboard layout live on the server when there is one (shared by every
 // browser and by MCP); the theme (mode, palette, design) and "show RouterOS" stay per browser, which is
 // per user as long as people don't share a browser profile.
-const SHARED = ['aliases', 'icons', 'notes', 'tags', 'photos', 'groups', 'hidden', 'cardOrder', 'hiddenCards', 'wideCards', 'portProfiles'] as const
+const SHARED = ['aliases', 'icons', 'notes', 'tags', 'photos', 'groups', 'hidden', 'cardOrder', 'hiddenCards', 'wideCards', 'portProfiles', 'supernet', 'provision'] as const
 let loaded = !isBackend
 if (isBackend) api('/prefs').then((p) => { for (const k of SHARED) if (p?.[k]) (prefs as any)[k] = p[k]; loaded = true }).catch(() => (loaded = true))
 const dark = matchMedia('(prefers-color-scheme: dark)')
@@ -104,7 +108,8 @@ function pushPrefs(body: unknown) {
   api('/prefs', { method: 'PUT', body }).then(() => (prefsSave.error = '')).catch((e) => {
     // the server says which check failed (tags, photos, size...) in its own fixed words, never our text back
     const refused = e instanceof ApiError && e.status >= 400 && e.status < 500
-    prefsSave.error = refused ? `Not saved: ${e.message}. Undo the last change and try again.` : 'Not saved: tikontrol could not be reached. Trying again in 15 seconds.'
+    prefsSave.error = refused && e.status === 403 ? `Not saved: ${e.message}. Only an admin can change the site-wide settings (supernet, provisioning rules, port profiles); undo the change.`
+      : refused ? `Not saved: ${e.message}. Undo the last change and try again.` : 'Not saved: tikontrol could not be reached. Trying again in 15 seconds.'
     if (!refused) { clearTimeout(saveTimer); saveTimer = setTimeout(() => pushPrefs(body), 15_000) }
   })
 }
@@ -126,6 +131,9 @@ $effect.root(() => {
     saveTimer = setTimeout(() => pushPrefs(JSON.parse(shared)), 600)
   })
 })
+/** Whether this user may change the site-wide prefs (supernet, provisioning rules, port profiles): the server refuses
+ *  viewers with 403. Everyone may in the mockup. */
+export const canEditShared = () => !isBackend || session.me?.role === 'admin'
 export const displayName = (c: { mac: string; name: string }) => prefs.aliases[c.mac] || c.name
 export const iconOf = (c: { mac: string; kind: string }) => prefs.icons[c.mac] || c.kind
 export const tagsOf = (mac: string): string[] => prefs.tags[mac] ?? []

@@ -1,6 +1,11 @@
 <script lang="ts">
   import { NOTICE } from '../../lib/legal'
-  import { raw, router, isBackend } from '../../lib/data'
+  import { raw, router, isBackend, bytes } from '../../lib/data'
+  import { site as siteId } from '../../lib/backend'
+  import { canPush, cleanPolicy, compliance, score, type SitePolicy, type State } from '../../lib/policy'
+  import { pushTo } from '../../lib/push.svelte'
+  import { installedOf, olderPackages, rollbackTargets, MIN_API } from '../../lib/firmware'
+  import { thresholds, thresholdProblem, limitCli, OFFLINE_MAX, RUNTIME_MAX, type Limit } from '../../lib/ups'
   import { review } from '../../lib/apply.svelte'
   import { api, session } from '../../lib/backend'
   import Section from '../../lib/ui/Section.svelte'
@@ -97,6 +102,32 @@
     } catch (e) { diagErr = (e as Error).message } finally { busy = false }
   }
   const cols = $derived(out ? [...new Set(out.rows.flatMap((r) => Object.keys(r)))] : [])
+  // ---- Policies across sites (GET /sites/policy): this site is the reference, the others are compared with it ----
+  let pol = $state<{ sites: SitePolicy[]; error: string; loaded: boolean }>({ sites: [], error: '', loaded: false })
+  if (isBackend) api('/sites/policy').then((r) => (pol = { sites: cleanPolicy(r), error: '', loaded: true })).catch((e) => (pol = { sites: [], error: (e as Error).message, loaded: true }))
+  const ref = $derived(pol.sites.find((x) => x.id === siteId))
+  const otherSites = $derived(pol.sites.filter((x) => x !== ref))
+  const rows = $derived(ref ? compliance(ref, otherSites) : [])
+  const groups = $derived([...new Set(rows.map((r) => r.group))])
+  const STATE: Record<State, { label: string; cls: string }> = { match: { label: 'Match', cls: 'ok' }, missing: { label: 'Missing', cls: 'bad' }, different: { label: 'Different', cls: 'warn' }, unknown: { label: 'Unknown', cls: '' } }
+
+  // ---- RouterOS rollback: older routeros-*.npk files already on the router (snapshot key npk) ----
+  const installed = installedOf(raw.update?.['installed-version'] || raw.resource?.version)
+  const arch = raw.resource?.['architecture-name'] as string | undefined
+  const npkKnown = Array.isArray(raw.npk)
+  const older = rollbackTargets(raw.npk, installed, arch)
+  // the router downgrades with whatever older package it finds, so exactly one may be in Files (the server refuses more)
+  const olderFiles = olderPackages(raw.npk, installed)
+  let rb = $state({ version: older.find((o) => o.supported)?.version ?? '', ack: false })
+
+  // ---- UPS thresholds (/system/ups offline-time, min-runtime) ----
+  const upsRows: any[] = Array.isArray(raw.ups) ? raw.ups.filter((u: any) => u && typeof u.name === 'string') : []
+  // each value is minutes or "never"; the number field keeps its last minutes while Never is ticked
+  const minutesOr = (l: Limit, d: number) => (l === 'never' ? d : l)
+  let upsEd = $state(upsRows.map((u) => { const t = thresholds(u); return { name: u.name as string, offNever: t.offline === 'never', offline: minutesOr(t.offline, 0), rtNever: t.runtime === 'never', runtime: minutesOr(t.runtime, 20), was: t } }))
+  const limitsOf = (u: (typeof upsEd)[number]): [Limit, Limit] => [u.offNever ? 'never' : Number(u.offline), u.rtNever ? 'never' : Number(u.runtime)]
+  const reset = (i: number) => { const t = upsEd[i].was; upsEd[i] = { ...upsEd[i], offNever: t.offline === 'never', offline: minutesOr(t.offline, 0), rtNever: t.runtime === 'never', runtime: minutesOr(t.runtime, 20) } }
+
   // every switched service as its own set-service (api-ssl, tikontrol's own link, is refused by the server)
   const serviceIntents = () => services.filter((s) => svc[s.name] === !!s.disabled).slice(0, 8).map((s) => ({ kind: 'set-service', name: s.name as string, enabled: !!svc[s.name] }))
 </script>
@@ -113,6 +144,72 @@
   <div class="svc">{#each services as s}<label class="row" class:bad={INSECURE.includes(s.name) && svc[s.name]}><Toggle bind:checked={svc[s.name]} label={s.name} /><span>{s.name}</span><span class="muted mono small">:{s.port}</span></label>{/each}</div>
   {#if svcDirty}<div class="r"><button class="btn" onclick={() => (svc = Object.fromEntries(services.map((s) => [s.name, !s.disabled])))}>Cancel</button> <button class="btn primary" onclick={() => { const parts = serviceIntents(); review('Router services', services.filter((s) => svc[s.name] === !!s.disabled).map((s) => `/ip/service/set ${s.name} disabled=${svc[s.name] ? 'no' : 'yes'}`), parts.length === 1 ? parts[0] : { kind: 'batch', title: 'Router services', intents: parts }) }}>Review & apply</button></div>{/if}
 </Section>
+
+<Section title="RouterOS version" desc="Roll back to an older RouterOS when an update causes trouble. Upgrades are under Devices → Updates." ros="/system/package/update/print; /file/print proplist=name,type,size where name~&quot;\\.npk$&quot;">
+  <Field label="Installed"><span>{installed || 'unknown'}{arch ? ` · ${arch}` : ''}</span></Field>
+  {#if !npkKnown}
+    <p class="muted small">tikontrol couldn't list the router's files, so it can't tell which older versions are available.</p>
+  {:else if !older.length}
+    <p class="muted small">No older RouterOS package on the router. To roll back, download <span class="mono">routeros-&lt;version&gt;-{arch ?? '<arch>'}.npk</span> for the version you want from MikroTik and upload it to the router's files (WinBox or WebFig → Files), then come back here. If the router runs extra packages (such as wifi-qcom), upload the same version of those too.</p>
+  {:else}
+    <Field label="Roll back to" help="Packages found in the router's files">
+      <select bind:value={rb.version} onchange={() => (rb.ack = false)} aria-label="Version to roll back to">{#each older as o}<option value={o.version} disabled={!o.supported}>{o.version}{o.size ? ` · ${bytes(o.size)}` : ''}{o.supported ? '' : ` (tikontrol needs ${MIN_API}+)`}</option>{/each}</select>
+    </Field>
+    {#if olderFiles.length > 1}
+      <p class="bad small" role="alert">The router's files hold {olderFiles.length} older RouterOS packages ({olderFiles.join(', ')}). A downgrade installs whatever it finds, so keep only the one you want: delete the others in WinBox or WebFig → Files, then reload this page.</p>
+    {:else if rb.version}
+      <div class="warnbox small" role="alert"><Icon name="alert" size={14} /> High risk: the router reboots into RouterOS {rb.version} and is offline for a few minutes. The 5-minute auto-revert can't undo a downgrade. Settings that only newer versions know may be lost, and extra packages must be downgraded too or they stop working. Download a backup first.</div>
+      <label class="small ack"><input type="checkbox" bind:checked={rb.ack} /> I have a backup and accept that the router reboots into {rb.version}.</label>
+      <div class="r"><button class="btn danger" disabled={!rb.ack} onclick={() => review(`Roll back to RouterOS ${rb.version}`, ['/system/package/downgrade'], { kind: 'firmware-rollback', version: rb.version })}>Roll back to {rb.version}</button></div>
+    {/if}
+  {/if}
+</Section>
+
+{#if upsRows.length}
+<Section title="UPS" desc="When the power fails, the router runs on the UPS and hibernates (stops routing) before the battery runs out, then wakes when power is back. The review shows the server's notes on these values." ros="/system/ups/print">
+  {#each upsEd as u, i}
+    {@const [off, rt] = limitsOf(u)}
+    {@const bad = thresholdProblem(off, rt)}
+    <Field label="{u.name}: offline time" help="Minutes on battery before the router hibernates. 0 = no time limit of its own: it waits for the minimum runtime. Never = it doesn't hibernate on time at all.">
+      <input type="number" min="0" max={OFFLINE_MAX} step="1" bind:value={u.offline} disabled={u.offNever} aria-label="{u.name} offline time in minutes" />
+      <label class="small ack"><input type="checkbox" bind:checked={u.offNever} /> Never</label></Field>
+    <Field label="{u.name}: minimum runtime" help="Hibernate when the UPS reports less battery time left than this (minutes). Never = wait for the UPS's battery-low signal (the RouterOS default).">
+      <input type="number" min="0" max={RUNTIME_MAX} step="1" bind:value={u.runtime} disabled={u.rtNever} aria-label="{u.name} minimum runtime in minutes" />
+      <label class="small ack"><input type="checkbox" bind:checked={u.rtNever} /> Never</label></Field>
+    {#if !u.was.known}<p class="muted small">The router didn't report these values; showing the RouterOS defaults.</p>{/if}
+    {#if bad}<p class="bad small" role="alert">{bad}</p>{/if}
+    {#if off !== u.was.offline || rt !== u.was.runtime}
+      <div class="r"><button class="btn" onclick={() => reset(i)}>Cancel</button> <button class="btn primary" disabled={!!bad} onclick={() => review(`UPS ${u.name} thresholds`, [`/system/ups/set [find name="${u.name}"] offline-time=${limitCli(off)} min-runtime=${limitCli(rt)}`], { kind: 'ups-thresholds', name: u.name, offline_time_min: off, min_runtime_min: rt })}>Review & apply</button></div>
+    {/if}
+  {/each}
+</Section>
+{/if}
+
+{#if pol.error || otherSites.length}
+<Section title="Policies across sites" desc="This site ({ref?.name ?? router.identity}) is the reference. Each other site is compared with it; Push opens that site with the change ready for review." ros="/ip/dns/print; /interface/vlan/print; /interface/wifi/print proplist=name,configuration.ssid,security.authentication-types; /ip/dns/adlist/print">
+  {#if pol.error}<p class="bad small" role="alert">Couldn't compare the sites: {pol.error}</p>
+  {:else if !ref}<p class="muted small">This site is not in the comparison yet. Try again in a minute.</p>
+  {:else if !rows.length}<p class="muted small">This site has no DNS servers, VLANs, SSIDs or ad-block lists to compare.</p>
+  {:else}
+    <div class="scroll"><table class="matrix">
+      <thead><tr><th scope="col">{ref.name}</th>{#each otherSites as o}{@const sc = score(rows, o.id)}<th scope="col">{o.name}<div class="muted small">{o.error ? "Can't read" : `${sc.match} of ${sc.total} match`}</div></th>{/each}</tr></thead>
+      <tbody>
+        {#each groups as g}
+          <tr class="nohover grp"><th scope="colgroup" colspan={otherSites.length + 1}>{g}</th></tr>
+          {#each rows.filter((r) => r.group === g) as r}
+            <tr class="nohover"><th scope="row" class="item"><span class:mono={r.group !== 'SSIDs' && r.group !== 'VLANs'}>{r.label}</span>{#if r.detail}<div class="muted small">{r.detail}</div>{/if}</th>
+              {#each otherSites as o}{@const c = r.cells[o.id]}
+                <td><span class="pill {STATE[c.state].cls}">{STATE[c.state].label}</span>{#if c.note}<div class="muted small">{c.note}</div>{/if}
+                  {#if canPush(r, c.state)}<button class="btn small" title="Opens {o.name} with this change ready for review" aria-label="Push {r.label} to {o.name}" onclick={() => pushTo(o.id, { from: ref.name, item: $state.snapshot(r.item) })}>Push…</button>{/if}</td>
+              {/each}</tr>
+          {/each}
+        {/each}
+      </tbody>
+    </table></div>
+    {#each otherSites.filter((o) => o.error) as o}<p class="muted small">{o.name}: {o.error}</p>{/each}
+  {/if}
+</Section>
+{/if}
 
 <Section title="HTTPS for WebFig" desc="Serve the router's own web interface over HTTPS with a certificate from tikontrol's local CA, and turn plain-HTTP WebFig off." ros="/ip/service/print where name~&quot;www&quot;; /certificate/print">
   {#if webfigCert}<p class="small">WebFig uses HTTPS with <span class="mono">{webfigCert}</span>. Run both steps again to renew it before it expires (397 days) or after the router's addresses change.</p>{/if}
@@ -256,4 +353,11 @@
   .cmd { margin: 10px 0 4px; }
   .scroll { overflow-x: auto; }
   .about { margin: 0; max-width: 70ch; line-height: 1.5; }
+  .warnbox { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--warn) 14%, transparent); color: var(--warn); margin: 8px 0; }
+  .ack { display: inline-flex; gap: 6px; align-items: center; }
+  .bad { color: var(--bad); }
+  .matrix th, .matrix td { vertical-align: top; text-align: left; }
+  .matrix .item { font-weight: 550; max-width: 280px; overflow-wrap: anywhere; }
+  .matrix .grp th { padding-top: 12px; font-size: 11.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  .matrix td .btn { margin-top: 4px; }
 </style>

@@ -59,6 +59,45 @@ pub struct Ev {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mac: Option<String>,
+    /// the ethernet port an event is about (Ports events), so the UI can filter by it
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<String>,
+}
+
+/// One neighbour link as the Topology page draws it (from `/ip/neighbor`). Fields come from other
+/// devices: plain text only, the UI escapes them.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(default)]
+pub struct Link {
+    pub interface: String,
+    pub identity: String,
+    pub mac: String,
+    pub board: String,
+    pub address: String,
+}
+
+/// The neighbour set at one time; only stored when it differs from the one before.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct TopoSnap {
+    pub t: u64,
+    pub links: Vec<Link>,
+}
+
+/// Topology snapshots kept (only changes are stored, so this is a long time on a quiet network).
+pub const MAX_TOPO: usize = 500;
+/// Neighbours per snapshot, and over all stored snapshots: other devices decide what they announce, so the
+/// history file stays a few MB at most however noisy the network is.
+pub const MAX_LINKS: usize = 128;
+pub const MAX_TOPO_LINKS: usize = 20_000;
+/// Topology events per change; the rest are summed up in one more event.
+pub const MAX_TOPO_EVENTS: usize = 8;
+
+/// Last seen link state of one ethernet port: running, and the rate the PHY reports ("1Gbps").
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct PortState {
+    pub running: bool,
+    pub rate: String,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -71,6 +110,10 @@ pub struct History {
     pub events: VecDeque<Ev>,
     /// mac -> first seen, last seen, last interface (for "new client" and roaming)
     pub seen: BTreeMap<String, (u64, u64, String)>,
+    /// neighbour sets over time, newest last, one entry per change
+    pub topo: VecDeque<TopoSnap>,
+    /// port name -> last link state (the baseline for port events)
+    pub ports: BTreeMap<String, PortState>,
     #[serde(skip)]
     acc: Vec<Point>,
 }
@@ -103,10 +146,89 @@ impl History {
             !q.is_empty()
         });
         self.seen.retain(|_, x| x.1 >= cutoff);
+        // keep the newest snapshot even when it is old: it is the network as it still is, and the baseline for the next diff
+        let keep_last = self.topo.len().saturating_sub(1);
+        let mut i = 0;
+        self.topo.retain(|s| {
+            i += 1;
+            i > keep_last || s.t >= cutoff
+        });
     }
 
+    /// Adds an event. When the ring is full the oldest non-Admin event goes first, so a flood of device
+    /// events can't push the admin audit trail out.
     pub fn event(&mut self, e: Ev) {
-        push(&mut self.events, e, MAX_EVENTS);
+        self.events.push_back(e);
+        while self.events.len() > MAX_EVENTS {
+            match self.events.iter().position(|x| x.cat != "Admin") {
+                Some(i) => self.events.remove(i),
+                None => self.events.pop_front(),
+            };
+        }
+    }
+
+    /// Records the neighbour set when it differs from the last one stored, with an event per link that
+    /// appeared or disappeared (none for the very first set: that is the baseline).
+    pub fn topology(&mut self, t: u64, mut links: Vec<Link>) {
+        links.sort();
+        links.dedup();
+        let prev: &[Link] = self.topo.back().map_or(&[], |s| &s.links);
+        if links.len() > MAX_LINKS {
+            // neighbours already known go first, so a burst of spoofed announcements can't push real ones out
+            let (mut keep, new): (Vec<Link>, Vec<Link>) = links.into_iter().partition(|l| prev.contains(l));
+            keep.truncate(MAX_LINKS);
+            keep.extend(new.into_iter().take(MAX_LINKS - keep.len()));
+            keep.sort();
+            links = keep;
+        }
+        let Some(last) = self.topo.back() else {
+            push(&mut self.topo, TopoSnap { t, links }, MAX_TOPO);
+            return;
+        };
+        if last.links == links {
+            return;
+        }
+        // the MAC only, never the announced name: names are resolved where the event is shown (and MCP privacy
+        // mode pseudonymises MACs in text), so a departed device's name doesn't stay in the history
+        let who = |l: &Link| if l.mac.is_empty() { "A neighbour".to_string() } else { l.mac.clone() };
+        // "ether2,bridge": the port first, then the bridge it belongs to
+        let on = |l: &Link| l.interface.split(',').next().unwrap_or_default().to_string();
+        let gone: Vec<Link> = last.links.iter().filter(|l| !links.contains(l)).cloned().collect();
+        let new: Vec<Link> = links.iter().filter(|l| !last.links.contains(l)).cloned().collect();
+        let changes: Vec<(String, &Link)> = new.iter().map(|l| (format!("{} appeared on {}", who(l), on(l)), l)).chain(gone.iter().map(|l| (format!("{} disappeared from {}", who(l), on(l)), l))).collect();
+        for (text, l) in changes.iter().take(MAX_TOPO_EVENTS) {
+            self.event(Ev { t, cat: "Topology".into(), level: "info".into(), text: text.clone(), mac: (!l.mac.is_empty()).then(|| l.mac.clone()), port: None });
+        }
+        if changes.len() > MAX_TOPO_EVENTS {
+            self.event(Ev { t, cat: "Topology".into(), level: "info".into(), text: format!("and {} more neighbour changes", changes.len() - MAX_TOPO_EVENTS), mac: None, port: None });
+        }
+        push(&mut self.topo, TopoSnap { t, links }, MAX_TOPO);
+        while self.topo.len() > 1 && self.topo.iter().map(|s| s.links.len()).sum::<usize>() > MAX_TOPO_LINKS {
+            self.topo.pop_front();
+        }
+    }
+
+    /// Compares ethernet ports with their last state: one event per port and change (down, up with its
+    /// rate, or a rate change). The first reading of a port is its baseline; ports that vanish are forgotten.
+    pub fn port_states(&mut self, t: u64, mut now: BTreeMap<String, PortState>) {
+        for (name, st) in now.iter_mut() {
+            let Some(old) = self.ports.get(name) else { continue };
+            // a running port whose rate wasn't reported this time keeps the last known one (no flapping speed events)
+            if st.running && st.rate.is_empty() && old.running {
+                st.rate = old.rate.clone();
+            }
+            let ev = match (old.running, st.running) {
+                (true, false) => Some(("warning", format!("{name} went down"))),
+                (false, true) => Some(("info", if st.rate.is_empty() { format!("{name} is up") } else { format!("{name} is up at {}", st.rate) })),
+                // a rate seen for the first time (it was unknown) is just recorded
+                (true, true) if old.rate != st.rate && !st.rate.is_empty() && !old.rate.is_empty() => Some(("info", format!("{name} changed speed {} → {}", old.rate, st.rate))),
+                _ => None,
+            };
+            if let Some((level, text)) = ev {
+                self.event(Ev { t, cat: "Ports".into(), level: level.into(), text, mac: None, port: Some(name.clone()) });
+            }
+        }
+        self.ports = now;
     }
 
     pub fn client_bytes(&mut self, mac: &str, t: u64, down: u64, up: u64) {
@@ -186,6 +308,43 @@ impl History {
             })
             .collect()
     }
+}
+
+/// A snapshot value as text (numbers too: a device may call itself "1234"), at most 64 characters.
+fn text_of(v: &Value) -> String {
+    let s = match v {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    };
+    s.chars().take(64).collect()
+}
+
+/// The Topology page's neighbour list (`neighbors`, from `/ip/neighbor`) reduced to what the history keeps.
+pub fn links_of(d: &Value) -> Vec<Link> {
+    d["neighbors"]
+        .as_array()
+        .map(|a| a.iter().map(|n| Link { interface: text_of(&n["interface"]), identity: text_of(&n["identity"]), mac: text_of(&n["mac-address"]).to_ascii_uppercase(), board: text_of(&n["board"]), address: text_of(&n["address"]) }).collect())
+        .unwrap_or_default()
+}
+
+/// Ethernet ports' link state from the snapshot: `running` from `ethernet`, the rate from `etherMon`.
+/// Disabled ports are left out (switching one off is the admin's own doing, not a link event).
+pub fn ports_of(d: &Value) -> Option<BTreeMap<String, PortState>> {
+    let eth = d["ethernet"].as_array()?;
+    let on = |v: &Value| *v == true || *v == "true";
+    let rates: BTreeMap<String, String> = d["etherMon"].as_array().map(|a| a.iter().filter_map(|m| Some((m["name"].as_str()?.to_string(), m["rate"].as_str().unwrap_or("").to_string()))).collect()).unwrap_or_default();
+    Some(
+        eth.iter()
+            .filter(|e| !on(&e["disabled"]))
+            .filter_map(|e| {
+                let name = e["name"].as_str()?.to_string();
+                let running = on(&e["running"]);
+                let rate = if running { rates.get(&name).cloned().unwrap_or_default() } else { String::new() };
+                Some((name, PortState { running, rate }))
+            })
+            .collect(),
+    )
 }
 
 /// Most clients one `/history/clients` call returns; the rest are summed into `other`.
@@ -409,14 +568,14 @@ impl Live {
                     match old.get(mac) {
                         None => {
                             let new = !h.seen.contains_key(mac);
-                            h.event(Ev { t, cat: "Clients".into(), level: "info".into(), text: format!("{} {} ({ifn})", name(mac), if new { "joined for the first time" } else { "connected" }), mac: Some(mac.clone()) });
+                            h.event(Ev { t, cat: "Clients".into(), level: "info".into(), text: format!("{} {} ({ifn})", name(mac), if new { "joined for the first time" } else { "connected" }), mac: Some(mac.clone()), port: None });
                         }
-                        Some((oi, ..)) if oi != ifn => h.event(Ev { t, cat: "WiFi".into(), level: "info".into(), text: format!("{} roamed from {oi} to {ifn}", name(mac)), mac: Some(mac.clone()) }),
+                        Some((oi, ..)) if oi != ifn => h.event(Ev { t, cat: "WiFi".into(), level: "info".into(), text: format!("{} roamed from {oi} to {ifn}", name(mac)), mac: Some(mac.clone()), port: None }),
                         _ => {}
                     }
                 }
                 for mac in old.keys().filter(|m| !rd.stations.contains_key(*m)) {
-                    h.event(Ev { t, cat: "Clients".into(), level: "info".into(), text: format!("{} disconnected", name(mac)), mac: Some(mac.clone()) });
+                    h.event(Ev { t, cat: "Clients".into(), level: "info".into(), text: format!("{} disconnected", name(mac)), mac: Some(mac.clone()), port: None });
                 }
             }
             for (mac, (ifn, ..)) in &rd.stations {
@@ -450,7 +609,7 @@ impl Live {
         if *up != Some(rd.wan_running) {
             if up.is_some() {
                 let (level, text) = if rd.wan_running { ("info", "Internet connection is back") } else { ("error", "Internet connection is down (WAN link lost)") };
-                h.event(Ev { t, cat: "System".into(), level: level.into(), text: text.into(), mac: None });
+                h.event(Ev { t, cat: "System".into(), level: level.into(), text: text.into(), mac: None, port: None });
             }
             *up = Some(rd.wan_running);
         }
@@ -462,6 +621,17 @@ impl Live {
         f.0 += 1;
         f.1 = frame.to_string();
         self.cv.notify_all();
+    }
+
+    /// A fresh snapshot: topology and port link history (both diff against what was stored before).
+    pub fn observe(&self, t: u64, d: &Value) {
+        let mut h = lock(&self.history);
+        if d.get("neighbors").is_some() {
+            h.topology(t, links_of(d));
+        }
+        if let Some(p) = ports_of(d) {
+            h.port_states(t, p);
+        }
     }
 
     /// Blocks until a frame newer than `after` exists (or the timeout passes).
@@ -678,6 +848,148 @@ mod tests {
         assert_eq!(top_clients(&BTreeMap::new(), t0, 24, 8)["clients"], json!([]));
         assert_eq!(client_window("24h"), Some(24));
         assert_eq!(client_window("30d"), None);
+    }
+
+    fn link(i: &str, id: &str, mac: &str) -> Link {
+        Link { interface: i.into(), identity: id.into(), mac: mac.into(), board: "hAP ax2".into(), address: "192.0.2.2".into() }
+    }
+
+    #[test]
+    fn topology_stores_changes_only_and_names_them() {
+        let mut h = History::default();
+        let (a, b) = (link("ether2,bridge", "switch-1", "AA:BB:CC:00:00:01"), link("ether3", "", "AA:BB:CC:00:00:02"));
+        h.topology(100, vec![b.clone(), a.clone()]);
+        assert_eq!(h.topo.len(), 1);
+        assert!(h.events.is_empty(), "the first set is the baseline");
+        assert_eq!(h.topo[0].links, [a.clone(), b.clone()], "sorted");
+        h.topology(130, vec![a.clone(), b.clone(), a.clone()]);
+        assert_eq!(h.topo.len(), 1, "same set (order and duplicates don't count): nothing stored");
+        h.topology(160, vec![a.clone()]);
+        h.topology(190, vec![a.clone(), link("ether4", "ap-2", "AA:BB:CC:00:00:03")]);
+        assert_eq!(h.topo.iter().map(|s| s.t).collect::<Vec<_>>(), [100, 160, 190]);
+        let texts: Vec<&str> = h.events.iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(texts, ["AA:BB:CC:00:00:02 disappeared from ether3", "AA:BB:CC:00:00:03 appeared on ether4"], "the MAC, never the announced name");
+        assert_eq!(h.events[1].mac.as_deref(), Some("AA:BB:CC:00:00:03"));
+        assert!(h.events.iter().all(|e| e.cat == "Topology" && e.port.is_none()));
+        h.topology(220, vec![]);
+        let last: Vec<&str> = h.events.iter().rev().take(2).map(|e| e.text.as_str()).collect();
+        assert_eq!(last, ["AA:BB:CC:00:00:03 disappeared from ether4", "AA:BB:CC:00:00:01 disappeared from ether2"], "the port, not the bridge");
+        // capped, and retention keeps the newest set however old it is
+        for i in 0..(MAX_TOPO as u64 + 10) {
+            h.topology(1000 + i, if i % 2 == 0 { vec![a.clone()] } else { vec![] });
+        }
+        assert_eq!(h.topo.len(), MAX_TOPO);
+        let many = |n: u64| (0..MAX_LINKS as u64).map(|i| link(&format!("ether{}", n * 1000 + i), "x", "AA:BB:CC:00:00:09")).collect::<Vec<_>>();
+        let mut big = History::default();
+        for n in 0..(MAX_TOPO_LINKS / MAX_LINKS + 5) as u64 {
+            big.topology(n, many(n));
+        }
+        assert!(big.topo.iter().map(|s| s.links.len()).sum::<usize>() <= MAX_TOPO_LINKS);
+        big.topology(99_999, (0..MAX_LINKS as u64 + 50).map(|i| link(&format!("e{i}"), "", "")).collect());
+        assert_eq!(big.topo.back().unwrap().links.len(), MAX_LINKS);
+        h.prune(u64::MAX);
+        assert_eq!(h.topo.len(), 1);
+        h.prune(u64::MAX);
+        assert_eq!(h.topo.len(), 1);
+        let json = serde_json::to_value(&h.topo).unwrap();
+        assert_eq!(json[0]["links"].as_array().unwrap().len(), h.topo[0].links.len());
+        if let Some(l) = json[0]["links"].get(0) {
+            assert_eq!(l.as_object().unwrap().keys().collect::<Vec<_>>(), ["address", "board", "identity", "interface", "mac"]);
+        }
+    }
+
+    #[test]
+    fn port_changes_become_one_event_each() {
+        let st = |r: bool, rate: &str| PortState { running: r, rate: rate.into() };
+        let ports = |v: &[(&str, PortState)]| v.iter().map(|(n, s)| (n.to_string(), s.clone())).collect::<BTreeMap<_, _>>();
+        let mut h = History::default();
+        h.port_states(10, ports(&[("ether2", st(true, "1Gbps")), ("ether3", st(true, "1Gbps"))]));
+        assert!(h.events.is_empty(), "first reading is the baseline");
+        h.port_states(20, ports(&[("ether2", st(true, "1Gbps")), ("ether3", st(false, ""))]));
+        h.port_states(30, ports(&[("ether2", st(true, "")), ("ether3", st(false, ""))]));
+        h.port_states(40, ports(&[("ether2", st(true, "100Mbps")), ("ether3", st(true, "1Gbps")), ("ether4", st(false, ""))]));
+        h.port_states(50, ports(&[("ether2", st(true, "100Mbps")), ("ether3", st(true, "1Gbps")), ("ether4", st(true, "10Gbps"))]));
+        // up without a rate, then the rate shows up: recorded, no "changed speed" from an unknown one
+        h.port_states(60, ports(&[("ether5", st(false, ""))]));
+        h.port_states(70, ports(&[("ether5", st(true, ""))]));
+        h.port_states(80, ports(&[("ether5", st(true, "1Gbps"))]));
+        assert_eq!(h.ports["ether5"].rate, "1Gbps");
+        assert_eq!(h.events.back().unwrap().text, "ether5 is up");
+        h.events.retain(|e| e.port.as_deref() != Some("ether5"));
+        let ev: Vec<(&str, &str, Option<&str>)> = h.events.iter().map(|e| (e.level.as_str(), e.text.as_str(), e.port.as_deref())).collect();
+        assert_eq!(ev, [
+            ("warning", "ether3 went down", Some("ether3")),
+            ("info", "ether2 changed speed 1Gbps → 100Mbps", Some("ether2")),
+            ("info", "ether3 is up at 1Gbps", Some("ether3")),
+            ("info", "ether4 is up at 10Gbps", Some("ether4")),
+        ]);
+        assert!(h.events.iter().all(|e| e.cat == "Ports" && e.mac.is_none()));
+        let e = serde_json::to_value(&h.events[0]).unwrap();
+        assert_eq!(e["port"], "ether3");
+        assert!(serde_json::to_value(Ev { t: 1, cat: "System".into(), level: "info".into(), text: "x".into(), mac: None, port: None }).unwrap().get("port").is_none());
+    }
+
+    #[test]
+    fn a_neighbour_flood_is_capped_and_cannot_evict_known_links() {
+        let mut h = History::default();
+        let real: Vec<Link> = (0..5).map(|i| link(&format!("ether{i}"), "real", &format!("AA:BB:CC:00:01:{i:02X}"))).collect();
+        h.topology(1, real.clone());
+        // a host spoofing MNDP/LLDP: hundreds of neighbours that sort before the real ones
+        let mut flood: Vec<Link> = (0..300).map(|i| link("a-spoof", "", &format!("02:00:00:00:{:02X}:{:02X}", i / 256, i % 256))).collect();
+        flood.extend(real.iter().cloned());
+        h.topology(2, flood);
+        let snap = h.topo.back().unwrap();
+        assert_eq!(snap.links.len(), MAX_LINKS);
+        assert!(real.iter().all(|l| snap.links.contains(l)), "known neighbours are kept first");
+        let topo: Vec<&Ev> = h.events.iter().filter(|e| e.cat == "Topology").collect();
+        assert_eq!(topo.len(), MAX_TOPO_EVENTS + 1);
+        assert_eq!(topo.last().unwrap().text, format!("and {} more neighbour changes", MAX_LINKS - 5 - MAX_TOPO_EVENTS));
+        assert!(topo.last().unwrap().mac.is_none());
+        // a link without a MAC is named generically
+        let mut g = History::default();
+        g.topology(1, vec![]);
+        g.topology(2, vec![link("ether9", "printer", "")]);
+        assert_eq!(g.events[0].text, "A neighbour appeared on ether9");
+    }
+
+    #[test]
+    fn admin_events_survive_a_full_ring() {
+        let mut h = History::default();
+        let ev = |t: u64, cat: &str| Ev { t, cat: cat.into(), level: "info".into(), text: format!("{cat} {t}"), mac: None, port: None };
+        h.event(ev(0, "Admin"));
+        h.event(ev(1, "Clients"));
+        h.event(ev(2, "Admin"));
+        for t in 3..(MAX_EVENTS as u64 * 3) {
+            h.event(ev(t, "Topology"));
+        }
+        assert_eq!(h.events.len(), MAX_EVENTS);
+        assert_eq!(h.events.iter().filter(|e| e.cat == "Admin").map(|e| e.t).collect::<Vec<_>>(), [0, 2]);
+        assert!(h.events.iter().all(|e| e.cat != "Clients"), "the oldest non-Admin events go first");
+        let mut a = History::default();
+        for t in 0..(MAX_EVENTS as u64 + 5) {
+            a.event(ev(t, "Admin"));
+        }
+        assert_eq!((a.events.len(), a.events[0].t), (MAX_EVENTS, 5), "only Admin events: the oldest goes");
+    }
+
+    #[test]
+    fn snapshot_feeds_topology_and_ports() {
+        let d = json!({
+            "neighbors": [{ "interface": "ether2,bridge", "identity": 1234, "mac-address": "aa:bb:cc:00:00:01", "board": "CRS310", "address": "192.0.2.3", "version": "7.20" }],
+            "ethernet": [{ "name": "ether1", "running": true, "disabled": false }, { "name": "ether2", "running": false, "disabled": false }, { "name": "ether5", "running": false, "disabled": true }],
+            "etherMon": [{ "name": "ether1", "status": "link-ok", "rate": "2.5Gbps" }],
+        });
+        assert_eq!(links_of(&d), [Link { interface: "ether2,bridge".into(), identity: "1234".into(), mac: "AA:BB:CC:00:00:01".into(), board: "CRS310".into(), address: "192.0.2.3".into() }]);
+        let p = ports_of(&d).unwrap();
+        assert_eq!(p.keys().collect::<Vec<_>>(), ["ether1", "ether2"], "disabled ports are left out");
+        assert_eq!(p["ether1"], PortState { running: true, rate: "2.5Gbps".into() });
+        assert_eq!(ports_of(&json!({})), None);
+        let l = Live::default();
+        l.observe(10, &d);
+        l.observe(20, &json!({ "ethernet": [{ "name": "ether1", "running": false }] }));
+        let h = lock(&l.history);
+        assert_eq!(h.topo.len(), 1, "a snapshot without the neighbour key leaves topology alone");
+        assert_eq!(h.events.back().unwrap().text, "ether1 went down");
     }
 
     #[test]

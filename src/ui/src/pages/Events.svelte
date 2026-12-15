@@ -1,7 +1,8 @@
 <script lang="ts">
   import { keep, kept } from '../lib/keep'
-  import { events, clients, insights, isBackend, raw, type Event } from '../lib/data'
-  import { fold, macOf } from '../lib/events'
+  import { events, clients, insights, isBackend, raw, neighbors, type Event } from '../lib/data'
+  import { fold, macOf, neighborOf, withName } from '../lib/events'
+  import { neighborHref } from '../lib/topology'
   import { review, apply } from '../lib/apply.svelte'
   import { api } from '../lib/backend'
   import Ros from '../lib/Ros.svelte'
@@ -12,7 +13,7 @@
   import Toggle from '../lib/ui/Toggle.svelte'
   import AlarmManager from '../lib/AlarmManager.svelte'
   import { identity, type Identity } from '../lib/discovery.svelte'
-  import { displayName, iconOf } from '../lib/live.svelte'
+  import { displayName, iconOf, prefs } from '../lib/live.svelte'
 
   let { tab = 'events' }: { tab?: string } = $props()
 
@@ -25,7 +26,7 @@
   if (isBackend) api<{ t: number; cat: Event['cat']; level: Event['level']; text: string; mac?: string }[]>('/events').then((l) => (stored = (l ?? []).map((e) => ({ time: local(e.t * 1000), cat: e.cat, level: e.level, text: e.text, mac: e.mac })))).catch(() => {})
   const ownEvents: Event[] = isBackend ? [] : clients.filter((c) => c.online && c.uptimeS != null && c.uptimeS < 3600).map((c) => ({ time: local(Date.now() - c.uptimeS! * 1000), cat: 'Clients', level: 'info', text: `${c.name} came online (${c.wired ? 'wired' : c.band})`, mac: c.mac }))
   const all = $derived([...apply.done.map((d) => ({ time: local(Date.now()).slice(0, 11) + d.at, cat: 'Admin' as const, level: 'info' as const, text: `Configuration changed: ${d.title}` })), ...ownEvents, ...stored, ...events].sort((a, b) => b.time.localeCompare(a.time)))
-  const cats = ['All', 'Clients', 'WiFi', 'System', 'Security', 'Admin'] as const
+  const cats = ['All', 'Clients', 'WiFi', 'Ports', 'Topology', 'System', 'Security', 'Admin'] as const
   let cat = $state<(typeof cats)[number]>(kept('events.cat', 'All'))
   let q = $state(kept('events.q', ''))
   // severity: errors only, warnings and up, or everything
@@ -41,7 +42,11 @@
   }
   const view = $derived(all.map((e) => {
     const who = macOf(e, clients), c = who ? byMac.get(who) : undefined
-    return { ...e, who, id: c?.id, text: c ? named(e.text, c.raw, c.id) : e.text }
+    if (c) return { ...e, who, id: c.id, text: named(e.text, c.raw, c.id), href: `#/clients/${who}` }
+    // a network device (topology events carry its MAC): its alias or announced name, linked to its panel when it is still heard
+    const nb = neighborOf(e, neighbors, prefs.aliases)
+    if (nb) return { ...e, who: nb.mac, id: undefined, text: withName(e.text, nb.mac, nb.name), href: neighbors.some((n) => (n['mac-address'] ?? '').toUpperCase() === nb.mac) ? neighborHref({ 'mac-address': nb.mac }) : undefined }
+    return { ...e, who: undefined, id: undefined, href: undefined }
   }))
   const inCat = $derived(view.filter((e) => (cat === 'All' || e.cat === cat) && (!q || e.text.toLowerCase().includes(q.toLowerCase()))))
   const rows = $derived(inCat.filter(sevOk))
@@ -100,7 +105,7 @@
         <thead><tr><th>Time</th><th>Category</th><th>Event</th></tr></thead>
         <tbody>
           {#each shown as e}<tr><td class="mono muted">{e.time.slice(5)}{#if e.n > 1}<div class="tiny">since {e.first.slice(5)}</div>{/if}</td><td><span class="pill {lvl(e)}">{e.cat}</span></td>
-            <td class="wrap">{#if e.who}<a class="who" href="#/clients/{e.who}">{#if e.id}<Icon name={iconOf(e.id)} size={14} />{/if}{e.text}</a>{:else}{e.text}{/if}{#if e.n > 1} <span class="pill" title="{e.n} times in a row">×{e.n}</span>{/if}</td></tr>
+            <td class="wrap">{#if e.href}<a class="who" href={e.href}>{#if e.id}<Icon name={iconOf(e.id)} size={14} />{/if}{e.text}</a>{:else}{e.text}{/if}{#if e.n > 1} <span class="pill" title="{e.n} times in a row">×{e.n}</span>{/if}</td></tr>
           {:else}<tr><td colspan="3" class="muted">No events match.</td></tr>{/each}
         </tbody>
       </table>

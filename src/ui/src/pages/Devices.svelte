@@ -1,6 +1,9 @@
 <script lang="ts">
   import { router, internet, clients, radios, raw, dur, isBackend, neighbors, parseUptime } from '../lib/data'
-  import { api, switchSite, type Site } from '../lib/backend'
+  import { api, switchSite, site, type Site } from '../lib/backend'
+  import { prefs } from '../lib/live.svelte'
+  import { cleanRules, provisionPlan, ruleFor, type Rule } from '../lib/provision'
+  import { pushTo } from '../lib/push.svelte'
   import { live } from '../lib/live.svelte'
   import { review } from '../lib/apply.svelte'
   import { cmr, loadCmr, cmrOk, type CmrDevice } from '../lib/cmr.svelte'
@@ -47,6 +50,12 @@
     if (isBackend && privateIp(n.address ?? '')) api<{ commands: string[]; self: string }>(`/router/setup-commands?host=${encodeURIComponent(n.address)}`).then((r) => { if (guide?.n === n) guide = { n, ssl: r.commands, self: r.self } }).catch(() => {})
   }
   const steps = $derived(guide ? setupSteps(guide.n, guide.ssl, guide.self) : [])
+  // one-click switch provisioning (rules in Settings → Networks): Provision opens the review, nothing is applied on its own
+  const rules = $derived(cleanRules(prefs.provision))
+  const selfRule = $derived(ruleFor(router.board, rules))
+  const selfPlan = $derived(selfRule ? provisionPlan(selfRule, raw) : null)
+  const provision = (target: string, rule: Rule, device: string) => pushTo(target, { from: router.identity, rule: $state.snapshot(rule) as Rule, device })
+  const PROV_TIP = 'One-click provisioning: opens the change for review; nothing changes until you confirm it'
   const copy = (cmds: string[]) => navigator.clipboard?.writeText(cmds.filter((c) => !c.startsWith('#')).join('\n'))
 
 </script>
@@ -71,7 +80,8 @@
             <td>{live.cpu}%</td>
             <td><span class={memPct > 75 ? 'warnc' : ''}>{memPct}%</span></td>
             <td>{clients.filter((c) => c.online).length}</td>
-            <td><span class="pill ok"><span class="dot ok"></span>Online</span></td>
+            <td><span class="pill ok"><span class="dot ok"></span>Online</span>
+              {#if selfRule && selfPlan && (selfPlan.error || selfPlan.intents.length)}<button class="btn small" title={selfPlan.error ?? PROV_TIP} onclick={(e) => { e.stopPropagation(); provision(site, selfRule, router.identity) }}>Provision</button>{/if}</td>
           </tr>
           {#each fleet as d}
             <tr>
@@ -87,6 +97,7 @@
           {#each strangers as n}
             {@const ver = (n.version ?? '').split(' ')[0]}
             {@const known = sites.find((x) => x.host === n.address)}
+            {@const nr = ruleFor(n.board ?? known?.stats?.board, rules)}
             {@const href = known ? undefined : neighborHref(n)}<!-- a router tikontrol reads opens as its site, not the read-only neighbour panel -->
             <tr onclick={() => (known ? switchSite(known.id) : href ? (location.hash = href) : openGuide(n))}><td>{#if href}<a class="plain" {href} onclick={(e) => e.stopPropagation()}><b>{n.identity}</b></a>{:else}<b>{n.identity}</b>{/if}<div class="muted small">{known ? `Site “${known.name}”` : 'Not managed here'}</div></td><td>{n.board ?? n.platform}</td><td class="mono">{n.address}</td>
               <td>{ver}{#if tooOld(ver)}<br /><span class="pill bad" title="tikontrol needs RouterOS 7">RouterOS 7 needed</span>{:else if ver && cmpVersion(ver, '7.18') < 0}<br /><span class="pill warn" title="tikontrol reads routers over the API from RouterOS 7.18">update to 7.18+</span>{/if}</td>
@@ -95,7 +106,9 @@
               {:else}<td>—</td><td>—</td><td>—</td><td>—</td>{/if}
               <td>{#if known?.error}<span class="pill bad" title={known.error}>Can't read</span> <button class="btn small" onclick={(e) => { e.stopPropagation(); switchSite(known.id) }} aria-label="Open {n.identity}">Open</button><div class="err small">{known.error}</div>
                 {:else if known}<span class="pill ok">{known.stats ? 'In tikontrol' : 'Reading…'}</span> <button class="btn small" onclick={(e) => { e.stopPropagation(); switchSite(known.id) }} aria-label="Open {n.identity}">Open</button>
-                {:else}<span class="pill">Not adopted</span> <button class="btn small" onclick={(e) => { e.stopPropagation(); openGuide(n) }} aria-label="Set up {n.identity}">Set up</button>{/if}</td></tr>
+                {:else}<span class="pill">Not adopted</span> <button class="btn small" onclick={(e) => { e.stopPropagation(); openGuide(n) }} aria-label="Set up {n.identity}">Set up</button>{/if}
+                {#if nr && known && !known.error}<button class="btn small" title={PROV_TIP} aria-label="Provision {n.identity}" onclick={(e) => { e.stopPropagation(); provision(known.id, nr, n.identity) }}>Provision</button>
+                {:else if nr}<div class="muted small">Matches the {nr.board} provisioning rule{known ? '' : '; add it as a router to provision it'}</div>{/if}</td></tr>
           {/each}
         </tbody>
       </table>

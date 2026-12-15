@@ -523,6 +523,10 @@ fn render_event(ctx: &Ctx, e: &Ev) -> Value {
     if let Some(m) = &e.mac {
         put(&mut o, "mac", ctx.mac(m));
     }
+    // a port name is the router's own config, not a device's
+    if let Some(p) = &e.port {
+        put(&mut o, "port", clean(p));
+    }
     Value::Object(o)
 }
 
@@ -1105,7 +1109,7 @@ mod tests {
     fn privacy_mode_hides_names_and_addresses_consistently() {
         let (app, c, csrf, tok) = enabled();
         set_snapshot(&app, sample());
-        lock(&app.live.history).event(Ev { t: 1, cat: "Clients".into(), level: "info".into(), text: "alice-laptop connected (wlan1)".into(), mac: Some("02:00:00:00:00:01".into()) });
+        lock(&app.live.history).event(Ev { t: 1, cat: "Clients".into(), level: "info".into(), text: "alice-laptop connected (wlan1)".into(), mac: Some("02:00:00:00:00:01".into()), port: None });
         let mut all = String::new();
         for t in ["list_clients", "router_status", "recent_events", "wifi_overview", "insights", "topology"] {
             let r = call_tool(&app, &tok, t, json!({}));

@@ -137,6 +137,10 @@ if isinstance(d.get("dnsDyn"), dict):
     d["dnsDyn"] = {"dynamic-servers": ["192.0.2.53", "198.51.100.53"][: len(d["dnsDyn"].get("dynamic-servers") or [])]}
 for i, u in enumerate(d.get("ups") if isinstance(d.get("ups"), list) else []):
     u.update({"name": f"ups{i + 1}", "comment": ""})
+    u.update({k: v for k, v in (("offline-time", "0s"), ("min-runtime", "5m"), ("alarm-setting", "immediate")) if k in u})
+# package files name the real version and architecture: one fictional older package instead
+if isinstance(d.get("npk"), list):
+    d["npk"] = [{".id": "*1", "name": "routeros-7.19.4-arm64.npk", "type": "package", "size": 13107200}] if d["npk"] else []
 # DNS cache = browsing history and VPN peer comments = personal devices: replace, never publish
 GENERIC = ["www.example.com", "www.example.org", "www.example.net", "pool.ntp.org"]
 if isinstance(d.get("dnsCache"), list):

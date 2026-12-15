@@ -79,7 +79,7 @@ fn handle_with(app: &Arc<App>, req: &Req, public: bool, session: Option<Session>
 /// Signed-in requests run against the router named by the `x-tik-site` header (or `site` query
 /// parameter, for EventSource), else the main router. Sites are only resolved after authentication.
 fn on_site(app: &Arc<App>, req: &Req, s: &Session) -> Resp {
-    if req.path == "/api/v1/sites" {
+    if req.path == "/api/v1/sites" || req.path.starts_with("/api/v1/sites/") {
         return crate::sites::route(app, req, s); // the site list lives on the main App
     }
     let id = req.header("x-tik-site").map(str::to_string).or_else(|| req.param("site")).unwrap_or_default();
@@ -111,7 +111,7 @@ fn route(app: &Arc<App>, req: &Req, s: &Session) -> Resp {
         ("GET", "/api/v1/me") => me(app, s),
         ("GET", "/api/v1/snapshot") => snapshot(app),
         ("GET", "/api/v1/prefs") => Resp::json(200, &serde_json::to_value(&lock(&app.store).state.prefs).unwrap_or_default()),
-        ("PUT", "/api/v1/prefs") => put_prefs(app, req),
+        ("PUT", "/api/v1/prefs") => put_prefs(app, req, admin),
         ("GET", "/api/v1/router") => router_info(app),
         ("GET", "/api/v1/router/setup-commands") => {
             // ?host=<a newly found router>: only the API-SSL part, for tikontrol's address as that router sees it
@@ -427,7 +427,7 @@ struct Login {
 /// An Admin event in the log (sign-ins, mode switches). `who` is typed by whoever signs in: control characters
 /// are dropped and it is cut to 64 characters; the UI escapes it like every other event text.
 fn admin_event(app: &App, level: &str, text: String) {
-    lock(&app.live.history).event(crate::live::Ev { t: crate::app::now(), cat: "Admin".into(), level: level.into(), text, mac: None });
+    lock(&app.live.history).event(crate::live::Ev { t: crate::app::now(), cat: "Admin".into(), level: level.into(), text, mac: None, port: None });
 }
 fn who(name: &str) -> String {
     name.chars().filter(|c| !c.is_control()).take(64).collect()
@@ -580,18 +580,33 @@ fn snapshot(app: &App) -> Resp {
     }
 }
 
-fn put_prefs(app: &App, req: &Req) -> Resp {
-    let p: Prefs = match body(req) {
+/// Prefs that steer changes to routers (port templates, switch provisioning, the supernet the networks are planned
+/// in): only an admin may change them. Names, tags, pictures and layout stay writable for viewers.
+fn control_plane_changed(old: &Prefs, new: &Prefs) -> Option<&'static str> {
+    [(old.supernet != new.supernet, "supernet"), (old.provision != new.provision, "provision"), (old.port_profiles != new.port_profiles, "port profiles")].into_iter().find(|(changed, _)| *changed).map(|(_, what)| what)
+}
+
+fn put_prefs(app: &App, req: &Req, admin: bool) -> Resp {
+    let mut p: Prefs = match body(req) {
         Ok(p) => p,
         Err(r) => return r,
     };
     if req.body.len() > PREFS_MAX_BYTES {
         return Resp::error(413, "prefs too large: the whole body is at most 200 000 bytes");
     }
+    // "10.1.2.3/16" is stored as the network it names, "10.1.0.0/16"
+    if let Some(n) = supernet(&p.supernet) {
+        p.supernet = n;
+    }
     if let Some(why) = prefs_problem(&p) {
         return Resp::error(400, why);
     }
     let mut st = lock(&app.store);
+    if !admin {
+        if let Some(what) = control_plane_changed(&st.state.prefs, &p) {
+            return Resp::error(403, &format!("admin role required to change {what}; viewers can change names, icons, notes, tags, photos, groups, hidden clients and the dashboard layout"));
+        }
+    }
     st.state.prefs = p;
     saved(st.save())
 }
@@ -617,8 +632,37 @@ fn prefs_problem(p: &Prefs) -> Option<&'static str> {
         (p.port_profiles.len() <= 50 && serde_json::to_string(&p.port_profiles).is_ok_and(|j| j.len() <= 20_000), "port profiles: too many or too large"),
         (p.hidden.len() <= 2000, "hidden clients: at most 2000"),
         (ids(&p.card_order) && ids(&p.hidden_cards) && ids(&p.wide_cards), "dashboard cards: unknown or too many card ids"),
+        (p.supernet.is_empty() || supernet(&p.supernet).as_deref() == Some(p.supernet.as_str()), "supernet: empty, or a private IPv4 network (10/8, 172.16/12, 192.168/16) with a prefix of /8 to /24"),
+        (p.provision.len() <= MAX_PROVISION && p.provision.iter().all(provision_ok), "provision: at most 20 rules, each a board of 1-40 printable characters, an interface name, a PVID of 1-4094 and at most 32 distinct tagged VLANs of 1-4094 other than the PVID"),
     ];
     checks.iter().find(|(ok, _)| !ok).map(|(_, why)| *why)
+}
+
+/// Zero-touch provisioning rules.
+pub const MAX_PROVISION: usize = 20;
+
+/// Supernet pref: a private IPv4 block (inside 10/8, 172.16/12 or 192.168/16) with a /8../24 prefix, returned as its
+/// network address ("10.1.2.3/16" -> "10.1.0.0/16"). None for anything else.
+pub fn supernet(s: &str) -> Option<String> {
+    let (a, n) = s.split_once('/')?;
+    if !n.bytes().all(|b| b.is_ascii_digit()) || n.is_empty() || n.len() > 2 {
+        return None;
+    }
+    let n: u32 = n.parse().ok().filter(|n| (8..=24).contains(n))?;
+    let ip = u32::from(a.parse::<std::net::Ipv4Addr>().ok()?) & (u32::MAX << (32 - n));
+    let inside = |base: [u8; 4], len: u32| n >= len && ip & (u32::MAX << (32 - len)) == u32::from_be_bytes(base);
+    (inside([10, 0, 0, 0], 8) || inside([172, 16, 0, 0], 12) || inside([192, 168, 0, 0], 16)).then(|| format!("{}/{n}", std::net::Ipv4Addr::from(ip)))
+}
+
+/// One provisioning rule: the board name is matched against what a switch announces (shown in the UI, so checked
+/// like a tag), the uplink must be a name RouterOS accepts, and the VLANs what the `port-profile` intent takes.
+fn provision_ok(r: &crate::store::ProvisionRule) -> bool {
+    let n = r.board.chars().count();
+    let board = (1..=40).contains(&n) && r.board.trim() == r.board && !r.board.chars().any(|c| c.is_control() || invisible_format(c));
+    let uplink = crate::apply::ros_name(&r.uplink).is_ok_and(|u| u == r.uplink);
+    let vlan = |v: u16| (1..=4094).contains(&v);
+    let tagged = r.tagged.len() <= 32 && r.tagged.iter().enumerate().all(|(i, v)| vlan(*v) && *v != r.pvid && !r.tagged[..i].contains(v));
+    board && uplink && vlan(r.pvid) && tagged
 }
 
 /// The whole PUT /prefs body, in bytes.
@@ -1287,6 +1331,41 @@ mod prefs_tests {
         let full: serde_json::Map<String, Value> = (0..MAX_PHOTOS).map(|i| (format!("AA:BB:CC:00:00:{i:02X}"), json!(png))).collect();
         let body = json!({ "photos": full });
         assert!(prefs_ok(&serde_json::from_value::<Prefs>(body.clone()).unwrap()) && body.to_string().len() < PREFS_MAX_BYTES);
+    }
+
+    #[test]
+    fn prefs_supernet_is_a_private_block_stored_as_its_network() {
+        assert_eq!(supernet("10.0.0.0/8").as_deref(), Some("10.0.0.0/8"));
+        assert_eq!(supernet("10.1.2.3/16").as_deref(), Some("10.1.0.0/16"));
+        assert_eq!(supernet("172.20.5.0/14").as_deref(), Some("172.20.0.0/14"));
+        assert_eq!(supernet("192.168.77.9/24").as_deref(), Some("192.168.77.0/24"));
+        for bad in ["", "10.0.0.0", "10.0.0.0/7", "10.0.0.0/25", "172.16.0.0/11", "172.32.0.0/16", "192.168.0.0/15", "192.0.2.0/24", "8.8.8.0/24", "10.0.0.0/+8", "10.0.0.0/08x", " 10.0.0.0/8", "10.0.0/8", "10.0.0.0/8/8"] {
+            assert_eq!(supernet(bad), None, "{bad}");
+        }
+        let ok = |v: Value| prefs_ok(&serde_json::from_value::<Prefs>(v).unwrap());
+        assert!(ok(json!({ "supernet": "" })) && ok(json!({ "supernet": "10.20.0.0/16" })));
+        assert!(!ok(json!({ "supernet": "10.20.1.0/16" })), "stored only normalised; PUT normalises first");
+        assert!(!ok(json!({ "supernet": "203.0.113.0/24" })));
+        assert_eq!(serde_json::from_value::<Prefs>(json!({})).unwrap().supernet, "");
+    }
+
+    #[test]
+    fn prefs_provision_rules_are_checked() {
+        let ok = |rules: Value| prefs_ok(&serde_json::from_value::<Prefs>(json!({ "provision": rules })).unwrap());
+        let rule = json!({ "board": "CRS326-24G-2S+", "uplink": "sfp-sfpplus1", "pvid": 1, "tagged": [10, 20] });
+        assert!(ok(json!([rule])) && ok(json!([])));
+        let with = |k: &str, v: Value| {
+            let mut r = rule.clone();
+            r[k] = v;
+            json!([r])
+        };
+        for (k, v) in [("board", json!("")), ("board", json!("x".repeat(41))), ("board", json!(" CRS")), ("board", json!("a\u{202e}b")), ("board", json!("a\nb")), ("uplink", json!("ether1;/system/reboot")), ("uplink", json!(" ether1")), ("uplink", json!("")), ("pvid", json!(0)), ("pvid", json!(4095)), ("tagged", json!([0])), ("tagged", json!([4095])), ("tagged", json!([10, 10])), ("tagged", json!([1])), ("tagged", json!((1..=33).map(|i| i + 1).collect::<Vec<u16>>()))] {
+            assert!(!ok(with(k, v.clone())), "{k}={v}");
+        }
+        assert!(ok(with("board", json!("x".repeat(40)))));
+        assert!(ok(with("tagged", json!((2..=33).collect::<Vec<u16>>()))));
+        assert!(!ok(json!(vec![rule.clone(); MAX_PROVISION + 1])));
+        assert!(ok(json!(vec![rule; MAX_PROVISION])));
     }
 
     #[test]

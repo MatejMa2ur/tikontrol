@@ -61,7 +61,7 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
     if s.role != Role::Admin {
         return Some(Resp::error(403, "admin role required"));
     }
-    let audit = |text: String| lock(&app.live.history).event(Ev { t: now(), cat: "Admin".into(), level: "warning".into(), text: format!("{}: {text}", s.user), mac: None });
+    let audit = |text: String| lock(&app.live.history).event(Ev { t: now(), cat: "Admin".into(), level: "warning".into(), text: format!("{}: {text}", s.user), mac: None, port: None });
     Some(match req.method.as_str() {
         "GET" => {
             let st = lock(&app.store);

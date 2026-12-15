@@ -27,6 +27,7 @@ pub fn extra(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
             let range = req.param("range").unwrap_or_default();
             Resp::json(200, &lock(&app.live.history).series(&range))
         }
+        ("GET", "/api/v1/topology/history") => Resp::json(200, &json!({ "snaps": lock(&app.live.history).topo })),
         ("GET", "/api/v1/health/internet") => Resp::json(200, &json!(lock(&app.live.history).health())),
         ("GET", "/api/v1/health/isp") => {
             let pts: Vec<crate::live::Point> = lock(&app.live.history).minutes.iter().copied().collect();

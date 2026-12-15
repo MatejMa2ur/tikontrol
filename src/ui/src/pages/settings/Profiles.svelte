@@ -1,7 +1,7 @@
 <script lang="ts">
   import { raw } from '../../lib/data'
   import { review } from '../../lib/apply.svelte'
-  import { prefs } from '../../lib/live.svelte'
+  import { prefs, prefsSave, canEditShared } from '../../lib/live.svelte'
   import Icon from '../../lib/Icon.svelte'
   import Section from '../../lib/ui/Section.svelte'
   import Field from '../../lib/ui/Field.svelte'
@@ -64,10 +64,14 @@
 </Section>
 
 <Section title="Port profiles" desc="Named VLAN templates, saved in tikontrol only: nothing is sent to the router here. To use one, edit a port on the Ports page and pick it there; it fills in the native and tagged VLANs.">
-  {#each prefs.portProfiles as pp, i}<div class="row between small"><span><b>{pp.name}</b> · native {pp.native}{pp.tagged.length ? ` · tagged ${pp.tagged.join(', ')}` : ''}</span><button class="btn small ghost" onclick={() => prefs.portProfiles.splice(i, 1)} aria-label={`Delete ${pp.name}`}>Delete</button></div>
+  {#each prefs.portProfiles as pp, i}<div class="row between small"><span><b>{pp.name}</b> · native {pp.native}{pp.tagged.length ? ` · tagged ${pp.tagged.join(', ')}` : ''}</span>{#if canEditShared()}<button class="btn small ghost" onclick={() => prefs.portProfiles.splice(i, 1)} aria-label={`Delete ${pp.name}`}>Delete</button>{/if}</div>
   {:else}<div class="muted small">No port profiles yet.</div>{/each}
+  {#if !canEditShared()}<p class="muted small">Only an admin can change port profiles: they are shared by every site.</p>
+  {:else}
   <div class="add"><input type="text" bind:value={port.name} placeholder="Name" aria-label="Profile name" /><input type="number" min="1" max="4094" bind:value={port.native} title="Native VLAN" aria-label="Native VLAN" style="width:90px" /><input type="text" bind:value={port.tagged} placeholder="Tagged VLANs: 20,30" aria-label="Tagged VLANs" />
     <button class="btn primary" disabled={!port.name.trim() || !(port.native >= 1 && port.native <= 4094) || prefs.portProfiles.some((x) => x.name === port.name.trim())} onclick={() => { prefs.portProfiles.push({ name: port.name.trim(), native: port.native, tagged: port.tagged.split(',').map((v) => Number(v.trim())).filter((v) => v >= 1 && v <= 4094) }); port = { name: '', native: 1, tagged: '' } }}><Icon name="plus" size={14} /> Add</button></div>
+  {/if}
+  {#if prefsSave.error}<p class="err small" role="alert">{prefsSave.error}</p>{/if}
 </Section>
 
 <Section title="RADIUS" desc="For WPA-Enterprise Wi-Fi and 802.1X ports. Shared secrets are never read back or shown." ros="/radius/print proplist=address,service,comment,disabled">
@@ -92,6 +96,7 @@
 
 <style>
   .add { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+  .err { color: var(--bad); }
   .r { text-align: right; margin-top: 10px; }
   .row { gap: 8px; padding: 4px 0; }
   .small { font-size: 12px; }

@@ -68,6 +68,30 @@ pub enum SystemIntent {
     },
     SaveBackup { name: String },
     RestoreBackup { name: String },
+    /// Go back to an older RouterOS whose package file is already on the router (`/system/package/downgrade`).
+    FirmwareRollback { version: String },
+    /// When a UPS on battery makes the router hibernate: after `offline_time_min` minutes, or when the UPS reports
+    /// `min_runtime_min` minutes of battery left (`/system/ups` offline-time / min-runtime).
+    UpsThresholds { name: String, offline_time_min: Mins, min_runtime_min: Mins },
+}
+
+/// A UPS threshold: whole minutes, or "never".
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum Mins {
+    Minutes(u16),
+    Word(String),
+}
+
+impl Mins {
+    /// Some(minutes), None for "never"; anything else is refused.
+    fn get(&self, max: u16, what: &str) -> Result<Option<u16>, String> {
+        match self {
+            Mins::Minutes(n) if *n <= max => Ok(Some(*n)),
+            Mins::Word(w) if w == "never" => Ok(None),
+            _ => Err(format!("{what} must be 0-{max} minutes or \"never\"")),
+        }
+    }
 }
 
 fn week() -> String {
@@ -151,6 +175,8 @@ pub const KINDS: &[&str] = &[
     "auto-update",
     "save-backup",
     "restore-backup",
+    "firmware-rollback",
+    "ups-thresholds",
 ];
 
 /// Logging action (and rule `action=`) that marks our remote syslog. Logging menus don't all take
@@ -227,6 +253,71 @@ fn file_stem(s: &str) -> Result<String, String> {
     let ok = !s.is_empty() && s.len() <= 40 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b));
     ok.then(|| s.to_string()).ok_or_else(|| "invalid file name (letters, digits, - and _, at most 40)".into())
 }
+
+/// A RouterOS version as written in package file names: 7.15.3, 7.16rc2, 7.16beta4.
+fn ros_version(s: &str) -> Result<String, String> {
+    let bad = || "version must look like 7.15.3, 7.16rc2 or 7.16beta4".to_string();
+    let (nums, pre) = match s.find(|c: char| c.is_ascii_alphabetic()) {
+        Some(i) => (&s[..i], Some(&s[i..])),
+        None => (s, None),
+    };
+    let parts: Vec<&str> = nums.split('.').collect();
+    if s.len() > 20 || !(2..=3).contains(&parts.len()) || parts.iter().any(|p| p.is_empty() || p.len() > 4 || !p.bytes().all(|b| b.is_ascii_digit())) {
+        return Err(bad());
+    }
+    if let Some(pre) = pre {
+        let n = pre.strip_prefix("rc").or_else(|| pre.strip_prefix("beta")).ok_or_else(bad)?;
+        if n.is_empty() || n.len() > 3 || !n.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(bad());
+        }
+    }
+    Ok(s.to_string())
+}
+
+/// Sort key of a version: numbers, then beta < rc < release. "7.16.1 (stable)" reads as 7.16.1.
+fn version_key(v: &str) -> Option<(Vec<u32>, u8, u32)> {
+    let v = v.split_whitespace().next()?;
+    let (nums, pre) = match v.find(|c: char| c.is_ascii_alphabetic()) {
+        Some(i) => (&v[..i], &v[i..]),
+        None => (v, ""),
+    };
+    let mut n: Vec<u32> = nums.split('.').map(|x| x.parse().ok()).collect::<Option<_>>()?;
+    n.resize(3, 0);
+    let (stage, k) = if let Some(k) = pre.strip_prefix("beta") { (0, k) } else if let Some(k) = pre.strip_prefix("rc") { (1, k) } else if pre.is_empty() { (2, "0") } else { return None };
+    Some((n, stage, k.parse().ok()?))
+}
+
+/// A RouterOS package file name: routeros-<version>-<arch>.npk -> (version, Some(arch)), routeros-<version>.npk (x86/CHR)
+/// -> (version, None). Files in folders and other packages are not RouterOS package files here.
+fn npk_parts(name: &str) -> Option<(&str, Option<&str>)> {
+    let rest = name.strip_prefix("routeros-")?.strip_suffix(".npk")?;
+    let (v, arch) = match rest.split_once('-') {
+        Some((v, a)) if !a.is_empty() && a.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') => (v, Some(a)),
+        Some(_) => return None,
+        None => (rest, None),
+    };
+    ros_version(v).ok().map(|_| (v, arch))
+}
+
+/// The package file for `version` built for `arch` (the router's architecture-name). The file name without an
+/// architecture is the x86 build, so it only counts on x86 routers.
+fn npk_for(names: &[String], version: &str, arch: &str) -> Option<String> {
+    let x86 = matches!(arch, "x86" | "x86_64");
+    names.iter().find(|n| npk_parts(n).is_some_and(|(v, a)| v == version && a.map_or(x86, |a| a == arch))).cloned()
+}
+
+/// tikontrol's minimum RouterOS for the API: older, it can't reach the router again to help.
+const MIN_ROS: &str = "7.18";
+
+/// Minutes as a RouterOS time value.
+fn minutes(n: u16) -> String {
+    if n == 0 { "0s".into() } else { format!("{n}m") }
+}
+
+/// Below this many minutes on battery, a short power blip already takes the network down.
+const UPS_SHORT_OFFLINE: u16 = 2;
+/// A minimum runtime this high can be more than a UPS holds: then the router hibernates as soon as power fails.
+const UPS_HIGH_RUNTIME: u16 = 30;
 
 fn build(i: &SystemIntent, r: &mut dyn Router) -> Result<Plan, String> {
     use SystemIntent::*;
@@ -543,6 +634,72 @@ fn build(i: &SystemIntent, r: &mut dyn Router) -> Result<Plan, String> {
             }
             one_shot(format!("Delete {n}"), Risk::Low, vec![Op::on("/file", "remove", "name", n, vec![])], vec!["The file is deleted for good; this cannot be undone.".into()])
         }
+        FirmwareRollback { version } => {
+            let v = ros_version(version.trim())?;
+            let pkgs = r.run(&Cmd::new("/system/package/print").proplist(&["name", "version"]).query("name", "routeros"))?;
+            let have = match pkgs.first().and_then(|p| p.get("version")).filter(|x| !x.is_empty()) {
+                Some(x) => x.clone(),
+                None => first(r, "/system/package/update", &["installed-version"])?.get("installed-version").cloned().ok_or("cannot read the installed RouterOS version")?,
+            };
+            let (want, now) = (version_key(&v).ok_or("invalid version")?, version_key(&have).ok_or("cannot read the installed RouterOS version")?);
+            if want >= now {
+                return Err(format!("RouterOS {v} is not older than the installed {have}: use the update instead"));
+            }
+            if want < version_key(MIN_ROS).ok_or("internal: minimum version")? {
+                return Err(format!("tikontrol needs RouterOS {MIN_ROS} or newer: after going back to {v} it could no longer reach the router to help"));
+            }
+            let arch = first(r, "/system/resource", &["architecture-name"])?.get("architecture-name").cloned().filter(|a| !a.is_empty()).ok_or("cannot read the router's architecture")?;
+            let files: Vec<String> = r.run(&Cmd::new("/file/print").proplist(&["name"]))?.into_iter().filter_map(|f| f.get("name").cloned()).collect();
+            let file = npk_for(&files, &v, &arch).ok_or_else(|| format!("no RouterOS {v} package file for this router's architecture ({arch}) on the router: upload routeros-{v}-{arch}.npk (and the same version of every other installed package) to its Files first"))?;
+            // downgrade takes no version: it installs whatever older RouterOS package lies in Files, so there must be just one
+            let older = files.iter().filter(|n| npk_parts(n).and_then(|(v, _)| version_key(v)).is_some_and(|k| k < now)).count();
+            if older > 1 {
+                return Err(format!("{older} older RouterOS package files are on the router, and the downgrade can't be told which one to install: keep only {file} in Files"));
+            }
+            one_shot(
+                format!("Go back to RouterOS {v}"),
+                Risk::High,
+                vec![cmd("/system/package", "downgrade", vec![])],
+                vec![
+                    format!("High risk: the router restarts now and installs RouterOS {v} from {file} (now {have}). Internet, Wi-Fi and tikontrol drop for a few minutes."),
+                    "Settings made with features of the newer version may be lost or ignored after going back. Save a backup first.".into(),
+                    "There is no automatic way back: to return to the newer version, install it again. Other installed packages need their own file of the same version, or they are left disabled.".into(),
+                    "The writer user needs the policy and reboot permissions for this; without them the router refuses.".into(),
+                ],
+            )
+        }
+        UpsThresholds { name, offline_time_min, min_runtime_min } => {
+            let n = ros_name(name)?;
+            // offline-time: how long to run on battery, 0 = no time limit (then only min-runtime decides). "never" means the same.
+            let offline = offline_time_min.get(1440, "offline time")?.unwrap_or(0);
+            // min-runtime: hibernate when the UPS reports this much runtime left; "never" = only on the UPS's battery-low signal
+            let runtime = min_runtime_min.get(120, "minimum runtime")?;
+            let rows = r.run(&Cmd::new("/system/ups/print").proplist(&["name", "offline-time", "min-runtime"]).query("name", &n)).map_err(|_| "this router has no UPS menu (the ups package)")?;
+            let was = rows.first().ok_or_else(|| format!("no UPS named {n} on this router"))?;
+            let (Some(ot), Some(mr)) = (was.get("offline-time").filter(|x| !x.is_empty()), was.get("min-runtime").filter(|x| !x.is_empty())) else {
+                return Err("cannot read the UPS's current thresholds".into());
+            };
+            let path = "/system/ups";
+            let ops = vec![Op::on(path, "set", "name", &n, vec![("offline-time", minutes(offline)), ("min-runtime", runtime.map_or_else(|| "never".to_string(), minutes))])];
+            let undo = vec![Op::on(path, "set", "name", &n, vec![("offline-time", ot.clone()), ("min-runtime", mr.clone())])];
+            let on_battery = if offline == 0 { "no time limit on battery".to_string() } else { format!("at most {offline} min on battery") };
+            let left = match runtime {
+                None => "until the UPS signals battery low".to_string(),
+                Some(0) => "until the UPS reports no runtime left".to_string(),
+                Some(m) => format!("until {m} min of runtime are left"),
+            };
+            let short = (1..=UPS_SHORT_OFFLINE).contains(&offline);
+            let high = runtime.is_some_and(|m| m >= UPS_HIGH_RUNTIME);
+            let mut p = plan(format!("UPS {n}: {on_battery}, {left}"), if short || high { Risk::High } else { Risk::Low }, ops, undo);
+            p.warnings.push("When power fails the router keeps running on the UPS and hibernates (stops routing) at whichever limit comes first, then wakes when the UPS reports power is back. An offline time of 0 or \"never\" sets no time limit; a minimum runtime of \"never\" waits for the UPS's own battery-low signal.".into());
+            if short {
+                p.warnings.push(format!("High risk: with {offline} min on battery even a short power blip takes the internet and Wi-Fi down until power is back."));
+            }
+            if high {
+                p.warnings.push(format!("High risk: if the UPS reports less than {} min of runtime when power fails (a small or ageing battery), the router hibernates at once.", runtime.unwrap_or(0)));
+            }
+            p
+        }
     })
 }
 
@@ -701,6 +858,110 @@ mod tests {
         assert_eq!(p.cli(), [r#"/file/remove [find name="tik-2026-01-15.rsc"]"#]);
         assert!(go(json!({"kind":"remove-backup-file","name":"tik-x.rsc"}), &mut Fake::default()).unwrap_err().contains("no such"));
         assert!(go(json!({"kind":"remove-backup-file","name":"auto-before-reset.backup"}), &mut f).is_err());
+    }
+
+    #[test]
+    fn versions_parse_and_order() {
+        for ok in ["7.15.3", "7.16", "7.16rc2", "7.16beta4", "6.49.17"] {
+            assert_eq!(ros_version(ok).as_deref(), Ok(ok));
+        }
+        for bad in ["", "7", "7.", "7..1", "7.16.1.2", "7.16-rc2", "7.16rc", "7.16alpha1", "7.16 ", "7.16;/system/reboot", "../7.16", "7.16rc2x", "v7.16"] {
+            assert!(ros_version(bad).is_err(), "{bad}");
+        }
+        let k = |v: &str| version_key(v).unwrap();
+        assert!(k("7.16beta4") < k("7.16rc1") && k("7.16rc1") < k("7.16") && k("7.16") < k("7.16.1"));
+        assert!(k("7.9") < k("7.15.3") && k("7.15.3") < k("7.16.1 (stable)"));
+        assert_eq!(k("7.16"), k("7.16.0"));
+        let files = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(npk_for(&files(&["routeros-7.15.3-arm64.npk", "wifi-qcom-7.15.3-arm64.npk"]), "7.15.3", "arm64").as_deref(), Some("routeros-7.15.3-arm64.npk"));
+        assert_eq!(npk_for(&files(&["routeros-7.15.3-arm.npk"]), "7.15.3", "arm64"), None, "another architecture's build");
+        assert_eq!(npk_for(&files(&["routeros-7.15.3.npk"]), "7.15.3", "x86_64").as_deref(), Some("routeros-7.15.3.npk"), "x86 / CHR files have no architecture");
+        assert_eq!(npk_for(&files(&["routeros-7.15.3.npk"]), "7.15.3", "arm64"), None, "the x86 build on an ARM router");
+        assert_eq!(npk_for(&files(&["routeros-7.15.3.1-arm.npk", "routeros-7.15-arm.npk.txt", "old/routeros-7.15-arm.npk", "routeros-7.15-.npk"]), "7.15", "arm"), None);
+        assert_eq!(npk_parts("routeros-7.16rc2-mmips.npk"), Some(("7.16rc2", Some("mmips"))));
+        assert_eq!(npk_parts("routeros-7.16-arm-x.npk"), None);
+    }
+
+    fn rollback_router(installed: &str, files: &[&str]) -> Fake {
+        let mut f = Fake::default();
+        f.answers.insert("/system/resource/print".into(), Ok(vec![row(&[("architecture-name", "arm64")])]));
+        f.answers.insert("/system/package/print".into(), Ok(vec![row(&[("name", "routeros"), ("version", installed)])]));
+        f.answers.insert("/file/print".into(), Ok(files.iter().map(|n| row(&[("name", n)])).collect()));
+        f
+    }
+
+    #[test]
+    fn firmware_rollback_needs_an_older_package_file() {
+        let v = json!({"kind": "firmware-rollback", "version": "7.18.2"});
+        let mut f = rollback_router("7.19.4", &["routeros-7.18.2-arm64.npk"]);
+        let p = go(v.clone(), &mut f).unwrap();
+        assert_eq!(p.cli(), ["/system/package/downgrade"]);
+        assert!(!p.revertible && p.undo.is_empty());
+        assert_eq!(p.risk, Risk::High);
+        let w = p.warnings.join(" ");
+        assert!(w.contains("restarts") && w.contains("may be lost") && w.contains("no automatic way back"), "{w}");
+        let names = f.seen.iter().find(|w| w[0] == "/file/print").unwrap();
+        assert_eq!(names[1], "=.proplist=name");
+        assert!(go(v.clone(), &mut rollback_router("7.19.4", &["routeros-7.18.1-arm64.npk"])).unwrap_err().contains("no RouterOS 7.18.2 package file for this router's architecture (arm64)"));
+        assert!(go(v.clone(), &mut rollback_router("7.19.4", &["routeros-7.18.2-arm.npk"])).unwrap_err().contains("(arm64)"));
+        assert!(go(v.clone(), &mut rollback_router("7.19.4", &["routeros-7.18.2.npk"])).is_err(), "the x86 build is not for an ARM router");
+        // the downgrade takes no version: two older RouterOS files and it is unknown which one it installs
+        let e = go(v.clone(), &mut rollback_router("7.19.4", &["routeros-7.18.2-arm64.npk", "routeros-7.18.1-arm64.npk", "routeros-7.20-arm64.npk", "wifi-qcom-7.18.1-arm64.npk"])).unwrap_err();
+        assert!(e.contains("2 older RouterOS package files") && e.contains("keep only routeros-7.18.2-arm64.npk"), "{e}");
+        // below tikontrol's minimum: refused, the router would be out of reach
+        assert!(go(json!({"kind": "firmware-rollback", "version": "7.17.2"}), &mut rollback_router("7.19.4", &["routeros-7.17.2-arm64.npk"])).unwrap_err().contains("7.18 or newer"));
+        assert!(go(json!({"kind": "firmware-rollback", "version": "7.18rc3"}), &mut rollback_router("7.19.4", &["routeros-7.18rc3-arm64.npk"])).unwrap_err().contains("7.18 or newer"));
+        let mut x86 = rollback_router("7.19.4", &["routeros-7.18.2.npk"]);
+        x86.answers.insert("/system/resource/print".into(), Ok(vec![row(&[("architecture-name", "x86_64")])]));
+        assert!(go(v.clone(), &mut x86).is_ok());
+        assert!(go(v.clone(), &mut rollback_router("7.18.2", &["routeros-7.18.2-arm64.npk"])).unwrap_err().contains("not older"));
+        assert!(go(v.clone(), &mut rollback_router("7.18.1", &["routeros-7.18.2-arm64.npk"])).unwrap_err().contains("not older"));
+        assert!(go(json!({"kind": "firmware-rollback", "version": "7.19rc1"}), &mut rollback_router("7.19", &["routeros-7.19rc1-arm64.npk"])).is_ok(), "a pre-release is older than its release");
+        // no package row: the installed version comes from the update menu
+        let mut f = rollback_router("", &["routeros-7.18.2-arm64.npk"]);
+        f.answers.insert("/system/package/update/print".into(), Ok(vec![row(&[("installed-version", "7.19.4")])]));
+        assert!(go(v, &mut f).is_ok());
+        assert!(go(json!({"kind": "firmware-rollback", "version": "7.18.2; /system/reset-configuration"}), &mut Fake::default()).is_err());
+        assert!(go(json!({"kind": "firmware-rollback", "version": "7.18.2", "file": "x.npk"}), &mut Fake::default()).is_err());
+    }
+
+    #[test]
+    fn ups_thresholds_restore_the_previous_values() {
+        let mut f = Fake::default();
+        f.answers.insert("/system/ups/print".into(), Ok(vec![row(&[("name", "ups1"), ("offline-time", "0s"), ("min-runtime", "never")])]));
+        let p = go(json!({"kind": "ups-thresholds", "name": "ups1", "offline_time_min": 30, "min_runtime_min": 5}), &mut f).unwrap();
+        assert_eq!(p.cli(), [r#"/system/ups/set [find name="ups1"] offline-time=30m min-runtime=5m"#]);
+        assert_eq!(p.undo_cli(), [r#"/system/ups/set [find name="ups1"] offline-time=0s min-runtime=never"#]);
+        assert_eq!(p.risk, Risk::Low);
+        assert_eq!(p.title, "UPS ups1: at most 30 min on battery, until 5 min of runtime are left");
+        let p = go(json!({"kind": "ups-thresholds", "name": "ups1", "offline_time_min": "never", "min_runtime_min": "never"}), &mut f).unwrap();
+        assert_eq!(p.cli(), [r#"/system/ups/set [find name="ups1"] offline-time=0s min-runtime=never"#]);
+        assert_eq!(p.risk, Risk::Low);
+        assert!(p.title.contains("no time limit") && p.title.contains("battery low"));
+        let p = go(json!({"kind": "ups-thresholds", "name": "ups1", "offline_time_min": 0, "min_runtime_min": 0}), &mut f).unwrap();
+        assert_eq!(p.cli(), [r#"/system/ups/set [find name="ups1"] offline-time=0s min-runtime=0s"#]);
+        // near-immediate hibernation on power loss: high risk, said plainly
+        for (v, why) in [(json!({"kind": "ups-thresholds", "name": "ups1", "offline_time_min": 1, "min_runtime_min": "never"}), "short power blip"), (json!({"kind": "ups-thresholds", "name": "ups1", "offline_time_min": 0, "min_runtime_min": 30}), "hibernates at once")] {
+            let p = go(v, &mut f).unwrap();
+            assert_eq!(p.risk, Risk::High);
+            assert!(p.warnings.iter().any(|w| w.contains(why)), "{why}");
+        }
+        for bad in [
+            json!({"kind": "ups-thresholds", "name": "ups1", "offline_time_min": 1441, "min_runtime_min": 5}),
+            json!({"kind": "ups-thresholds", "name": "ups1", "offline_time_min": 10, "min_runtime_min": 121}),
+            json!({"kind": "ups-thresholds", "name": "ups1", "offline_time_min": "always", "min_runtime_min": 5}),
+            json!({"kind": "ups-thresholds", "name": "ups1", "offline_time_min": "10", "min_runtime_min": 5}),
+            json!({"kind": "ups-thresholds", "name": "ups1", "offline_time_min": 10, "min_runtime_min": 2.5}),
+            json!({"kind": "ups-thresholds", "name": "ups1\"]", "offline_time_min": 10, "min_runtime_min": 5}),
+            json!({"kind": "ups-thresholds", "name": "ups1", "offline_time_min": -1, "min_runtime_min": 5}),
+            json!({"kind": "ups-thresholds", "name": "ups1", "offline_time_min": 10}),
+        ] {
+            assert!(go(bad.clone(), &mut f).is_err(), "{bad}");
+        }
+        assert!(go(json!({"kind": "ups-thresholds", "name": "ups1", "offline_time_min": 10, "min_runtime_min": 5}), &mut Fake::default()).unwrap_err().contains("no UPS named ups1"));
+        let mut f = Fake::default();
+        f.answers.insert("/system/ups/print".into(), Err("no such command prefix".into()));
+        assert!(go(json!({"kind": "ups-thresholds", "name": "ups1", "offline_time_min": 10, "min_runtime_min": 5}), &mut f).unwrap_err().contains("no UPS menu"));
     }
 
     #[test]

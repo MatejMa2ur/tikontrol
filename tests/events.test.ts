@@ -1,7 +1,7 @@
 // Run from the repo root: node --test tests/events.test.ts
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fold, macOf } from '../src/ui/src/lib/events.ts'
+import { fold, macOf, neighborOf, withName } from '../src/ui/src/lib/events.ts'
 
 const clients = [{ mac: 'AA:BB:CC:00:00:01', name: 'Laptop' }, { mac: 'AA:BB:CC:00:00:02', name: 'TV' }]
 const ev = (text: string, time = '2026-01-01 10:00:00', extra = {}) => ({ time, cat: 'WiFi', level: 'info', text, ...extra })
@@ -27,4 +27,17 @@ test('fold: a different level or category breaks a run', () => {
   const f = fold([ev('a'), { ...ev('a'), level: 'warning' }, { ...ev('a'), cat: 'System' }])
   assert.equal(f.length, 3)
   assert.deepEqual(fold([]), [])
+})
+
+test('neighborOf names a network device by alias or announced identity; withName puts it in the text', () => {
+  const nbs = [{ 'mac-address': '02:00:00:00:10:01', identity: 'Test switch' }, { 'mac-address': '02:00:00:00:10:02' }]
+  const e = ev('02:00:00:00:10:01 appeared on ether3', undefined, { cat: 'Topology', mac: '02:00:00:00:10:01' })
+  assert.deepEqual(neighborOf(e, nbs, {}), { mac: '02:00:00:00:10:01', name: 'Test switch' })
+  assert.deepEqual(neighborOf(e, nbs, { '02:00:00:00:10:01': 'Rack switch' }), { mac: '02:00:00:00:10:01', name: 'Rack switch' })
+  assert.deepEqual(neighborOf(ev('02:00:00:00:10:02 disappeared from ether4'), nbs, {}), { mac: '02:00:00:00:10:02', name: '' })
+  assert.equal(neighborOf(ev('02:00:00:00:10:09 appeared on ether5'), nbs, {}), undefined, 'gone and never named')
+  assert.deepEqual(neighborOf(ev('02:00:00:00:10:09 gone'), nbs, { '02:00:00:00:10:09': 'Old AP' }), { mac: '02:00:00:00:10:09', name: 'Old AP' })
+  assert.equal(neighborOf(ev('no mac here'), nbs, {}), undefined)
+  assert.equal(withName('02:00:00:00:10:01 appeared on ether3', '02:00:00:00:10:01', 'Test switch'), 'Test switch appeared on ether3')
+  assert.equal(withName('02:00:00:00:10:01 appeared', '02:00:00:00:10:01', ''), '02:00:00:00:10:01 appeared')
 })

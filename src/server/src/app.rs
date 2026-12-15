@@ -274,7 +274,11 @@ impl App {
                     let worst = lat.values().filter_map(|v| v["ms"].as_f64()).fold(0.0, f64::max);
                     *lock(&self.live.latency_ms) = worst;
                 }
-                *s = Snap { data: Some(Arc::new(data)), at: now(), error: None, policies: Some(p) };
+                let data = Arc::new(data);
+                *s = Snap { data: Some(data.clone()), at: now(), error: None, policies: Some(p) };
+                drop(s);
+                // topology and port link history: never under the snapshot lock
+                self.live.observe(now(), &data);
             }
             Err(e) => {
                 s.error = Some(e);

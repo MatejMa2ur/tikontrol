@@ -1,11 +1,13 @@
 <script lang="ts">
   // Whole-network map: Internet → upstream router → this router → ports / Wi-Fi → clients → VMs.
   // Built from bridge hosts (which port a MAC sits on), the Wi-Fi registration table and DHCP leases.
-  import { clients, internet, router, raw, signalQuality, bps, type Client } from '../lib/data'
-  import { live, displayName } from '../lib/live.svelte'
+  import { clients, internet, router, raw, signalQuality, bps, isBackend, type Client } from '../lib/data'
+  import { live, displayName, prefs } from '../lib/live.svelte'
   import Icon from '../lib/Icon.svelte'
   import Ros from '../lib/Ros.svelte'
   import { groupByNeighbor, type Downstream } from '../lib/topology'
+  import { api, ApiError } from '../lib/backend'
+  import { changePoints, cleanSnaps, diffLinks, linksNow, portOf, type Link, type Snap } from '../lib/topohistory'
 
   type N = { id: string; label: string; sub?: string; icon: string; kind: 'net' | 'dev' | 'client'; link?: string; wireless?: boolean; level?: string; href?: string; children: N[]; x?: number; y?: number }
   const mon: any[] = raw.etherMon ?? []
@@ -98,6 +100,25 @@
   const wiredN = clients.filter((c) => c.online && c.wired).length
   const wifiN = clients.filter((c) => c.online && !c.wired).length
   const portsUp = mon.filter((m) => m.status === 'link-ok').length
+  // ---- History ("time machine"): neighbour links the server recorded, picked by change point, compared with now ----
+  let histOpen = $state(false)
+  let hist = $state<{ state: 'idle' | 'loading' | 'ok' | 'error'; points: Snap[]; error: string }>({ state: 'idle', points: [], error: '' })
+  let at = $state(0)
+  function openHistory() {
+    histOpen = !histOpen
+    if (!histOpen || hist.state === 'loading' || hist.state === 'ok' || !isBackend) return
+    hist.state = 'loading'
+    api('/topology/history')
+      .then((r) => { hist = { state: 'ok', points: changePoints(cleanSnaps(r)), error: '' }; at = Math.max(0, hist.points.length - 1) })
+      .catch((e) => (hist = { state: 'error', points: [], error: e instanceof ApiError && e.status === 404 ? "This tikontrol server doesn't keep topology history yet." : `Couldn't load the history: ${(e as Error).message}` }))
+  }
+  const nowLinks = linksNow(raw.neighbors ?? [])
+  const picked = $derived(hist.points[at])
+  const diff = $derived(picked ? diffLinks(picked.links, nowLinks) : null)
+  const when = (t: number) => new Date(t * 1000).toLocaleString()
+  const gone = $derived(new Set(diff?.removed ?? []))
+  const linkName = (l: Link) => prefs.aliases[l.mac.toUpperCase()] || l.identity || l.board || l.mac
+
   const listed = $derived(clients.filter((c) => c.online).filter((c) => !q || `${displayName(c)} ${c.ip} ${c.mac}`.toLowerCase().includes(q.toLowerCase())))
 </script>
 
@@ -110,9 +131,46 @@
           <span><b>{2 + all.filter((n) => n.id.startsWith('nb:')).length}</b> network devices</span><span><b>{wiredN}</b> wired</span><span><b>{wifiN}</b> WiFi</span><span><b>{portsUp}</b>/{mon.length} ports up</span>
         </div>
         <input type="search" placeholder="Spotlight: name, IP, MAC…" bind:value={q} />
+        <button class="btn" aria-expanded={histOpen} aria-controls="topo-history" onclick={openHistory}><Icon name="events" size={14} /> History</button>
         <div class="seg"><button onclick={() => (zoom = Math.max(0.5, zoom - 0.15))} aria-label="Zoom out">−</button><button onclick={() => (zoom = 1)}>{Math.round(zoom * 100)}%</button><button onclick={() => (zoom = Math.min(1.6, zoom + 0.15))} aria-label="Zoom in">+</button></div>
       </div>
     </div>
+
+    {#if histOpen}
+      <section class="card hist" id="topo-history" aria-label="Topology history">
+        <div class="row between wrap"><h3>Network devices over time</h3><button class="btn ghost" onclick={() => (histOpen = false)} aria-label="Close history"><Icon name="close" size={14} /></button></div>
+        {#if !isBackend}<p class="muted small">History comes from the tikontrol server, which records the neighbour links (MNDP/LLDP) while it runs. This preview has none.</p>
+        {:else if hist.state === 'loading'}<p class="muted small" role="status">Loading…</p>
+        {:else if hist.state === 'error'}<p class="err small" role="alert">{hist.error}</p>
+        {:else if !hist.points.length}<p class="muted small">Nothing recorded yet: tikontrol stores the links while it runs, and lists a point each time a device appears, moves or disappears.</p>
+        {:else}
+          <div class="slider row wrap">
+            <label for="topo-at" class="small">Change point</label>
+            <input id="topo-at" type="range" min="0" max={hist.points.length - 1} step="1" bind:value={at} aria-valuetext={picked ? when(picked.t) : ''} disabled={hist.points.length < 2} />
+            <button class="btn small" disabled={at <= 0} onclick={() => (at = Math.max(0, at - 1))}>Earlier</button>
+            <button class="btn small" disabled={at >= hist.points.length - 1} onclick={() => (at = Math.min(hist.points.length - 1, at + 1))}>Later</button>
+            <span class="small"><b>{picked ? when(picked.t) : ''}</b> <span class="muted">· {at + 1} of {hist.points.length} change points</span></span>
+          </div>
+          {#if picked && diff}
+            <div class="hgrid">
+              <div>
+                <h4 class="small">Links then ({picked.links.length})</h4>
+                {#if picked.links.length}
+                  <table class="small"><thead><tr><th>Port</th><th>Device</th><th>Address</th><th>Now</th></tr></thead>
+                    <tbody>{#each picked.links as l}<tr class="nohover"><td class="mono">{portOf(l.interface)}</td><td>{linkName(l)}{#if l.board && l.board !== linkName(l)} <span class="muted">{l.board}</span>{/if}</td><td class="mono">{l.address || '—'}</td><td>{#if gone.has(l)}<span class="pill bad">gone</span>{:else}<span class="pill ok">still there</span>{/if}</td></tr>{/each}</tbody></table>
+                {:else}<p class="muted small">No network devices were heard then.</p>{/if}
+              </div>
+              <div>
+                <h4 class="small">Since then</h4>
+                {#if !diff.added.length && !diff.removed.length}<p class="muted small">Same devices on the same ports as now.</p>{/if}
+                {#each diff.added as l}<div class="small chg"><span class="pill ok">added</span> {linkName(l)} <span class="muted">on {portOf(l.interface)}{l.address ? ` · ${l.address}` : ''}</span></div>{/each}
+                {#each diff.removed as l}<div class="small chg"><span class="pill bad">removed</span> {linkName(l)} <span class="muted">was on {portOf(l.interface)}{l.address ? ` · ${l.address}` : ''}</span></div>{/each}
+              </div>
+            </div>
+          {/if}
+        {/if}
+      </section>
+    {/if}
 
     <div class="canvas card">
       <div class="stage" style="width:{width * zoom}px;height:{height * zoom}px">
@@ -180,6 +238,15 @@
   .ic.ok { border-color: var(--ok); } .ic.warn { border-color: var(--warn); } .ic.bad { border-color: var(--bad); }
   .node:hover .ic, .hit .ic { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 25%, transparent); }
   .legend { gap: 16px; margin-top: 8px; }
+  .hist { padding: 12px 14px; margin-bottom: 12px; }
+  .hist h3 { margin: 0; font-size: 13px; }
+  .hist h4 { margin: 10px 0 6px; }
+  .slider { gap: 10px; margin: 8px 0; }
+  .slider input[type='range'] { flex: 1 1 200px; accent-color: var(--accent-bg); }
+  .hgrid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 18px; }
+  .chg { padding: 3px 0; }
+  .err { color: var(--bad); }
+  @media (max-width: 800px) { .hgrid { grid-template-columns: minmax(0, 1fr); } }
   .ln { display: inline-block; width: 20px; border-top: 2px solid var(--muted); vertical-align: middle; }
   .ln.wifi { border-top: 2px dashed var(--down); }
   .list { padding: 12px; align-self: start; position: sticky; top: 62px; max-height: calc(100vh - 80px); overflow: auto; }

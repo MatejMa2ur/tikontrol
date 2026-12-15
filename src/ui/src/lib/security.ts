@@ -20,7 +20,13 @@ export function cmpVersion(a: string, b: string): number {
     if (d) return Math.sign(d)
   }
   if (x.tag === y.tag) return 0
-  return !x.tag ? 1 : !y.tag ? -1 : x.tag < y.tag ? -1 : 1
+  if (!x.tag || !y.tag) return !x.tag ? 1 : -1 // a release is newer than its betas and rcs
+  // "beta2" < "rc1" < "rc10": the kind first (alpha < beta < rc), then its number
+  const tag = (t: string) => { const [, k = t, n = '0'] = t.match(/^([a-z]+)(\d*)/i) ?? []; return { k: ['alpha', 'beta', 'rc'].indexOf(k.toLowerCase()), n: +n || 0, t } }
+  const ta = tag(x.tag), tb = tag(y.tag)
+  if (ta.k !== tb.k) return ta.k < tb.k ? -1 : 1
+  if (ta.n !== tb.n) return ta.n < tb.n ? -1 : 1
+  return ta.t < tb.t ? -1 : 1
 }
 
 // Matchers that narrow a rule to some traffic. A rule with any of them is not a "whole zone" rule.
