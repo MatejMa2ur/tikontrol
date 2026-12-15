@@ -4088,7 +4088,7 @@ The files under third-party/chromium are licensed as described in
 third-party/chromium/LICENSE.
 
 ====================================================================================================
-serde 1.0.229 (Rust crate)
+serde 1.0.230 (Rust crate)
 License: MIT OR Apache-2.0
 Source: https://github.com/serde-rs/serde
 ====================================================================================================
@@ -4299,7 +4299,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-serde_core 1.0.229 (Rust crate)
+serde_core 1.0.230 (Rust crate)
 License: MIT OR Apache-2.0
 Source: https://github.com/serde-rs/serde
 ====================================================================================================
@@ -4510,7 +4510,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-serde_derive 1.0.229 (Rust crate)
+serde_derive 1.0.230 (Rust crate)
 License: MIT OR Apache-2.0
 Source: https://github.com/serde-rs/serde
 ====================================================================================================
@@ -4721,7 +4721,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-serde_json 1.0.154 (Rust crate)
+serde_json 1.0.157 (Rust crate)
 License: MIT OR Apache-2.0
 Source: https://github.com/serde-rs/json
 ====================================================================================================

@@ -2,7 +2,7 @@
 // WCAG 2.2 AA: 4.5:1 for text (1.4.3), 3:1 for UI components and graphics (1.4.11), for every palette in both modes.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { cleanTweaks, designs, designVars, palettes, type Colours } from '../src/ui/src/lib/themes.ts'
+import { cleanTweaks, DEFAULT_DESIGN, DEFAULT_PALETTE, designs, designVars, looks, palettes, type Colours } from '../src/ui/src/lib/themes.ts'
 
 const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16))
 const lum = (hex: string) => {
@@ -68,5 +68,11 @@ test('design tweaks override only their own variables and ignore junk from stora
   assert.equal(v.radius, '16px')
   assert.equal(v.iconStroke, '2.4')
   assert.equal(v.pad, designs.classic.pad, 'untouched parts keep the design')
-  assert.deepEqual(designVars('no-such-design'), designs.default)
+  assert.deepEqual(designVars('no-such-design'), designs[DEFAULT_DESIGN])
+})
+
+test('new browsers start in the Router admin look (MikroTik design language)', () => {
+  assert.equal(DEFAULT_PALETTE, looks.router.palette)
+  assert.equal(DEFAULT_DESIGN, looks.router.design)
+  assert.equal(looks.router.mode, 'light')
 })

@@ -61,14 +61,14 @@ const load = <T>(k: string, d: T): T => { try { return JSON.parse(localStorage.g
 const q = new URLSearchParams(location.search) // ?theme= ?palette= ?design= for screenshots
 export const prefs = $state({
   aliases: load<Record<string, string>>('tik.aliases', {}),
-  theme: (q.get('theme') as 'dark' | 'light' | null) ?? load<'dark' | 'light'>('tik.theme', 'dark'),
+  theme: (q.get('theme') as 'dark' | 'light' | null) ?? load<'dark' | 'light'>('tik.theme', 'light'),
   // Colour and design theme (lib/themes.ts). Unknown names from storage fall back to the defaults.
   palette: ((p: string) => (Object.hasOwn(palettes, p) ? p : DEFAULT_PALETTE))(q.get('palette') ?? load<string>('tik.palette', DEFAULT_PALETTE)),
   design: ((d: string) => (Object.hasOwn(designs, d) ? d : DEFAULT_DESIGN))(q.get('design') ?? load<string>('tik.design', DEFAULT_DESIGN)),
   // per-browser fine-tuning on top of the design: corners, spacing, card edges, font, icon lines
   tweaks: (q.has('design') ? {} : cleanTweaks(load<unknown>('tik.tweaks', {}))) as Tweaks,
-  // follow the OS light/dark setting; on by default for browsers that never picked a mode
-  auto: q.has('theme') ? false : load<boolean>('tik.themeAuto', localStorage.getItem('tik.theme') === null),
+  // follow the OS light/dark setting; off by default, so new browsers get the light Router admin look
+  auto: q.has('theme') ? false : load<boolean>('tik.themeAuto', false),
   showRos: load<boolean>('tik.showRos', false),
   icons: load<Record<string, string>>('tik.icons', {}),
   notes: load<Record<string, string>>('tik.notes', {}),

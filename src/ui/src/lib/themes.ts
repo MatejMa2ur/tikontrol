@@ -116,8 +116,9 @@ export function designVars(design: string, t: Tweaks = {}): Design {
   return Object.assign({}, base, ...(Object.keys(c) as (keyof Tweaks)[]).map((k) => tweaks[k].options[c[k]!].vars))
 }
 
-export const DEFAULT_PALETTE = 'blue'
-export const DEFAULT_DESIGN = 'default'
+// New browsers start in the Router admin look (light, router palette, classic design): MikroTik's design language
+export const DEFAULT_PALETTE = 'router'
+export const DEFAULT_DESIGN = 'classic'
 
 // Categorical chart colours (--series-1 … --series-8), one per entity, in this fixed order: adjacent pairs stay
 // apart for colour-blind readers (checked with the dataviz palette validator against the panel colours).
