@@ -159,6 +159,32 @@ pub struct Prefs {
     pub supernet: String,
     /// zero-touch switch provisioning: a newly adopted switch whose board matches gets this port profile on its uplink
     pub provision: Vec<ProvisionRule>,
+    /// digital twin (Topology → Rack): the rack order and appliances tikontrol can't read, placed by hand
+    pub twin: TwinPrefs,
+}
+
+/// Rack layout for the digital twin (validated in api.rs twin_ok). Layout only: nothing here reaches a router.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct TwinPrefs {
+    /// unit ids in rack order ("router", "upstream", "nb:<MAC>", "ap:<id>")
+    pub order: Vec<String>,
+    pub appliances: Vec<Appliance>,
+    /// rack standard drawn: "" or "19" (19-inch, the default) or "10" (10-inch)
+    pub width: String,
+}
+
+/// A device placed by hand: a NAS, an unmanaged switch, a UPS... cabled to a port of `on` ("router" or "nb:<MAC>").
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct Appliance {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub u: u8,
+    pub ports: u8,
+    pub on: String,
+    pub port: String,
 }
 
 /// One provisioning rule (validated in api.rs). The UI applies it with the `port-profile` intent.
@@ -187,6 +213,7 @@ impl Default for Prefs {
             port_profiles: Default::default(),
             supernet: Default::default(),
             provision: Default::default(),
+            twin: Default::default(),
         }
     }
 }

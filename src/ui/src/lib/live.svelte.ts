@@ -2,6 +2,7 @@
 // and history comes from its store; in the mockup they are a random walk around the snapshot values.
 import { clients, internet, router, isBackend } from './data'
 import { api, site, ApiError, session } from './backend'
+import type { TwinPrefs } from './twin'
 import { applyTheme, cleanTweaks, designs, palettes, DEFAULT_DESIGN, DEFAULT_PALETTE, type Tweaks } from './themes'
 
 const N = 120 // seconds of history in the WAN chart
@@ -89,11 +90,13 @@ export const prefs = $state({
   supernet: load<string>('tik.supernet', ''),
   // one-click switch provisioning rules (lib/provision.ts), at most 20
   provision: load<{ board: string; uplink: string; pvid: number; tagged: number[] }[]>('tik.provision', []),
+  // digital twin rack (lib/twin.ts): unit order and hand-placed appliances
+  twin: load<TwinPrefs>('tik.twin', { order: [], appliances: [] }),
 })
-// Names, icons, notes, tags, photos, groups, hidden clients and the dashboard layout live on the server when there is one (shared by every
+// Names, icons, notes, tags, photos, groups, hidden clients, the dashboard layout and the rack live on the server when there is one (shared by every
 // browser and by MCP); the theme (mode, palette, design) and "show RouterOS" stay per browser, which is
 // per user as long as people don't share a browser profile.
-const SHARED = ['aliases', 'icons', 'notes', 'tags', 'photos', 'groups', 'hidden', 'cardOrder', 'hiddenCards', 'wideCards', 'portProfiles', 'supernet', 'provision'] as const
+const SHARED = ['aliases', 'icons', 'notes', 'tags', 'photos', 'groups', 'hidden', 'cardOrder', 'hiddenCards', 'wideCards', 'portProfiles', 'supernet', 'provision', 'twin'] as const
 let loaded = !isBackend
 if (isBackend) api('/prefs').then((p) => { for (const k of SHARED) if (p?.[k]) (prefs as any)[k] = p[k]; loaded = true }).catch(() => (loaded = true))
 const dark = matchMedia('(prefers-color-scheme: dark)')

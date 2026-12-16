@@ -7,6 +7,7 @@
   import Ros from '../lib/Ros.svelte'
   import { groupByNeighbor, type Downstream } from '../lib/topology'
   import { api, ApiError } from '../lib/backend'
+  import Twin from './Twin.svelte'
   import { changePoints, cleanSnaps, diffLinks, linksNow, portOf, type Link, type Snap } from '../lib/topohistory'
 
   type N = { id: string; label: string; sub?: string; icon: string; kind: 'net' | 'dev' | 'client'; link?: string; wireless?: boolean; level?: string; href?: string; children: N[]; x?: number; y?: number }
@@ -76,6 +77,9 @@
   const width = slot * W, height = Math.max(...all.map((n) => n.y!)) + 110
   const edges = all.flatMap((p) => p.children.map((c) => ({ p, c })))
 
+  // Map: the logical tree down to clients · Rack: the digital twin of the physical side (pages/Twin.svelte)
+  let view = $state<'map' | 'rack'>(location.hash.endsWith('/rack') ? 'rack' : 'map')
+  const setView = (v: 'map' | 'rack') => { view = v; history.replaceState(null, '', v === 'rack' ? '#/topology/rack' : '#/topology') }
   let q = $state('')
   let zoom = $state(1)
   let hover = $state<string | null>(null)
@@ -122,10 +126,14 @@
   const listed = $derived(clients.filter((c) => c.online).filter((c) => !q || `${displayName(c)} ${c.ip} ${c.mac}`.toLowerCase().includes(q.toLowerCase())))
 </script>
 
+<div class="row between toolbar wrap">
+  <h1>Topology</h1>
+  <div class="seg" role="group" aria-label="Topology view"><button class:on={view === 'map'} aria-pressed={view === 'map'} onclick={() => setView('map')}>Map</button><button class:on={view === 'rack'} aria-pressed={view === 'rack'} onclick={() => setView('rack')}>Rack (digital twin)</button></div>
+</div>
+{#if view === 'rack'}<Twin />{:else}
 <div class="topo">
   <div class="main">
-    <div class="row between bar wrap">
-      <h1>Topology</h1>
+    <div class="row between toolbar wrap">
       <div class="row">
         <div class="stats row small muted">
           <span><b>{2 + all.filter((n) => n.id.startsWith('nb:')).length}</b> network devices</span><span><b>{wiredN}</b> wired</span><span><b>{wifiN}</b> WiFi</span><span><b>{portsUp}</b>/{mon.length} ports up</span>
@@ -211,10 +219,11 @@
     {/each}
   </aside>
 </div>
+{/if}
 
 <style>
   .topo { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 14px; }
-  .bar { margin-bottom: 12px; gap: 10px; }
+  .toolbar { margin-bottom: 12px; gap: 10px; }
   .stats { gap: 14px; }
   .stats b { color: var(--text); }
   input[type='search'] { width: 220px; }
