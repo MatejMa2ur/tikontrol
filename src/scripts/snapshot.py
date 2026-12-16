@@ -49,7 +49,7 @@ Q = {
     "ospfNeighbors": "[/routing/ospf/neighbor/print as-value proplist=instance,address,router-id,state,adjacency]",
     "bgpSessions": "[/routing/bgp/session/print as-value proplist=name,remote.address,remote.as,local.as,established,uptime,prefix-count]",
     "routes": "[/ip/route/print as-value proplist=dst-address,gateway,distance,routing-table,active,dynamic,static,comment,disabled,check-gateway]",
-    "dnsStatic": "[/ip/dns/static/print as-value proplist=name,address,type,comment,disabled]",
+    "dnsStatic": "[/ip/dns/static/print as-value proplist=name,address,type,cname,mx-exchange,text,srv-target,srv-port,forward-to,match-subdomain,comment,disabled]",
     "dnsCfg": '({"servers"=[/ip/dns/get servers];"use-doh-server"=[/ip/dns/get use-doh-server];"allow-remote-requests"=[/ip/dns/get allow-remote-requests];"mdns-repeat-ifaces"=[/ip/dns/get mdns-repeat-ifaces]})',
     "dnsDyn": '({"dynamic-servers"=[/ip/dns/get dynamic-servers]})',
     "dnsCache": "[/ip/dns/cache/print as-value proplist=name,type,data,ttl]",
