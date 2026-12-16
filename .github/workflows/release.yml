@@ -1,0 +1,47 @@
+# On a release tag vX.Y.Z: checks the tag matches the versions and the changelog, then makes a GitHub Release with the
+# install files and their SHA256SUMS. The image workflow (image.yml) publishes :X.Y.Z, :X.Y and :stable for the same tag.
+# Plain gh CLI: no third-party actions. Steps: docs/RELEASING.md.
+name: release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check versions
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          v=${TAG#v}
+          cargo=$(sed -n 's/^version = "\(.*\)"/\1/p' src/server/Cargo.toml | head -1)
+          ui=$(jq -r .version src/ui/package.json)
+          [ "$cargo" = "$v" ] && [ "$ui" = "$v" ] || { echo "tag $v, Cargo.toml $cargo, package.json $ui"; exit 1; }
+          grep -q "^## \[$v\] - " CHANGELOG.md || { echo "CHANGELOG.md has no section for $v"; exit 1; }
+          # install links in the docs point at this tag
+          # (`! cmd` never stops a `set -e` script, hence the if)
+          if grep -rnE "tikontrol/(master|v[0-9]+\.[0-9]+\.[0-9]+)/deploy/(install\.rsc|uninstall\.rsc|selfhost\.sh)" README.md docs deploy | grep -v "tikontrol/$TAG/deploy/"; then
+            echo "install links above don't point at $TAG"; exit 1
+          fi
+      - name: Release with checksums
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          v=${TAG#v}
+          mkdir out && cp deploy/selfhost.sh deploy/install.rsc deploy/uninstall.rsc compose.yaml out/
+          (cd out && sha256sum selfhost.sh install.rsc uninstall.rsc compose.yaml > SHA256SUMS)
+          # the notes are this version's changelog section
+          awk -v v="$v" '$0 ~ "^## \\[" v "\\]" { on = 1; next } on && /^## \[/ { exit } on' CHANGELOG.md > notes.md
+          gh release create "$TAG" --title "tikontrol $v" --notes-file notes.md --verify-tag out/*

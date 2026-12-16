@@ -73,7 +73,9 @@ The risk: anyone with `ca-key.pem` could impersonate sites to devices that trust
 On any Linux machine, NAS or Raspberry Pi with Docker (with the compose plugin) or Podman:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/MatejMa2ur/tikontrol/master/deploy/selfhost.sh
+curl -fsSLO https://raw.githubusercontent.com/MatejMa2ur/tikontrol/v0.1.0/deploy/selfhost.sh
+curl -fsSLO https://github.com/MatejMa2ur/tikontrol/releases/download/v0.1.0/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS   # must say selfhost.sh: OK
 less selfhost.sh   # read what it does first
 sh selfhost.sh
 ```
@@ -94,7 +96,7 @@ Compose settings, in `.env` next to `compose.yaml` (plus `TIK_ROUTER`, `TIK_TLS_
 |---|---|---|
 | `TIK_BIND` | `127.0.0.1` | The host address the port is published on. Set this host's LAN address; `0.0.0.0` only on a host with no public interface. |
 | `TIK_PORT` | `8443` | The port on that address. |
-| `TIK_IMAGE` | `ghcr.io/matejma2ur/tikontrol:latest` | The image. `:latest` follows the main branch; pin `:<sha>` (or a release tag once releases exist) for fewer surprises. |
+| `TIK_IMAGE` | `ghcr.io/matejma2ur/tikontrol:stable` | The image. `:stable` is the newest release, `:0.1` stays on 0.1.x, `:0.1.0` never changes. `:latest` follows the main branch, for testing. |
 
 Notes:
 - `install` rewrites `compose.yaml` each time, so keep your own settings in `.env`.

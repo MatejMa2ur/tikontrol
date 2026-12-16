@@ -1,0 +1,44 @@
+# Changelog
+
+All notable changes to tikontrol are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and versions follow [Semantic Versioning](https://semver.org/). Before 1.0.0, a minor version (0.x) may change
+settings or behaviour; the notes say how. [docs/FEATURES.md](docs/FEATURES.md) tracks every feature and what is
+still waiting for a test on real hardware.
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-16
+
+The first release. tikontrol is an unofficial personal project, not by MikroTik: a self-hosted, read-only-by-default
+web UI for a MikroTik router running RouterOS 7.18 or later (7.25 or later for REST). Of 338 tracked features, 133 are
+done and tested against real router data, and 132 are built but still wait for a test on real hardware.
+
+### Added
+- **Install:** a one-paste RouterOS App installer and uninstaller for routers that can run containers, and
+  `deploy/selfhost.sh` with `compose.yaml` for a home server with Docker or Podman (update, private backups, checked
+  restore, uninstall that keeps data unless confirmed).
+- **Sign-in and roles:** MikroTik accounts sign in through the router (admins and viewers by router policy), local
+  accounts, rate-limited login, CSRF protection, a local CA for trusted HTTPS on the LAN.
+- **Read-only by default:** tikontrol creates its own reader user in a custom group without `write`, `sensitive`,
+  `password`, `policy` or `reboot`, and the router enforces it.
+- **Safe apply:** every change is a checked intent with an exact undo, confirmed in the browser, applied with a
+  rollback, and listed in Recent Changes.
+- **Dashboard, clients, devices and topology:** clients with identification, leases and history; neighbour MikroTik
+  devices; a map and a rack view (digital twin) for 19-inch and 10-inch racks with port health and what fails with a
+  unit or cable.
+- **Wi-Fi, networks, internet, routing and security settings:** SSIDs, networks and VLANs, port forwards, static
+  routes, policy routes, local DNS records and DNS policies (CNAME, MX, TXT, SRV, forward a domain), UPnP, firewall
+  insights.
+- **VPN:** WireGuard server and peers, "Connect a device" with a QR code and a `.conf` file for the official WireGuard
+  app (keys made in the browser), L2TP and OpenVPN users, site-to-site, Back To Home.
+- **AI assistants (MCP):** read-only tools, and proposed changes that a person approves in Review & apply. Changes
+  that grant access or redirect traffic can't be proposed by an assistant.
+- **Install as an app** on phones and computers (web app manifest; no service worker, so router data is never cached).
+
+### Security
+- Router credentials are encrypted at rest; the API is used over TLS (8729) with the certificate checked.
+- Untrusted values from other devices (host names, SSIDs, comments) are escaped in the UI and never joined into
+  RouterOS commands; the server validates every input again.
+
+[Unreleased]: https://github.com/MatejMa2ur/tikontrol/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/MatejMa2ur/tikontrol/releases/tag/v0.1.0
