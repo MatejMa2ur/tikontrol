@@ -559,6 +559,20 @@ mod tests {
     }
 
     #[test]
+    fn a_new_peer_gets_a_free_single_address_in_the_server_subnet() {
+        let mut f = Fake::default();
+        let peer = |ip: &str| json!({"kind": "wireguard-peer", "interface": "wg-tik", "name": "Phone", "public_key": K, "allowed_address": ip});
+        f.answers.insert("/ip/address/print".into(), Ok(vec![row(&[("address", "10.66.0.1/24")])]));
+        f.answers.insert("/interface/wireguard/peers/print".into(), Ok(vec![row(&[("allowed-address", "10.66.0.10/32"), ("public-key", "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=")])]));
+        assert!(compile_value(&peer("10.66.0.11/32"), &mut f).is_ok());
+        for bad in ["10.66.0.0/24", "10.66.0.10/32", "10.66.0.1/32", "192.168.88.5/32"] {
+            assert!(compile_value(&peer(bad), &mut f).is_err(), "{bad}");
+        }
+        f.answers.insert("/interface/wireguard/peers/print".into(), Ok(vec![row(&[("allowed-address", "10.66.0.12/32"), ("public-key", K)])]));
+        assert!(compile_value(&peer("10.66.0.13/32"), &mut f).is_err(), "same key twice");
+    }
+
+    #[test]
     fn removing_a_peer_restores_it() {
         let mut f = Fake::default();
         f.answers.insert("/interface/wireguard/peers/print".into(), Ok(vec![row(&[("interface", "wg-tik"), ("name", "Phone"), ("allowed-address", "10.66.0.10/32"), ("disabled", "false")])]));

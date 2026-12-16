@@ -9,7 +9,7 @@
   import Toggle from '../../lib/ui/Toggle.svelte'
   import Modal from '../../lib/ui/Modal.svelte'
   import Qr from '../../lib/ui/Qr.svelte'
-  import { confName, endpointOf, lanSubnets, nextPeerAddress, peerConfig, serverOf } from '../../lib/wgpeer'
+  import { confName, endpointOf, lanSubnets, nextPeerAddress, parseCidr, peerConfig, serverOf } from '../../lib/wgpeer'
 
   const wg: any[] = raw.wireguard ?? []
   const peers: any[] = raw.wgPeers ?? []
@@ -29,16 +29,21 @@
   const srv = wg.find((w) => w.name === 'wg-tik')
   const where = endpointOf({ ddns: raw.cloud?.['dns-name'], publicIp: internet.publicIp, wanIp: internet.wanIp })
   const homeNets = lanSubnets(raw)
-  let add = $state<null | { name: string; ip: string; full: boolean; priv: string; pub: string; err?: string }>(null)
+  let add = $state<null | { name: string; ip: string; full: boolean; priv: string; pub: string; err?: string; sent?: boolean }>(null)
+  // the server's rule for names (apply.rs ros_name), checked here so "Alex's phone" fails at once and not at review
+  const NAME = /^[A-Za-z0-9_. -]{1,40}$/
+  // addresses already sent for review in this page: the router data shown here may not have caught up yet
+  const given: string[] = []
   async function newPeer() {
-    add = { name: 'Phone', ip: nextPeerAddress(server?.address?.host ? `${server.address.host}/${server.address.bits}` : undefined, peers.map((p) => (p['allowed-address'] ?? []).join?.(',') ?? String(p['allowed-address'] ?? ''))) ?? '', full: true, priv: '', pub: '' }
+    add = { name: 'Phone', ip: nextPeerAddress(server?.address?.host ? `${server.address.host}/${server.address.bits}` : undefined, [...given, ...peers.map((p) => (p['allowed-address'] ?? []).join?.(',') ?? String(p['allowed-address'] ?? ''))]) ?? '', full: true, priv: '', pub: '' }
     try { Object.assign(add, await keypair()) } catch { add.err = 'This browser has no X25519 in WebCrypto, so it can\'t make the keys. Use a current Chrome, Edge, Firefox or Safari.' }
   }
   const confOrError = $derived.by(() => {
     if (!add) return { conf: '', error: '' }
     if (!server) return { conf: '', error: 'there is no tikontrol WireGuard server yet: create wg-tik first' }
+    if (!NAME.test(add.name.trim())) return { conf: '', error: 'the name can have letters, digits, spaces and - _ . only' }
     try {
-      return { conf: peerConfig({ privateKey: add.priv, address: add.ip, dns: internet.gatewayIp, serverKey: server?.publicKey ?? '', host: where.host ?? '', port: server?.port ?? 13231, allowed: add.full ? ['0.0.0.0/0'] : [...homeNets, ...(server?.address ? [server.address.network] : [])] }), error: '' }
+      return { conf: peerConfig({ privateKey: add.priv, address: add.ip, dns: internet.gatewayIp, serverKey: server?.publicKey ?? '', host: where.host ?? '', port: server?.port ?? 13231, allowed: add.full ? ['0.0.0.0/0', '::/0'] : [...homeNets, ...(server?.address ? [server.address.network] : [])] }), error: '' }
     } catch (e) { return { conf: '', error: (e as Error).message } }
   })
   const conf = $derived(confOrError.conf)
@@ -48,7 +53,7 @@
     a.href = URL.createObjectURL(new Blob([conf], { type: 'application/octet-stream' }))
     a.download = confName(add.name)
     a.click()
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+    setTimeout(() => URL.revokeObjectURL(a.href), 30_000) // slow mobile browsers read the blob late
   }
 
   // WireGuard peers tikontrol can pause or remove: everything but Back To Home (managed by /ip/cloud)
@@ -325,24 +330,25 @@
           <li>Name the device below and choose what goes through home.</li>
           <li>Review & apply, then scan the QR code or open the downloaded file in the WireGuard app.</li>
         </ol>
-        <Field label="Name"><input type="text" bind:value={add.name} maxlength="40" aria-label="Device name" /></Field>
-        <Field label="Address" help={server?.address ? `Next free address in ${server.address.network}` : 'Create the WireGuard server first'}><input type="text" bind:value={add.ip} aria-label="Device VPN address" /></Field>
-        <Field label="Send all traffic home" help={add.full ? 'Everything, including web browsing, goes through home (safer on public Wi-Fi)' : `Only home networks: ${[...homeNets, ...(server?.address ? [server.address.network] : [])].join(', ') || 'none found'}`}><Toggle bind:checked={add.full} label="Full tunnel" /></Field>
+        <Field label="Name"><input type="text" bind:value={add.name} maxlength="40" aria-label="Device name" readonly={add.sent} /></Field>
+        <Field label="Address" help={server?.address ? `Next free address in ${server.address.network}` : 'Create the WireGuard server first'}><input type="text" bind:value={add.ip} aria-label="Device VPN address" readonly={add.sent} /></Field>
+        <Field label="Send all traffic home" help={add.full ? 'Everything, including web browsing, goes through home (safer on public Wi-Fi). IPv6 is sent into the tunnel too, so it can\'t leak past it; apps fall back to IPv4.' : `Only home networks: ${[...homeNets, ...(server?.address ? [server.address.network] : [])].join(', ') || 'none found'}`}><Toggle bind:checked={add.full} label="Send all traffic home" disabled={add.sent} /></Field>
         <p class="note small" class:warnbox={!where.reachable} role={where.reachable ? undefined : 'alert'}>{where.reachable ? where.why : `${where.why} See Back To Home below.`}</p>
         {#if add.err}<p class="note small warnbox" role="alert">{add.err}</p>{/if}
-        {#if confOrError.error && add.priv}<p class="note small warnbox" role="alert">Can't build the profile yet: {confOrError.error}.</p>{/if}
+        {#if add.sent}<p class="note small">Sent for review: the fields are locked so the QR code matches the device being added.</p>{/if}
+        {#if confOrError.error && add.priv}<p class="note small warnbox" aria-live="polite">Can't build the profile yet: {confOrError.error}.</p>{/if}
       </div>
       <div class="qr">
         {#if conf}
-          <Qr text={conf} size={220} />
+          <Qr text={conf} size={220} label="QR code of the WireGuard profile for {add.name}" />
           <button class="btn" onclick={download}><Icon name="download" size={14} /> Download {confName(add.name)}</button>
-          <span class="muted small">The private key exists only in this window. tikontrol never stores it; close the window and it is gone.</span>
+          <span class="muted small">The private key exists only in this window. tikontrol never stores it; close the window and it is gone. Delete the downloaded file once it is imported: it holds the key.</span>
         {/if}
       </div>
     </div>
-    {#snippet footer()}<button class="btn" onclick={() => (add = null)}>Cancel</button><button class="btn primary" disabled={!srv || !add?.pub || !conf} title={srv ? undefined : 'Create the WireGuard server first'} onclick={() => { review(`VPN device ${add!.name}`, [
-      `/interface/wireguard/peers/add interface=wg-tik name="${add!.name}" public-key="${add!.pub}" allowed-address=${add!.ip} comment="tik:wg:${add!.pub}"`,
-    ], { kind: 'wireguard-peer', interface: 'wg-tik', name: add!.name, public_key: add!.pub, allowed_address: add!.ip }) }}>Review & apply</button>{/snippet}
+    {#snippet footer()}<button class="btn" onclick={() => (add = null)}>Cancel</button><button class="btn primary" disabled={!srv || !add?.pub || !conf} title={srv ? undefined : 'Create the WireGuard server first'} onclick={() => { const name = add!.name.trim(), ip = parseCidr(add!.ip); if (!ip) return; add!.sent = true; given.push(`${ip.host}/32`); review(`VPN device ${name}`, [
+      `/interface/wireguard/peers/add interface=wg-tik name="${name}" public-key="${add!.pub}" allowed-address=${ip.host}/${ip.bits} comment="tik:wg:${add!.pub}"`,
+    ], { kind: 'wireguard-peer', interface: 'wg-tik', name, public_key: add!.pub, allowed_address: `${ip.host}/${ip.bits}` }) }}>Review & apply</button>{/snippet}
   </Modal>
 {/if}
 

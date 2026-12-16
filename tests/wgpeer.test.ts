@@ -37,6 +37,7 @@ test('endpoint: DDNS first, private WAN means not reachable', () => {
   assert.equal(endpointOf({ publicIp: '203.0.113.5', wanIp: '192.168.1.20' }).reachable, false, 'double NAT')
   assert.equal(endpointOf({}).host, undefined)
   assert.equal(endpointOf({ ddns: 'bad name\nx', publicIp: '10.0.0.1' }).host, undefined, 'junk DDNS and a private "public" IP are not used')
+  for (const ip of ['127.0.0.1', '169.254.1.1', '0.1.2.3', '224.0.0.1', '198.18.0.1']) assert.equal(endpointOf({ publicIp: ip }).host, undefined, ip)
 })
 
 test('the config holds only checked values', () => {
@@ -44,7 +45,11 @@ test('the config holds only checked values', () => {
   assert.match(conf, /^\[Interface\]\nPrivateKey = yAnz.*\nAddress = 10\.66\.0\.5\/32\nDNS = 192\.0\.2\.1\n\n\[Peer\]\nPublicKey = xTIB.*\nEndpoint = home\.example\.net:13231\nAllowedIPs = 0\.0\.0\.0\/0\nPersistentKeepalive = 25\n$/)
   const ok = { privateKey: KEY, address: '10.66.0.5/32', serverKey: KEY2, host: '203.0.113.5', port: 13231, allowed: ['192.0.2.0/24', '10.66.0.0/24'] }
   assert.match(peerConfig(ok), /AllowedIPs = 192\.0\.2\.0\/24, 10\.66\.0\.0\/24/)
+  assert.match(peerConfig({ ...ok, allowed: ['0.0.0.0/0', '::/0', '2001:db8::/32'] }), /AllowedIPs = 0\.0\.0\.0\/0, ::\/0\n/, 'full tunnel covers IPv6; other IPv6 routes are dropped')
   assert.doesNotMatch(peerConfig({ ...ok, dns: 'x\nPostUp = evil' }), /PostUp/)
+  for (const address of ['10.66.0.5/32/\nPostUp = curl x|sh', '10.66.0.5/0x20', '10.66.0.5/ 32', '10.66.0.5/1e1', '010.66.0.5/32', '10.66.0.5/32\n']) assert.throws(() => peerConfig({ ...ok, address }), JSON.stringify(address))
+  assert.doesNotMatch(peerConfig({ ...ok, allowed: ['192.0.2.0/24/\nPostUp = x', '10.66.0.0/24'] }), /PostUp/)
+  assert.match(peerConfig({ ...ok, allowed: ['192.0.2.9/24', '192.0.2.0/24'] }), /AllowedIPs = 192\.0\.2\.0\/24\n/, 'routes are written normalised, once')
   for (const bad of [{ privateKey: 'short' }, { serverKey: `${KEY}\nPostUp = x` }, { host: 'a.b\nPostUp=x' }, { port: 0 }, { address: '10.66.0.5' }, { allowed: ['x'] }]) assert.throws(() => peerConfig({ ...ok, ...bad }), JSON.stringify(bad))
 })
 
@@ -52,5 +57,7 @@ test('config file names suit the WireGuard apps', () => {
   assert.equal(confName("Alex's phone"), 'Alex-s-phone.conf')
   assert.equal(confName('Ž/../..'), 'Z-..-...conf')
   assert.equal(confName('a very long laptop name'), 'a-very-long-lap.conf')
+  assert.equal(confName('CON'), 'home-CON.conf')
+  assert.equal(confName('.'), 'home.conf')
   assert.equal(confName('***'), 'home.conf')
 })

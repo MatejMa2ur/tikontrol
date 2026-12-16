@@ -755,6 +755,20 @@ fn has_secret_field(v: &Value) -> bool {
     }
 }
 
+/// Intent kinds that open a way into the network or the router: a VPN peer, server or user, a port forward, a
+/// management service, UPnP. An assistant could be steered (prompt injection through a device name or SSID) into
+/// proposing its controller's own WireGuard key, and a busy admin might apply it. These are made in the web UI only.
+const ACCESS_KINDS: &[&str] = &["wireguard-peer", "wireguard-server", "wireguard-peer-enabled", "vpn-server", "vpn-user", "site-to-site", "back-to-home", "port-forward", "set-service", "set-upnp"];
+
+/// Whether the intent, or any intent inside a batch, grants access.
+fn grants_access(v: &Value) -> bool {
+    match v {
+        Value::Object(m) => m.get("kind").and_then(Value::as_str).is_some_and(|k| ACCESS_KINDS.contains(&k)) || m.values().any(grants_access),
+        Value::Array(a) => a.iter().any(grants_access),
+        _ => false,
+    }
+}
+
 /// One structured proposal every 2 s per tikontrol: each one compiles against the router.
 static PROPOSE_LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
@@ -781,6 +795,9 @@ fn propose(app: &App, args: Value) -> Result<Value, String> {
             }
             if has_secret_field(&i) {
                 return Err("intents with passwords, keys or secrets can't be proposed: propose the change without them and let the person enter them in the web UI".into());
+            }
+            if grants_access(&i) {
+                return Err("changes that grant access (VPN peers, servers and users, port forwards, management services, UPnP) can't be proposed by an assistant: describe the change and let the person make it in the web UI".into());
             }
             propose_limit()?;
             // compiled with the reader: reads current state only, never writes. A refusal is a
@@ -1028,6 +1045,15 @@ mod tests {
         assert!(local_peer("::1".parse().unwrap()) && local_peer("fd00::1".parse().unwrap()) && local_peer("fe80::1".parse().unwrap()));
         assert!(local_peer("::ffff:10.1.2.3".parse().unwrap()) && local_peer("169.254.1.1".parse().unwrap()));
         assert!(!local_peer("2001:db8::1".parse().unwrap()) && !local_peer("8.8.8.8".parse().unwrap()));
+    }
+
+    #[test]
+    fn access_granting_intents_are_refused_even_inside_a_batch() {
+        let k = "yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=";
+        assert!(grants_access(&json!({ "kind": "wireguard-peer", "interface": "wg-tik", "name": "x", "public_key": k, "allowed_address": "10.66.0.9/32" })));
+        assert!(grants_access(&json!({ "kind": "batch", "title": "t", "intents": [{ "kind": "block-client", "mac": "AA:BB:CC:00:00:01" }, { "kind": "port-forward", "protocol": "tcp", "port": 22, "to_ip": "10.0.0.2", "to_port": 22 }] })));
+        assert!(!grants_access(&json!({ "kind": "block-client", "mac": "AA:BB:CC:00:00:01" })));
+        assert!(!grants_access(&json!({ "kind": "remove-wireguard-peer", "public_key": k })), "taking access away stays allowed");
     }
 
     #[test]
