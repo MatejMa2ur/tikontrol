@@ -67,6 +67,28 @@ Without `TIK_TLS_CERT`/`TIK_TLS_KEY`, tikontrol works like mkcert:
 
 The risk: anyone with `ca-key.pem` could impersonate sites to devices that trust the CA. The name constraints keep that to local names and private IPs, but keep `TIK_DATA` private and remove the CA from your devices when you stop using tikontrol. To start over, delete `ca-*.pem` and `tls-*.pem` and restart (devices then need the new CA).
 
+## Home server in one command
+
+On any Linux machine, NAS or Raspberry Pi with Docker (with the compose plugin) or Podman:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/MatejMa2ur/tikontrol/master/deploy/selfhost.sh
+less selfhost.sh   # read what it does first
+sh selfhost.sh
+```
+
+It asks two things, both pre-filled: the router's address (this host's default gateway) and the address you will open tikontrol at (this host's LAN address, so the HTTPS certificate fits it). It writes `~/tikontrol/compose.yaml` and `.env` (set `TIK_DIR` for another folder), starts the hardened container below and prints the link, the certificate fingerprints and the setup token. It changes nothing on the router: the setup page does that after you sign in.
+
+| Command | What it does |
+|---|---|
+| `sh selfhost.sh update` | Pull the newest image and restart. Settings and history stay. |
+| `sh selfhost.sh backup` | Write `backups/tikontrol-<date>.tar.gz` (uses the small `alpine` image, because tikontrol's image has no shell). It holds the key that decrypts the stored router password: keep it private. |
+| `sh selfhost.sh restore <file>` | Stop tikontrol, put a backup back, start it. |
+| `sh selfhost.sh logs` | Follow the log. |
+| `sh selfhost.sh uninstall` | Stop and remove the container. The data is deleted only if you type `yes`. |
+
+Prefer to do it by hand? [`compose.yaml`](../compose.yaml) in the repo is the same file: put the settings from the table above in `.env` next to it and run `docker compose up -d`. It uses the same `tikontrol-data` volume as the `docker run` below, so you can switch either way.
+
 ## Docker (home server)
 
 ```sh

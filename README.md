@@ -129,7 +129,15 @@ One paste in the router terminal installs tikontrol as a RouterOS App. [INSTALL.
 
 Then open `https://tikontrol.lan:8443` (or **App → tikontrol** in WebFig) and sign in with your MikroTik admin account. tikontrol creates its own read-only user on the router and never stores your admin password. New versions install automatically, and your settings survive updates.
 
-To run it on a home server with Docker instead, see [DEPLOY.md](docs/DEPLOY.md).
+### On a home server
+
+Any Linux machine, NAS or Raspberry Pi with Docker or Podman. One script sets it up, finds your router and prints the link and setup token; it also updates, backs up and restores ([DEPLOY.md](docs/DEPLOY.md#home-server-in-one-command)):
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/MatejMa2ur/tikontrol/master/deploy/selfhost.sh
+less selfhost.sh   # read what it does first
+sh selfhost.sh
+```
 
 ### For development
 

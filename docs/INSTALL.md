@@ -80,7 +80,15 @@ It removes the static lease and DNS name, removes the certificate if no service 
 
 ## Home server instead
 
-Any Linux machine, NAS or Raspberry Pi with Docker works and is the safer host (see [FEASIBILITY.md](FEASIBILITY.md)):
+Any Linux machine, NAS or Raspberry Pi with Docker works and is the safer host (see [FEASIBILITY.md](FEASIBILITY.md)). The easiest way is the setup script ([details](DEPLOY.md#home-server-in-one-command)):
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/MatejMa2ur/tikontrol/master/deploy/selfhost.sh
+less selfhost.sh   # read what it does first
+sh selfhost.sh
+```
+
+Or by hand:
 
 ```sh
 docker run -d --name tikontrol --restart unless-stopped \
