@@ -763,7 +763,11 @@ const ACCESS_KINDS: &[&str] = &["wireguard-peer", "wireguard-server", "wireguard
 /// Whether the intent, or any intent inside a batch, grants access.
 fn grants_access(v: &Value) -> bool {
     match v {
-        Value::Object(m) => m.get("kind").and_then(Value::as_str).is_some_and(|k| ACCESS_KINDS.contains(&k)) || m.values().any(grants_access),
+        // forwarding a domain hands that server the say over where those names point, so it is refused too
+        Value::Object(m) => {
+            let fwd = m.get("kind").and_then(Value::as_str) == Some("dns-policy") && m.get("type").and_then(Value::as_str).is_some_and(|t| t.trim().eq_ignore_ascii_case("fwd"));
+            fwd || m.get("kind").and_then(Value::as_str).is_some_and(|k| ACCESS_KINDS.contains(&k)) || m.values().any(grants_access)
+        }
         Value::Array(a) => a.iter().any(grants_access),
         _ => false,
     }
@@ -797,7 +801,7 @@ fn propose(app: &App, args: Value) -> Result<Value, String> {
                 return Err("intents with passwords, keys or secrets can't be proposed: propose the change without them and let the person enter them in the web UI".into());
             }
             if grants_access(&i) {
-                return Err("changes that grant access (VPN peers, servers and users, port forwards, management services, UPnP) can't be proposed by an assistant: describe the change and let the person make it in the web UI".into());
+                return Err("changes that grant access or redirect traffic (VPN peers, servers and users, port forwards, management services, UPnP, DNS forwarding) can't be proposed by an assistant: describe the change and let the person make it in the web UI".into());
             }
             propose_limit()?;
             // compiled with the reader: reads current state only, never writes. A refusal is a
@@ -1054,6 +1058,8 @@ mod tests {
         assert!(grants_access(&json!({ "kind": "batch", "title": "t", "intents": [{ "kind": "block-client", "mac": "AA:BB:CC:00:00:01" }, { "kind": "port-forward", "protocol": "tcp", "port": 22, "to_ip": "10.0.0.2", "to_port": 22 }] })));
         assert!(!grants_access(&json!({ "kind": "block-client", "mac": "AA:BB:CC:00:00:01" })));
         assert!(!grants_access(&json!({ "kind": "remove-wireguard-peer", "public_key": k })), "taking access away stays allowed");
+        assert!(grants_access(&json!({ "kind": "batch", "title": "t", "intents": [{ "kind": "dns-policy", "name": "com", "type": "fwd", "value": "10.0.0.9" }] })));
+        assert!(!grants_access(&json!({ "kind": "dns-policy", "name": "nas.lan", "type": "CNAME", "value": "files.lan" })));
     }
 
     #[test]

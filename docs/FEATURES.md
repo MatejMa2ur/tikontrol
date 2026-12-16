@@ -470,7 +470,7 @@ Not a UniFi feature: this is our own addition. An MCP server lets an AI assistan
 |---|---|---|---|
 | MCP server: off by default, local network only, own access token | tik | 2 | ✅ |
 | Read-only tools: clients, Wi-Fi, events, insights, topology | tik + ROS | 2 | ✅ |
-| Proposed changes, applied only after approval in Review & apply: the assistant sends a tikontrol intent, compiled read-only when proposed and applied through Safe apply (text-only proposals are never run); changes that grant access (VPN peers and users, port forwards, services, UPnP) are refused for assistants, even inside a batch 🔌 propose a change from a real MCP client (e.g. Claude Desktop) against a CHR, then apply and revert it | tik + Safe apply | 3 | 🟨 |
+| Proposed changes, applied only after approval in Review & apply: the assistant sends a tikontrol intent, compiled read-only when proposed and applied through Safe apply (text-only proposals are never run); changes that grant access or redirect traffic (VPN peers and users, port forwards, services, UPnP, DNS forwarding) are refused for assistants, even inside a batch 🔌 propose a change from a real MCP client (e.g. Claude Desktop) against a CHR, then apply and revert it | tik + Safe apply | 3 | 🟨 |
 | Privacy mode: hide or swap names and addresses before data leaves tikontrol | tik | 2 | ✅ |
 | Treat device names and SSIDs as untrusted input (prompt injection) 🔌 a real AI client against a crafted SSID that tries to inject instructions | tik | 2 | 🟨 |
 | Never expose router credentials through MCP | tik | 2 | ✅ |

@@ -30,9 +30,28 @@
   let pol = $state<{ type: PolicyType; name: string; value: string; port: string; priority: string; subdomains: boolean }>({ type: 'CNAME', name: '', value: '', port: '', priority: '', subdomains: false })
   const polOf = (d: any) => String(d.comment ?? '').match(/^tik:dnsp:(CNAME|MX|TXT|SRV|FWD):([a-z0-9._-]{1,253})$/)
   // the record's answer, whichever field its type uses
-  const answerOf = (d: any) => d.address ?? d.cname ?? d['mx-exchange'] ?? (d['srv-target'] ? `${d['srv-target']}:${d['srv-port'] ?? ''}` : undefined) ?? (d['forward-to'] ? `ask ${d['forward-to']}` : undefined) ?? d.text ?? ''
+  const answerOf = (d: any): string => {
+    const f = (k: string) => (typeof d[k] === 'string' || typeof d[k] === 'number' ? String(d[k]) : '')
+    switch (String(d.type || 'A').toUpperCase()) {
+      case 'CNAME': return f('cname')
+      case 'MX': return `${f('mx-exchange')}${f('mx-preference') ? ` (preference ${f('mx-preference')})` : ''}`
+      case 'TXT': return f('text')
+      case 'SRV': return `${f('srv-target')}:${f('srv-port')}`
+      case 'FWD': return `ask ${f('forward-to')}`
+      default: return f('address')
+    }
+  }
+  // the router only answers devices when remote requests are on (Settings → Internet → DNS)
+  const dnsAnswers = String(raw.dnsCfg?.['allow-remote-requests']) === 'true'
+  const num = (v: string, max: number) => { const t = v.trim(); return t === '' ? undefined : /^\d{1,5}$/.test(t) && +t <= max ? +t : NaN }
+  const polErr = $derived.by(() => {
+    if (pol.type === 'SRV' && !(num(pol.port, 65535)! >= 1)) return 'Port: 1-65535.'
+    if ((pol.type === 'SRV' || pol.type === 'MX') && Number.isNaN(num(pol.priority, 65535))) return 'Priority: a whole number up to 65535.'
+    return ''
+  })
   function addPolicy() {
-    const n = (v: string) => (v.trim() === '' ? undefined : Number(v))
+    if (polErr) return
+    const n = (v: string) => num(v, 65535)
     const intent = { kind: 'dns-policy', type: pol.type, name: pol.name.trim(), value: pol.value.trim(), subdomains: pol.subdomains, ...(pol.type === 'SRV' ? { port: n(pol.port) } : {}), ...(pol.type === 'SRV' || pol.type === 'MX' ? { priority: n(pol.priority) } : {}) }
     review(`DNS ${pol.type} ${intent.name}`, [`/ip/dns/static/add name=${intent.name} type=${pol.type} … comment=tik:dnsp:${pol.type}:${intent.name}`], intent)
   }
@@ -78,19 +97,22 @@
   <table><thead><tr><th>Name</th><th>Type</th><th>Answer</th><th></th></tr></thead>
     <tbody>{#each dnsStatic as d}{@const dn = dnsOf(d)}<tr class="nohover"><td class="mono">{d.name}</td><td>{d.type ?? 'A'}</td><td class="mono">{answerOf(d)}{#if String(d['match-subdomain']) === 'true'} <span class="muted small">(and names under it)</span>{/if}</td>
       <td class="r">{#if polOf(d)}{@const pm = polOf(d)!}<button class="btn small" aria-label="Remove {pm[1]} record {pm[2]}" onclick={() => review(`Remove DNS ${pm[1]} ${pm[2]}`, [`/ip/dns/static/remove [find comment="${d.comment}"]`], { kind: 'remove-dns-policy', comment: d.comment })}>Remove</button>{/if}{#if dn}<button class="btn small" aria-label="Remove DNS record {dn[1]}" onclick={() => review(`Remove DNS record ${dn[1]}`, [`/ip/dns/static/remove [find comment="${d.comment}"]`], { kind: 'remove-dns-record', name: dn[1] })}>Remove</button>{/if}</td></tr>{/each}</tbody></table>
-  <div class="add"><input type="text" bind:value={dns.name} placeholder="nas.lan" /><input type="text" bind:value={dns.ip} placeholder="10.0.0.50" />
+  <div class="add"><input type="text" bind:value={dns.name} placeholder="nas.lan" aria-label="Host name" /><input type="text" bind:value={dns.ip} placeholder="10.0.0.50" aria-label="IPv4 address" />
     <button class="btn primary" disabled={!dns.name || !dns.ip} onclick={() => review(`DNS ${dns.name}`, [`/ip/dns/static/add name=${dns.name} address=${dns.ip} comment=tik:dns:${dns.name}`], { kind: 'dns-record', name: dns.name, address: dns.ip })}><Icon name="plus" size={14} /> Add</button></div>
+  {#if !dnsAnswers}<p class="note small warnbox">The router doesn't answer DNS for your devices (remote requests are off), so these records only apply to the router itself. Turn it on in <a href="#/settings/internet">Settings → Internet</a>, and keep port 53 closed on the WAN.</p>{/if}
   <h4 class="small">Other records and forwarding</h4>
   <p class="muted small">CNAME aliases, mail (MX), text (TXT) and service (SRV) records, or send every question for a domain to another DNS server (for example a work VPN's).</p>
   <div class="add">
-    <select bind:value={pol.type} aria-label="Record type">{#each Object.keys(POLICY) as t}<option value={t}>{t === 'FWD' ? 'Forward domain' : t}</option>{/each}</select>
-    <input type="text" bind:value={pol.name} placeholder={pol.type === 'SRV' ? '_http._tcp.home.lan' : pol.type === 'FWD' ? 'corp.example' : 'files.lan'} aria-label="Name" />
-    <input type="text" bind:value={pol.value} placeholder={POLICY[pol.type][1]} aria-label={POLICY[pol.type][0]} />
-    {#if pol.type === 'SRV'}<input type="text" inputmode="numeric" bind:value={pol.port} placeholder="Port" aria-label="Port" size="6" />{/if}
-    {#if pol.type === 'SRV' || pol.type === 'MX'}<input type="text" inputmode="numeric" bind:value={pol.priority} placeholder={pol.type === 'MX' ? 'Preference 10' : 'Priority 0'} aria-label="Priority" size="9" />{/if}
-    <label class="small"><input type="checkbox" bind:checked={pol.subdomains} /> Names under it too</label>
-    <button class="btn primary" disabled={!pol.name.trim() || !pol.value.trim() || (pol.type === 'SRV' && !pol.port.trim())} onclick={addPolicy}><Icon name="plus" size={14} /> Add</button>
+    <span class="lf small"><label for="dnsp-1">Type</label><select id="dnsp-1" bind:value={pol.type}>{#each Object.keys(POLICY) as t}<option value={t}>{t === 'FWD' ? 'Forward domain' : t}</option>{/each}</select></span>
+    <span class="lf small"><label for="dnsp-2">{pol.type === 'FWD' ? 'Domain' : 'Name'}</label><input id="dnsp-2" type="text" bind:value={pol.name} placeholder={pol.type === 'SRV' ? '_http._tcp.home.lan' : pol.type === 'FWD' ? 'corp.example' : 'files.lan'} /></span>
+    <span class="lf small"><label for="dnsp-3">{POLICY[pol.type][0]}</label><input id="dnsp-3" type="text" bind:value={pol.value} placeholder={POLICY[pol.type][1]} /></span>
+    {#if pol.type === 'SRV'}<span class="lf small"><label for="dnsp-4">Port</label><input id="dnsp-4" type="text" inputmode="numeric" bind:value={pol.port} placeholder="5060" size="6" /></span>{/if}
+    {#if pol.type === 'SRV' || pol.type === 'MX'}<span class="lf small"><label for="dnsp-5">{pol.type === 'MX' ? 'Preference' : 'Priority'}</label><input id="dnsp-5" type="text" inputmode="numeric" bind:value={pol.priority} placeholder={pol.type === 'MX' ? '10' : '0'} size="6" /></span>{/if}
+    <label class="small cb"><input type="checkbox" bind:checked={pol.subdomains} /> Names under it too</label>
+    <button class="btn primary" disabled={!pol.name.trim() || !pol.value.trim() || !!polErr} onclick={addPolicy}><Icon name="plus" size={14} /> Add</button>
   </div>
+  {#if polErr && (pol.port || pol.priority)}<p class="small warn" aria-live="polite">{polErr}</p>{/if}
+  {#if pol.type === 'FWD'}<p class="muted small">The server you forward to decides where those names point. Use it only for a domain of a network you trust, such as a work VPN.</p>{/if}
 </Section>
 
 <Section title="UPnP" desc="Lets games and consoles open ports themselves. Convenient, but any device can use it." ros="/ip/upnp/print">
@@ -126,7 +148,9 @@
 
 <style>
   .fixnote { gap: 6px; margin: 8px 0 0; }
-  .add { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+  .add { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; align-items: end; }
+  .lf { display: grid; gap: 2px; color: var(--muted); }
+  .cb { align-self: center; }
   .warn { color: var(--warn); margin-bottom: 8px; }
   .r { text-align: right; margin-top: 10px; }
   .small { font-size: 12px; }
