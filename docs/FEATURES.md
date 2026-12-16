@@ -13,7 +13,7 @@ Clean-room: we copy the behaviour, never the assets.
 **Backing:** `ROS` = RouterOS API on the router · `CMR` = MikroTik CMR server · `tik` = our own logic/DB · `✗` = nothing can back it
 
 <!-- progress:start -->
-**Progress:** 133 ✅ · 130 🟨 · 0 🎨 · 56 ⬜ · 18 ➖ (337 items, 42% done) · 130 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
+**Progress:** 133 ✅ · 131 🟨 · 0 🎨 · 55 ⬜ · 18 ➖ (337 items, 42% done) · 131 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
 <!-- progress:end -->
 
 ---
@@ -240,7 +240,7 @@ Clean-room: we copy the behaviour, never the assets.
 | Feature | Backing | Phase | Status |
 |---|---|---|---|
 | WireGuard server + peers + QR (enable/disable and remove peers) 🔌 a phone peer connects over a real WAN, disable stops it, remove + revert | ROS `/interface/wireguard` | 2 | 🟨 |
-| Connect a device (one flow for phones and laptops): next free VPN address, endpoint from DDNS or the public address, the server's real listen port, full or split tunnel over the router's own LAN subnets, a warning with Back To Home when the WAN address is private or CGNAT, QR code and a `.conf` download for the official WireGuard app; every value checked before it goes into the profile (`lib/wgpeer.ts`, tested) 🔌 a phone and a laptop import the profile and connect over a real WAN; the split tunnel reaches only the LAN | tik (browser) + ROS `/interface/wireguard` | 2 | 🟨 |
+| Connect a device (one flow for phones and laptops): next free VPN address, endpoint from DDNS or the public address, the server's real listen port, full or split tunnel over the router's own LAN subnets, a warning with Back To Home when the WAN address is private or CGNAT, QR code and a `.conf` download for the official WireGuard app; every value checked and written normalised, one per line (`lib/wgpeer.ts`, tested); the full tunnel also takes IPv6 so it can't leak; the server refuses a peer that isn't a free single address in the WireGuard subnet 🔌 a phone and a laptop import the profile and connect over a real WAN; the split tunnel reaches only the LAN | tik (browser) + ROS `/interface/wireguard` | 2 | 🟨 |
 | Install tikontrol as an app on phones and computers (web app manifest; no service worker, so router data is never cached) 🔌 install on Android, iOS and a desktop browser | tik | 2 | 🟨 |
 | OpenVPN server (on/off, VPN users; refuses without a certificate and explains how to make one; generates its own CA and server certificate, signs them on the router and offers the CA for download; certificates created, signed, exported and reverted on CHR) 🔌 older versions print `certificate=none`; log in with an ovpn VPN user | ROS ovpn-server | 4 | 🟨 |
 | L2TP/IPsec server (`use-ipsec=required` with a masked IPsec secret, VPN users add/remove) 🔌 enable with a secret, check the dynamic IPsec peer, log in from a phone, revert leaves `use-ipsec` as it was | ROS | 4 | 🟨 |
@@ -405,7 +405,7 @@ before building it. Each row names the RouterOS feature that could back it.
 | Internet (WAN) | PPPoE MTU and MSS clamping | ROS pppoe-client `max-mtu`/`max-mru`, ppp profile `change-tcp-mss`, or mangle `change-mss` | 3 | ⬜ |
 | Internet (WAN) | Third-party Dynamic DNS (Cloudflare, DuckDNS, No-IP, dyndns2). `/ip/cloud` only gives `*.sn.mynetname.net`. | ✗ no native client: tik server update (token sealed like router credentials) or a ROS script + `/tool/fetch` (that puts the token on the router) | 3 | ⬜ |
 | Routing | Custom NAT rules page (source NAT/masquerade per network, 1:1 NAT, hairpin/NAT loopback for port forwards) | ROS `/ip/firewall/nat` srcnat/masquerade, `netmap`, hairpin srcnat | 3 | ⬜ |
-| Routing | DNS policies beyond A records: CNAME, MX, TXT, SRV and Forward Domain (conditional forwarding). Local DNS records are tracked, but only for hosts. | ROS `/ip/dns/static` `type=CNAME | MX | ⬜ |
+| Routing | DNS policies beyond A records: CNAME, MX, TXT, SRV and Forward Domain (conditional forwarding). Settings → Routing adds and removes them through Safe apply (`intents/dns.rs`, tested); forwarding warns that the other server sees those names 🔌 add each type on a CHR, resolve it from a client, remove it | ROS `/ip/dns/static` type CNAME, MX, TXT, SRV, FWD | 2 | 🟨 |
 | Routing | Domain-based policy routes (UniFi Traffic Routes by domain: "send netflix.com over WAN2/VPN") | ROS `/ip/dns/static type=FWD address-list=` (7.x) fills an address-list → mangle `routing-mark`. Routing rules can't match address-lists, but mangle can. | 3 | ⬜ |
 | VPN | Kill switch for VPN-client policy routes: selected clients lose internet when the tunnel is down instead of falling back to the WAN | ROS routing table with only the tunnel route + `blackhole` default at a higher distance | 3 | ⬜ |
 | VPN | Teleport-style invites: a one-time link that expires (UniFi: 24 h, one device) and gives a new device its VPN profile, opened in the companion app or the OS VPN client | tik (expiring one-time WireGuard peer download) · ROS BTH users (`/ip/cloud/back-to-home-user`, 7.14+; check whether they expire) | 3 | ⬜ |
@@ -470,7 +470,7 @@ Not a UniFi feature: this is our own addition. An MCP server lets an AI assistan
 |---|---|---|---|
 | MCP server: off by default, local network only, own access token | tik | 2 | ✅ |
 | Read-only tools: clients, Wi-Fi, events, insights, topology | tik + ROS | 2 | ✅ |
-| Proposed changes, applied only after approval in Review & apply: the assistant sends a tikontrol intent, compiled read-only when proposed and applied through Safe apply (text-only proposals are never run) 🔌 propose a change from a real MCP client (e.g. Claude Desktop) against a CHR, then apply and revert it | tik + Safe apply | 3 | 🟨 |
+| Proposed changes, applied only after approval in Review & apply: the assistant sends a tikontrol intent, compiled read-only when proposed and applied through Safe apply (text-only proposals are never run); changes that grant access (VPN peers and users, port forwards, services, UPnP) are refused for assistants, even inside a batch 🔌 propose a change from a real MCP client (e.g. Claude Desktop) against a CHR, then apply and revert it | tik + Safe apply | 3 | 🟨 |
 | Privacy mode: hide or swap names and addresses before data leaves tikontrol | tik | 2 | ✅ |
 | Treat device names and SSIDs as untrusted input (prompt injection) 🔌 a real AI client against a crafted SSID that tries to inject instructions | tik | 2 | 🟨 |
 | Never expose router credentials through MCP | tik | 2 | ✅ |

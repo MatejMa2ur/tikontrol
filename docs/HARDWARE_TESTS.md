@@ -131,7 +131,7 @@ Cross-cutting questions (dotted proplists, Safe apply under device mode or after
 ## VPN
 
 - [ ] **WireGuard server + peers + QR (enable/disable and remove peers)** 🟨: a phone peer connects over a real WAN, disable stops it, remove + revert
-- [ ] **Connect a device (one flow for phones and laptops): next free VPN address, endpoint from DDNS or the public address, the server's real listen port, full or split tunnel over the router's own LAN subnets, a warning with Back To Home when the WAN address is private or CGNAT, QR code and a `.conf` download for the official WireGuard app; every value checked before it goes into the profile (`lib/wgpeer.ts`, tested)** 🟨: a phone and a laptop import the profile and connect over a real WAN; the split tunnel reaches only the LAN
+- [ ] **Connect a device (one flow for phones and laptops): next free VPN address, endpoint from DDNS or the public address, the server's real listen port, full or split tunnel over the router's own LAN subnets, a warning with Back To Home when the WAN address is private or CGNAT, QR code and a `.conf` download for the official WireGuard app; every value checked and written normalised, one per line (`lib/wgpeer.ts`, tested); the full tunnel also takes IPv6 so it can't leak; the server refuses a peer that isn't a free single address in the WireGuard subnet** 🟨: a phone and a laptop import the profile and connect over a real WAN; the split tunnel reaches only the LAN
 - [ ] **Install tikontrol as an app on phones and computers (web app manifest; no service worker, so router data is never cached)** 🟨: install on Android, iOS and a desktop browser
 - [ ] **OpenVPN server (on/off, VPN users; refuses without a certificate and explains how to make one; generates its own CA and server certificate, signs them on the router and offers the CA for download; certificates created, signed, exported and reverted on CHR)** 🟨: older versions print `certificate=none`; log in with an ovpn VPN user
 - [ ] **L2TP/IPsec server (`use-ipsec=required` with a masked IPsec secret, VPN users add/remove)** 🟨: enable with a secret, check the dynamic IPsec peer, log in from a phone, revert leaves `use-ipsec` as it was
@@ -185,6 +185,10 @@ Cross-cutting questions (dotted proplists, Safe apply under device mode or after
 - [ ] **UPS thresholds (`ups-thresholds`): time on battery and minimum runtime before the router hibernates, each a number of minutes or never, High risk when a short offline time or a long minimum runtime would take the router down on a power blip, with undo** 🟨: a real USB UPS: confirm what `0s` and `never` mean for `offline-time` and `min-runtime` (the manual was unreachable, so the help text is from the older manual) and that the router hibernates at the threshold
 - [ ] **Digital twin (Topology → Rack): this router, the device in front of it and the MikroTik devices heard over MNDP/LLDP drawn as rack units with their front-panel ports, cables between the ports (link state, speed, slow links and 24 h link drops), a health panel per unit (RouterOS and firmware version, CPU, memory, temperature, power draw, PoE budget) and per cable (speed, duplex, traffic, errors), and blast radius (what goes offline, or only loses the internet, with a unit or cable); 19-inch or 10-inch rack, with a warning for gear too wide for 10-inch (`lib/twin.ts`, tested)** 🟨: a real MikroTik switch and AP behind the router, including a daisy chain: cables land on the right ports and link drops show
 
+## Gaps from the December 2026 audit
+
+- [ ] **DNS policies beyond A records: CNAME, MX, TXT, SRV and Forward Domain (conditional forwarding). Settings → Routing adds and removes them through Safe apply (`intents/dns.rs`, tested); forwarding warns that the other server sees those names** 🟨: add each type on a CHR, resolve it from a client, remove it
+
 ## Opening tikontrol from RouterOS
 
 - [ ] **Package tikontrol as a custom RouterOS App, with a `ui-url` link** 🟨: install `deploy/routeros-app.yaml` on a 7.22+ arm64/x86 router and check the generated `ui-url` opens tikontrol over HTTPS
@@ -199,5 +203,5 @@ Cross-cutting questions (dotted proplists, Safe apply under device mode or after
 
 ## AI assistants (MCP)
 
-- [ ] **Proposed changes, applied only after approval in Review & apply: the assistant sends a tikontrol intent, compiled read-only when proposed and applied through Safe apply (text-only proposals are never run)** 🟨: propose a change from a real MCP client (e.g. Claude Desktop) against a CHR, then apply and revert it
+- [ ] **Proposed changes, applied only after approval in Review & apply: the assistant sends a tikontrol intent, compiled read-only when proposed and applied through Safe apply (text-only proposals are never run); changes that grant access (VPN peers and users, port forwards, services, UPnP) are refused for assistants, even inside a batch** 🟨: propose a change from a real MCP client (e.g. Claude Desktop) against a CHR, then apply and revert it
 - [ ] **Treat device names and SSIDs as untrusted input (prompt injection)** 🟨: a real AI client against a crafted SSID that tries to inject instructions

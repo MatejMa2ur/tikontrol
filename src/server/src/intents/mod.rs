@@ -2,6 +2,7 @@
 //! and is registered in `apply::AREAS`. Follow apply.rs: validate every field, tag created objects with
 //! `comment=tik:<kind>:<key>`, give every op an exact inverse, and mark high-risk changes.
 pub mod cmr;
+pub mod dns;
 pub mod hotspot;
 pub mod internet;
 pub mod networks;

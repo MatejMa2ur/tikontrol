@@ -24,6 +24,18 @@
   }
   let rt = $state({ dst: '', gw: '' })
   let dns = $state({ name: '', ip: '' })
+  // DNS policies beyond A records (server: intents/dns.rs). What the value field means depends on the type.
+  const POLICY = { CNAME: ['Alias of', 'nas.lan'], MX: ['Mail server', 'mail.example.lan'], TXT: ['Text', 'v=spf1 -all'], SRV: ['Target host', 'nas.lan'], FWD: ['Ask this DNS server', '192.0.2.53'] } as const
+  type PolicyType = keyof typeof POLICY
+  let pol = $state<{ type: PolicyType; name: string; value: string; port: string; priority: string; subdomains: boolean }>({ type: 'CNAME', name: '', value: '', port: '', priority: '', subdomains: false })
+  const polOf = (d: any) => String(d.comment ?? '').match(/^tik:dnsp:(CNAME|MX|TXT|SRV|FWD):([a-z0-9._-]{1,253})$/)
+  // the record's answer, whichever field its type uses
+  const answerOf = (d: any) => d.address ?? d.cname ?? d['mx-exchange'] ?? (d['srv-target'] ? `${d['srv-target']}:${d['srv-port'] ?? ''}` : undefined) ?? (d['forward-to'] ? `ask ${d['forward-to']}` : undefined) ?? d.text ?? ''
+  function addPolicy() {
+    const n = (v: string) => (v.trim() === '' ? undefined : Number(v))
+    const intent = { kind: 'dns-policy', type: pol.type, name: pol.name.trim(), value: pol.value.trim(), subdomains: pol.subdomains, ...(pol.type === 'SRV' ? { port: n(pol.port) } : {}), ...(pol.type === 'SRV' || pol.type === 'MX' ? { priority: n(pol.priority) } : {}) }
+    review(`DNS ${pol.type} ${intent.name}`, [`/ip/dns/static/add name=${intent.name} type=${pol.type} … comment=tik:dnsp:${pol.type}:${intent.name}`], intent)
+  }
   let upnp = $state({ on: !!raw.upnp?.enabled })
   const rules: any[] = raw.routingRules ?? []
   const tables: string[] = (raw.routingTables ?? []).map((t: any) => t.name).filter((n: string) => n && n !== 'main')
@@ -63,11 +75,22 @@
 </Section>
 
 <Section title="Local DNS records" desc="Names for devices on your network." ros="/ip/dns/static/print">
-  <table><thead><tr><th>Name</th><th>Type</th><th>Address</th><th></th></tr></thead>
-    <tbody>{#each dnsStatic as d}{@const dn = dnsOf(d)}<tr class="nohover"><td class="mono">{d.name}</td><td>{d.type ?? 'A'}</td><td class="mono">{d.address}</td>
-      <td class="r">{#if dn}<button class="btn small" aria-label="Remove DNS record {dn[1]}" onclick={() => review(`Remove DNS record ${dn[1]}`, [`/ip/dns/static/remove [find comment="${d.comment}"]`], { kind: 'remove-dns-record', name: dn[1] })}>Remove</button>{/if}</td></tr>{/each}</tbody></table>
+  <table><thead><tr><th>Name</th><th>Type</th><th>Answer</th><th></th></tr></thead>
+    <tbody>{#each dnsStatic as d}{@const dn = dnsOf(d)}<tr class="nohover"><td class="mono">{d.name}</td><td>{d.type ?? 'A'}</td><td class="mono">{answerOf(d)}{#if String(d['match-subdomain']) === 'true'} <span class="muted small">(and names under it)</span>{/if}</td>
+      <td class="r">{#if polOf(d)}{@const pm = polOf(d)!}<button class="btn small" aria-label="Remove {pm[1]} record {pm[2]}" onclick={() => review(`Remove DNS ${pm[1]} ${pm[2]}`, [`/ip/dns/static/remove [find comment="${d.comment}"]`], { kind: 'remove-dns-policy', comment: d.comment })}>Remove</button>{/if}{#if dn}<button class="btn small" aria-label="Remove DNS record {dn[1]}" onclick={() => review(`Remove DNS record ${dn[1]}`, [`/ip/dns/static/remove [find comment="${d.comment}"]`], { kind: 'remove-dns-record', name: dn[1] })}>Remove</button>{/if}</td></tr>{/each}</tbody></table>
   <div class="add"><input type="text" bind:value={dns.name} placeholder="nas.lan" /><input type="text" bind:value={dns.ip} placeholder="10.0.0.50" />
     <button class="btn primary" disabled={!dns.name || !dns.ip} onclick={() => review(`DNS ${dns.name}`, [`/ip/dns/static/add name=${dns.name} address=${dns.ip} comment=tik:dns:${dns.name}`], { kind: 'dns-record', name: dns.name, address: dns.ip })}><Icon name="plus" size={14} /> Add</button></div>
+  <h4 class="small">Other records and forwarding</h4>
+  <p class="muted small">CNAME aliases, mail (MX), text (TXT) and service (SRV) records, or send every question for a domain to another DNS server (for example a work VPN's).</p>
+  <div class="add">
+    <select bind:value={pol.type} aria-label="Record type">{#each Object.keys(POLICY) as t}<option value={t}>{t === 'FWD' ? 'Forward domain' : t}</option>{/each}</select>
+    <input type="text" bind:value={pol.name} placeholder={pol.type === 'SRV' ? '_http._tcp.home.lan' : pol.type === 'FWD' ? 'corp.example' : 'files.lan'} aria-label="Name" />
+    <input type="text" bind:value={pol.value} placeholder={POLICY[pol.type][1]} aria-label={POLICY[pol.type][0]} />
+    {#if pol.type === 'SRV'}<input type="text" inputmode="numeric" bind:value={pol.port} placeholder="Port" aria-label="Port" size="6" />{/if}
+    {#if pol.type === 'SRV' || pol.type === 'MX'}<input type="text" inputmode="numeric" bind:value={pol.priority} placeholder={pol.type === 'MX' ? 'Preference 10' : 'Priority 0'} aria-label="Priority" size="9" />{/if}
+    <label class="small"><input type="checkbox" bind:checked={pol.subdomains} /> Names under it too</label>
+    <button class="btn primary" disabled={!pol.name.trim() || !pol.value.trim() || (pol.type === 'SRV' && !pol.port.trim())} onclick={addPolicy}><Icon name="plus" size={14} /> Add</button>
+  </div>
 </Section>
 
 <Section title="UPnP" desc="Lets games and consoles open ports themselves. Convenient, but any device can use it." ros="/ip/upnp/print">

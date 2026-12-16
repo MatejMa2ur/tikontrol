@@ -86,7 +86,7 @@ const QUERIES: &[Q] = &[
     q("ospfNeighbors", "/routing/ospf/neighbor/print", &["instance", "address", "router-id", "state", "adjacency"]),
     q("bgpSessions", "/routing/bgp/session/print", &["name", "remote.address", "remote.as", "local.as", "established", "uptime", "prefix-count"]),
     q("routes", "/ip/route/print", &["dst-address", "gateway", "distance", "routing-table", "active", "dynamic", "static", "comment", "disabled", "check-gateway"]),
-    q("dnsStatic", "/ip/dns/static/print", &["name", "address", "type", "comment", "disabled"]),
+    q("dnsStatic", "/ip/dns/static/print", &["name", "address", "type", "cname", "mx-exchange", "text", "srv-target", "srv-port", "forward-to", "match-subdomain", "comment", "disabled"]),
     one("dnsCfg", "/ip/dns/print", &["servers", "use-doh-server", "allow-remote-requests", "mdns-repeat-ifaces"]).arrays(&["servers", "mdns-repeat-ifaces"]),
     // DNS servers learned from DHCP/PPPoE: state, not config, so its own key (drift.rs ignores it)
     one("dnsDyn", "/ip/dns/print", &["dynamic-servers"]).arrays(&["dynamic-servers"]),
