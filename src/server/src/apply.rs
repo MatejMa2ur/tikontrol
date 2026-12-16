@@ -200,7 +200,8 @@ pub enum Intent {
     SetUpnp { enabled: bool },
     SetAdlist { url: String, disabled: bool },
     DisableServices { names: Vec<String> },
-    WireguardPeer { interface: String, name: String, public_key: String, allowed_address: String },
+    /// `internet_only`: the device reaches the internet and the router's DNS, nothing on the LAN or the router
+    WireguardPeer { interface: String, name: String, public_key: String, allowed_address: String, #[serde(default)] internet_only: bool },
 }
 
 fn one() -> u8 {
@@ -489,7 +490,7 @@ pub fn compile(i: &Intent, current: &mut dyn Router) -> Result<Plan, String> {
             }
             pl
         }
-        WireguardPeer { interface, name, public_key, allowed_address } => {
+        WireguardPeer { interface, name, public_key, allowed_address, internet_only } => {
             let (ifn, name, key, allowed) = (ros_name(interface)?, ros_name(name)?, wg_key(public_key)?, cidr(allowed_address)?);
             // one device, one address: a /32 inside the server's subnet that no other peer routes, so a peer can't
             // take over another device's traffic, and the same key can't be added twice
@@ -509,8 +510,18 @@ pub fn compile(i: &Intent, current: &mut dyn Router) -> Result<Plan, String> {
                 }
             }
             let c = format!("tik:wg:{key}");
-            let ops = vec![Op::add("/interface/wireguard/peers", vec![("interface", ifn.clone()), ("name", name.clone()), ("public-key", key), ("allowed-address", allowed.clone()), ("comment", c.clone())])];
-            p(format!("Add WireGuard peer {name} ({allowed}) on {ifn}"), Risk::Medium, ops, vec![Op::on("/interface/wireguard/peers", "remove", "comment", &c, vec![])])
+            let mut ops = vec![Op::add("/interface/wireguard/peers", vec![("interface", ifn.clone()), ("name", name.clone()), ("public-key", key.clone()), ("allowed-address", allowed.clone()), ("comment", c.clone())])];
+            let mut undo = vec![Op::on("/interface/wireguard/peers", "remove", "comment", &c, vec![])];
+            if *internet_only {
+                // the rules first, so the device is never connected without them
+                let addr: std::net::Ipv4Addr = ip.parse().map_err(|_| "invalid address")?;
+                let mut rules = crate::intents::vpn::internet_only_ops(current, addr, &key)?;
+                rules.append(&mut ops);
+                ops = rules;
+                undo.push(Op::on("/ip/firewall/filter", "remove", "comment", &crate::intents::vpn::internet_only_tag(&key), vec![]));
+            }
+            let what = if *internet_only { ", internet only" } else { ", with LAN access" };
+            p(format!("Add WireGuard peer {name} ({allowed}{what}) on {ifn}"), Risk::Medium, ops, undo)
         }
     };
     if !plan.ops.iter().chain(&plan.undo).all(Op::valid) {
@@ -822,7 +833,7 @@ mod tests {
             Intent::StaticRoute { dst: "0.0.0.0/0".into(), gateway: "10.0.0.1".into(), distance: 1 },
             Intent::LimitClient { mac: "AA:BB:CC:DD:EE:FF".into(), ip: "10.0.0.5".into(), down: "10M; x".into(), up: "1M".into() },
             Intent::DisableServices { names: vec!["ssh".into()] },
-            Intent::WireguardPeer { interface: "wg0".into(), name: "x".into(), public_key: "short".into(), allowed_address: "10.1.0.2/32".into() },
+            Intent::WireguardPeer { interface: "wg0".into(), name: "x".into(), public_key: "short".into(), allowed_address: "10.1.0.2/32".into(), internet_only: false },
             Intent::SetAdlist { url: "http://x".into(), disabled: true },
         ];
         for b in bad {

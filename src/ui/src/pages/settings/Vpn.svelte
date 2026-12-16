@@ -29,13 +29,13 @@
   const srv = wg.find((w) => w.name === 'wg-tik')
   const where = endpointOf({ ddns: raw.cloud?.['dns-name'], publicIp: internet.publicIp, wanIp: internet.wanIp })
   const homeNets = lanSubnets(raw)
-  let add = $state<null | { name: string; ip: string; full: boolean; priv: string; pub: string; err?: string; sent?: boolean }>(null)
+  let add = $state<null | { name: string; ip: string; full: boolean; netOnly: boolean; priv: string; pub: string; err?: string; sent?: boolean }>(null)
   // the server's rule for names (apply.rs ros_name), checked here so "Alex's phone" fails at once and not at review
   const NAME = /^[A-Za-z0-9_. -]{1,40}$/
   // addresses already sent for review in this page: the router data shown here may not have caught up yet
   const given: string[] = []
   async function newPeer() {
-    add = { name: 'Phone', ip: nextPeerAddress(server?.address?.host ? `${server.address.host}/${server.address.bits}` : undefined, [...given, ...peers.map((p) => (p['allowed-address'] ?? []).join?.(',') ?? String(p['allowed-address'] ?? ''))]) ?? '', full: true, priv: '', pub: '' }
+    add = { name: 'Phone', ip: nextPeerAddress(server?.address?.host ? `${server.address.host}/${server.address.bits}` : undefined, [...given, ...peers.map((p) => (p['allowed-address'] ?? []).join?.(',') ?? String(p['allowed-address'] ?? ''))]) ?? '', full: true, netOnly: false, priv: '', pub: '' }
     try { Object.assign(add, await keypair()) } catch { add.err = 'This browser has no X25519 in WebCrypto, so it can\'t make the keys. Use a current Chrome, Edge, Firefox or Safari.' }
   }
   const confOrError = $derived.by(() => {
@@ -332,7 +332,10 @@
         </ol>
         <Field label="Name"><input type="text" bind:value={add.name} maxlength="40" aria-label="Device name" readonly={add.sent} /></Field>
         <Field label="Address" help={server?.address ? `Next free address in ${server.address.network}` : 'Create the WireGuard server first'}><input type="text" bind:value={add.ip} aria-label="Device VPN address" readonly={add.sent} /></Field>
-        <Field label="Send all traffic home" help={add.full ? 'Everything, including web browsing, goes through home (safer on public Wi-Fi). IPv6 is sent into the tunnel too, so it can\'t leak past it; apps fall back to IPv4.' : `Only home networks: ${[...homeNets, ...(server?.address ? [server.address.network] : [])].join(', ') || 'none found'}`}><Toggle bind:checked={add.full} label="Send all traffic home" disabled={add.sent} /></Field>
+        <Field label="What it can reach" help={add.netOnly ? 'The internet and the router\'s DNS only: no devices at home, no router settings, no other VPN devices. For guests and devices you trust less.' : 'Everything at home, like a device on the LAN, including the router\'s management.'}>
+          <select bind:value={add.netOnly} aria-label="What it can reach" disabled={add.sent} onchange={() => { if (add!.netOnly) add!.full = true }}><option value={false}>Home network and internet</option><option value={true}>Internet only</option></select>
+        </Field>
+        <Field label="Send all traffic home" help={add.full ? 'Everything, including web browsing, goes through home (safer on public Wi-Fi). IPv6 is sent into the tunnel too, so it can\'t leak past it; apps fall back to IPv4.' : `Only home networks: ${[...homeNets, ...(server?.address ? [server.address.network] : [])].join(', ') || 'none found'}`}><Toggle bind:checked={add.full} label="Send all traffic home" disabled={add.sent || add.netOnly} /></Field>
         <p class="note small" class:warnbox={!where.reachable} role={where.reachable ? undefined : 'alert'}>{where.reachable ? where.why : `${where.why} See Back To Home below.`}</p>
         {#if add.err}<p class="note small warnbox" role="alert">{add.err}</p>{/if}
         {#if add.sent}<p class="note small">Sent for review: the fields are locked so the QR code matches the device being added.</p>{/if}
@@ -348,7 +351,8 @@
     </div>
     {#snippet footer()}<button class="btn" onclick={() => (add = null)}>Cancel</button><button class="btn primary" disabled={!srv || !add?.pub || !conf} title={srv ? undefined : 'Create the WireGuard server first'} onclick={() => { const name = add!.name.trim(), ip = parseCidr(add!.ip); if (!ip) return; add!.sent = true; given.push(`${ip.host}/32`); review(`VPN device ${name}`, [
       `/interface/wireguard/peers/add interface=wg-tik name="${name}" public-key="${add!.pub}" allowed-address=${ip.host}/${ip.bits} comment="tik:wg:${add!.pub}"`,
-    ], { kind: 'wireguard-peer', interface: 'wg-tik', name, public_key: add!.pub, allowed_address: `${ip.host}/${ip.bits}` }) }}>Review & apply</button>{/snippet}
+      ...(add!.netOnly ? [`/ip/firewall/filter/add chain=input src-address=${ip.host} … (DNS only) and chain=forward out-interface-list=LAN action=drop, comment=tik:wgnet:…`] : []),
+    ], { kind: 'wireguard-peer', interface: 'wg-tik', name, public_key: add!.pub, allowed_address: `${ip.host}/${ip.bits}`, internet_only: add!.netOnly }) }}>Review & apply</button>{/snippet}
   </Modal>
 {/if}
 
