@@ -604,7 +604,7 @@ fn put_prefs(app: &App, req: &Req, admin: bool) -> Resp {
     let mut st = lock(&app.store);
     if !admin {
         if let Some(what) = control_plane_changed(&st.state.prefs, &p) {
-            return Resp::error(403, &format!("admin role required to change {what}; viewers can change names, icons, notes, tags, photos, groups, hidden clients and the dashboard layout"));
+            return Resp::error(403, &format!("admin role required to change {what}; viewers can change names, icons, notes, tags, photos, groups, hidden clients, the dashboard layout and the rack"));
         }
     }
     st.state.prefs = p;
@@ -634,6 +634,7 @@ fn prefs_problem(p: &Prefs) -> Option<&'static str> {
         (ids(&p.card_order) && ids(&p.hidden_cards) && ids(&p.wide_cards), "dashboard cards: unknown or too many card ids"),
         (p.supernet.is_empty() || supernet(&p.supernet).as_deref() == Some(p.supernet.as_str()), "supernet: empty, or a private IPv4 network (10/8, 172.16/12, 192.168/16) with a prefix of /8 to /24"),
         (p.provision.len() <= MAX_PROVISION && p.provision.iter().all(provision_ok), "provision: at most 20 rules, each a board of 1-40 printable characters, an interface name, a PVID of 1-4094 and at most 32 distinct tagged VLANs of 1-4094 other than the PVID"),
+        (twin_ok(&p.twin), "twin: at most 32 appliances (id of 1-16 a-z, 0-9 or -, unique; name of 1-40 printable characters; a known type; 1-8 U; 0-52 ports; on the router or a neighbour MAC; a port of at most 24 printable characters) at most 128 unit ids in the order, and a width of 10 or 19 inch"),
     ];
     checks.iter().find(|(ok, _)| !ok).map(|(_, why)| *why)
 }
@@ -663,6 +664,25 @@ fn provision_ok(r: &crate::store::ProvisionRule) -> bool {
     let vlan = |v: u16| (1..=4094).contains(&v);
     let tagged = r.tagged.len() <= 32 && r.tagged.iter().enumerate().all(|(i, v)| vlan(*v) && *v != r.pvid && !r.tagged[..i].contains(v));
     board && uplink && vlan(r.pvid) && tagged
+}
+
+/// Digital twin appliances, and unit ids in the rack order.
+pub const MAX_APPLIANCES: usize = 32;
+const APPLIANCE_KINDS: [&str; 8] = ["modem", "switch", "patch", "nas", "server", "ups", "pdu", "other"];
+
+/// The rack layout (lib/twin.ts applianceProblem checks the same): names are shown in the UI, so they are checked like
+/// tags; ids and unit references are plain slugs or a MAC key, so nothing in them can be mistaken for markup.
+fn twin_ok(t: &crate::store::TwinPrefs) -> bool {
+    let printable = |s: &str| s.trim() == s && !s.chars().any(|c| c.is_control() || invisible_format(c));
+    let slug = |s: &str| (1..=16).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    let on = |s: &str| s == "router" || s.strip_prefix("nb:").is_some_and(mac_key);
+    let unit = |s: &str| on(s) || s == "upstream" || s.strip_prefix("ap:").is_some_and(slug);
+    let ok = |(i, a): (usize, &crate::store::Appliance)| {
+        let n = a.name.chars().count();
+        slug(&a.id) && !t.appliances[..i].iter().any(|b| b.id == a.id) && (1..=40).contains(&n) && printable(&a.name) && APPLIANCE_KINDS.contains(&a.kind.as_str())
+            && (1..=8).contains(&a.u) && a.ports <= 52 && on(&a.on) && a.port.chars().count() <= 24 && printable(&a.port)
+    };
+    t.appliances.len() <= MAX_APPLIANCES && t.appliances.iter().enumerate().all(ok) && t.order.len() <= 128 && t.order.iter().all(|s| unit(s)) && ["", "10", "19"].contains(&t.width.as_str())
 }
 
 /// The whole PUT /prefs body, in bytes.
@@ -1366,6 +1386,29 @@ mod prefs_tests {
         assert!(ok(with("tagged", json!((2..=33).collect::<Vec<u16>>()))));
         assert!(!ok(json!(vec![rule.clone(); MAX_PROVISION + 1])));
         assert!(ok(json!(vec![rule; MAX_PROVISION])));
+    }
+
+    #[test]
+    fn prefs_twin_appliances_are_checked() {
+        let ok = |twin: Value| prefs_ok(&serde_json::from_value::<Prefs>(json!({ "twin": twin })).unwrap());
+        let nas = json!({ "id": "nas", "name": "Storage", "kind": "nas", "u": 2, "ports": 2, "on": "router", "port": "ether2" });
+        assert!(ok(json!({})) && ok(json!({ "appliances": [nas], "order": ["upstream", "router", "ap:nas", "nb:AA:BB:CC:00:00:01"] })));
+        let with = |k: &str, v: Value| {
+            let mut a = nas.clone();
+            a[k] = v;
+            json!({ "appliances": [a] })
+        };
+        for (k, v) in [("id", json!("")), ("id", json!("NAS")), ("id", json!("x".repeat(17))), ("id", json!("a b")), ("name", json!("")), ("name", json!("x".repeat(41))), ("name", json!(" pad")), ("name", json!("a\u{202e}b")), ("name", json!("a\nb")), ("kind", json!("toaster")), ("u", json!(0)), ("u", json!(9)), ("ports", json!(53)), ("on", json!("nb:aa:bb:cc:00:00:01")), ("on", json!("ap:nas")), ("on", json!("")), ("port", json!("p".repeat(25))), ("port", json!("a\u{200b}"))] {
+            assert!(!ok(with(k, v.clone())), "{k}={v}");
+        }
+        assert!(ok(with("on", json!("nb:AA:BB:CC:00:00:01"))) && ok(with("port", json!(""))) && ok(with("name", json!("Café ✓"))));
+        assert!(!ok(json!({ "appliances": [nas, nas] })), "ids are unique");
+        assert!(!ok(json!({ "order": ["<script>"] })) && !ok(json!({ "order": vec!["router"; 129] })));
+        assert!(ok(json!({ "width": "10" })) && ok(json!({ "width": "19" })) && !ok(json!({ "width": "23" })));
+        let many: Vec<Value> = (0..=MAX_APPLIANCES).map(|i| { let mut a = nas.clone(); a["id"] = json!(format!("a{i}")); a }).collect();
+        assert!(!ok(json!({ "appliances": many })));
+        // a number out of the field's range is refused when the body is parsed, before the checks
+        assert!(serde_json::from_value::<Prefs>(json!({ "twin": { "appliances": [with("u", json!(300))["appliances"][0]] } })).is_err());
     }
 
     #[test]

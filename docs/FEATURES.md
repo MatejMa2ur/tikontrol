@@ -13,7 +13,7 @@ Clean-room: we copy the behaviour, never the assets.
 **Backing:** `ROS` = RouterOS API on the router · `CMR` = MikroTik CMR server · `tik` = our own logic/DB · `✗` = nothing can back it
 
 <!-- progress:start -->
-**Progress:** 132 ✅ · 127 🟨 · 0 🎨 · 5 ⬜ · 17 ➖ (281 items, 50% done) · 127 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
+**Progress:** 133 ✅ · 128 🟨 · 0 🎨 · 5 ⬜ · 17 ➖ (283 items, 50% done) · 128 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
 <!-- progress:end -->
 
 ---
@@ -352,6 +352,8 @@ Already covered elsewhere: Topology Spotlight (10.6) → Topology · Device Supe
 | 10.2 | Firmware rollback (`firmware-rollback`): offered for each older `routeros-<version>.npk` already in the router's files, High risk, reboots, no automatic way back; tikontrol never downloads packages 🔌 on a CHR: the `package` file type, and `/system/package/downgrade` over the API without a prompt | ROS `/system/package/downgrade` | 4 | 🟨 |
 | 10.6 | Nightly channel optimisation (`wifi-night-optimise`): a daily scheduler `tik-chanopt` running a fixed script that restarts each radio on automatic channel, so it picks the least busy one; clients drop for a few seconds at that time 🔌 a real AP on the `wifi` package: the script runs and the channel changes | ROS wifi + scheduler | 4 | 🟨 |
 | 10.4 | UPS thresholds (`ups-thresholds`): time on battery and minimum runtime before the router hibernates, each a number of minutes or never, High risk when a short offline time or a long minimum runtime would take the router down on a power blip, with undo 🔌 a real USB UPS: confirm what `0s` and `never` mean for `offline-time` and `min-runtime` (the manual was unreachable, so the help text is from the older manual) and that the router hibernates at the threshold | ROS `/system/ups` | 4 | 🟨 |
+| 10.2 | Digital twin (Topology → Rack): this router, the device in front of it and the MikroTik devices heard over MNDP/LLDP drawn as rack units with their front-panel ports, cables between the ports (link state, speed, slow links and 24 h link drops), a health panel per unit (RouterOS and firmware version, CPU, memory, temperature, power draw, PoE budget) and per cable (speed, duplex, traffic, errors), and blast radius (what goes offline, or only loses the internet, with a unit or cable); 19-inch or 10-inch rack, with a warning for gear too wide for 10-inch (`lib/twin.ts`, tested) 🔌 a real MikroTik switch and AP behind the router, including a daisy chain: cables land on the right ports and link drops show | tik on ROS `/ip/neighbor`, ethernet monitor, `/system/health`, PoE monitor | 3 | 🟨 |
+| 10.4 | Digital twin: third-party appliances (modem, unmanaged switch, patch panel, NAS, server, UPS, power strip) placed by hand and cabled to a port, smart grouping by role, and your own rack order; saved in tikontrol's shared prefs and checked by the server (`twin`), never sent to a router (checked in a browser on sample data) | tik (prefs) | 3 | ✅ |
 | 11.1 | Guest-managed private passwords (guests create their own PPSK and VLAN) | ✗ needs a guest-facing write path; out of scope for a home router | – | ➖ |
 | 11.1 | Hotspot fields linked to property management systems | ✗ out of scope (commercial) | – | ➖ |
 | 11 | Matter and Thread devices in the topology | ✗ no RouterOS source | – | ➖ |

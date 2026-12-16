@@ -410,11 +410,16 @@ paths:
         10/8, 172.16/12 or 192.168/16) with a prefix of /8 to /24, stored as its network address (10.1.2.3/16 is saved as
         10.1.0.0/16). provision holds at most 20 zero-touch switch rules { board (1-40 printable characters, as for
         tags), uplink (an interface name: letters, digits, - _ . and spaces), pvid (1-4094), tagged (at most 32 distinct
-        VLAN ids 1-4094, not the pvid) }; the UI applies a matching rule with the port-profile intent. Only an admin may
+        VLAN ids 1-4094, not the pvid) }; the UI applies a matching rule with the port-profile intent. twin is the digital
+        twin rack { order (at most 128 unit ids: router, upstream, nb:<MAC>, ap:<id>), appliances (at most 32 of { id (1-16
+        of a-z, 0-9, -; unique), name (1-40 printable characters, as for tags), kind (modem, switch, patch, nas, server,
+        ups, pdu, other), u (1-8), ports (0-52), on (router or nb:<MAC>), port (at most 24 printable characters) }),
+        width ("", "19" or "10": the rack standard drawn) };
+        it is layout only and never reaches a router. Only an admin may
         change supernet, provision and portProfiles: a viewer's PUT that changes any of them (compared with the stored
         value) is refused with 403; the other fields stay writable for viewers. A refusal says which check failed in
         fixed words, never echoing the request.
-      responses: { '403': { description: 'a viewer changed supernet, provision or portProfiles' }, '200': { description: ok }, '400': { description: 'invalid: error names the failed check (tags, photos, names, groups, port profiles, hidden clients, dashboard cards, supernet, provision)' }, '413': { description: body over 200 000 bytes } }
+      responses: { '403': { description: 'a viewer changed supernet, provision or portProfiles' }, '200': { description: ok }, '400': { description: 'invalid: error names the failed check (tags, photos, names, groups, port profiles, hidden clients, dashboard cards, supernet, provision, twin)' }, '413': { description: body over 200 000 bytes } }
   /api/v1/router:
     get: { summary: Router connection (no passwords) and detected policies; selfAddress is tikontrol's own address toward the router (target for flows and syslog), responses: { '200': { description: ok } } }
     post:
