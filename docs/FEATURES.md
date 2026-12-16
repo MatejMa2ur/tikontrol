@@ -13,7 +13,7 @@ Clean-room: we copy the behaviour, never the assets.
 **Backing:** `ROS` = RouterOS API on the router · `CMR` = MikroTik CMR server · `tik` = our own logic/DB · `✗` = nothing can back it
 
 <!-- progress:start -->
-**Progress:** 133 ✅ · 128 🟨 · 0 🎨 · 56 ⬜ · 18 ➖ (335 items, 42% done) · 128 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
+**Progress:** 133 ✅ · 130 🟨 · 0 🎨 · 56 ⬜ · 18 ➖ (337 items, 42% done) · 130 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
 <!-- progress:end -->
 
 ---
@@ -240,6 +240,8 @@ Clean-room: we copy the behaviour, never the assets.
 | Feature | Backing | Phase | Status |
 |---|---|---|---|
 | WireGuard server + peers + QR (enable/disable and remove peers) 🔌 a phone peer connects over a real WAN, disable stops it, remove + revert | ROS `/interface/wireguard` | 2 | 🟨 |
+| Connect a device (one flow for phones and laptops): next free VPN address, endpoint from DDNS or the public address, the server's real listen port, full or split tunnel over the router's own LAN subnets, a warning with Back To Home when the WAN address is private or CGNAT, QR code and a `.conf` download for the official WireGuard app; every value checked before it goes into the profile (`lib/wgpeer.ts`, tested) 🔌 a phone and a laptop import the profile and connect over a real WAN; the split tunnel reaches only the LAN | tik (browser) + ROS `/interface/wireguard` | 2 | 🟨 |
+| Install tikontrol as an app on phones and computers (web app manifest; no service worker, so router data is never cached) 🔌 install on Android, iOS and a desktop browser | tik | 2 | 🟨 |
 | OpenVPN server (on/off, VPN users; refuses without a certificate and explains how to make one; generates its own CA and server certificate, signs them on the router and offers the CA for download; certificates created, signed, exported and reverted on CHR) 🔌 older versions print `certificate=none`; log in with an ovpn VPN user | ROS ovpn-server | 4 | 🟨 |
 | L2TP/IPsec server (`use-ipsec=required` with a masked IPsec secret, VPN users add/remove) 🔌 enable with a secret, check the dynamic IPsec peer, log in from a phone, revert leaves `use-ipsec` as it was | ROS | 4 | 🟨 |
 | VPN client (to a provider) | ROS wg / ovpn client | 3 | ✅ |
@@ -419,7 +421,7 @@ before building it. Each row names the RouterOS feature that could back it.
 | Hotspot / Guest portal | RADIUS and external-portal authentication for guests | ROS hotspot profile `use-radius=yes`, `/radius service=hotspot`; external portal through a custom `login.html` redirect | 4 | ⬜ |
 | Hotspot / Guest portal | Data quota and rate limit per voucher (the voucher row covers create, print and expiry only) | ROS User Manager `/user-manager/limitation` `transfer-limit`, `rate-limit-*`, linked to profiles | 4 | ⬜ |
 | Hotspot / Guest portal | Portal extras: logo/background image, several languages, redirect URL after login, HTTPS portal certificate | ROS hotspot html dir + profile `login-by=https` `ssl-certificate=` | 4 | ⬜ |
-| Platform | Companion app for every device (WiFiman / Identity Endpoint style): finds tikontrol and MikroTik routers on the LAN (MNDP), imports a VPN profile in one tap (WireGuard/BTH), runs a LAN and internet speed test, shows the current AP, band and signal. A WiFiman row exists only as ➖. | tik (PWA first; native shells optional) · ROS `/ip/neighbor`, `/tool/bandwidth-server` (btest) or a tik HTTPS speed endpoint | 4 | ⬜ |
+| Platform | Companion app for every device (WiFiman / Identity Endpoint style; design and recommendation in [research/companion_app.md](research/companion_app.md)): finds tikontrol and MikroTik routers on the LAN (MNDP), imports a VPN profile in one tap (WireGuard/BTH), runs a LAN and internet speed test, shows the current AP, band and signal. A WiFiman row exists only as ➖. | tik (PWA first; native shells optional) · ROS `/ip/neighbor`, `/tool/bandwidth-server` (btest) or a tik HTTPS speed endpoint | 4 | ⬜ |
 | Platform | Wi-Fi and VPN provisioning profiles: an Apple `.mobileconfig`, Android/Windows Wi-Fi profiles and a WireGuard tunnel in one download per device (Identity Endpoint pushes Wi-Fi and VPN) | tik generates profiles in the browser; secrets never stored | 4 | ⬜ |
 | Dashboard | Scheduled speed tests (daily/weekly with history and an alert below a threshold). The speed test row covers runs on demand. | tik server scheduler (opt-in, outbound) | 3 | ⬜ |
 
