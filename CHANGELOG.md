@@ -7,6 +7,10 @@ still waiting for a test on real hardware.
 
 ## [Unreleased]
 
+### Added
+- **VPN:** "Internet only" per device in Connect a device: the device gets the internet and the router's DNS, and
+  reaches nothing at home (no LAN devices, no router settings, no other VPN devices). The rules go with the peer.
+
 ## [0.1.0] - 2026-12-16
 
 The first release. tikontrol is an unofficial personal project, not by MikroTik: a self-hosted, read-only-by-default
