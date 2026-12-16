@@ -16,7 +16,7 @@ category: networking
 'default-credentials': 'setup token: see the container log'
 services:
   tikontrol:
-    image: 'ghcr.io/matejma2ur/tikontrol:latest'
+    image: 'ghcr.io/matejma2ur/tikontrol:stable'
     environment:
       - 'TIK_DATA=/data'
       - 'TIK_LISTEN=0.0.0.0:8443'

@@ -1,6 +1,6 @@
 # tikontrol installer for RouterOS 7.22+ (container package, /app).
 # Install with one paste in a RouterOS terminal:
-#   /tool/fetch url="https://raw.githubusercontent.com/MatejMa2ur/tikontrol/master/deploy/install.rsc" dst-path=tikontrol-install.rsc; /import tikontrol-install.rsc
+#   /tool/fetch url="https://raw.githubusercontent.com/MatejMa2ur/tikontrol/v0.1.0/deploy/install.rsc" dst-path=tikontrol-install.rsc; /import tikontrol-install.rsc
 #
 # Safe to run again: it skips what is already done. It never formats a disk, never touches the plain
 # `api` service, the firewall or any user. Everything it creates carries a comment starting with "tik:".
@@ -213,7 +213,7 @@
 :set yaml ($yaml . "'default-credentials': 'setup token: see the container log'\n")
 :set yaml ($yaml . "services:\n")
 :set yaml ($yaml . "  tikontrol:\n")
-:set yaml ($yaml . "    image: 'ghcr.io/matejma2ur/tikontrol:latest'\n")
+:set yaml ($yaml . "    image: 'ghcr.io/matejma2ur/tikontrol:stable'\n")
 :set yaml ($yaml . "    environment:\n")
 :set yaml ($yaml . "      - 'TIK_DATA=/data'\n")
 :set yaml ($yaml . "      - 'TIK_LISTEN=0.0.0.0:8443'\n")
@@ -310,7 +310,7 @@
 :put "  API-SSL certificate fingerprint (compare it on the setup page): $fp"
 :put "  Setup token, if the page asks for one:"
 :put "    /container/log/print where message~\"setup token\""
-:put "  Updates install automatically (auto-update=yes); now: /app/update tikontrol"
+:put "  New releases install automatically (auto-update=yes, image :stable); now: /app/update tikontrol"
 }
 
 # Clean up the installer's own variables (not tikDisk, which the user may have set).

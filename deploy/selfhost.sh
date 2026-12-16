@@ -42,7 +42,7 @@ compose_file() {
 name: tikontrol
 services:
   tikontrol:
-    image: ${TIK_IMAGE:-ghcr.io/matejma2ur/tikontrol:latest}
+    image: ${TIK_IMAGE:-ghcr.io/matejma2ur/tikontrol:stable}
     restart: unless-stopped
     user: "65532:65532"
     # one static binary as user 65532: no shell, no root, nothing it may write but /data
