@@ -85,11 +85,14 @@
     if (i < 0) return [X1 - 6, r.y + r.h / 2] // nothing reports the port: the cable meets the unit's edge
     return [X0 + LABEL + 8 + (i % PER_ROW) * STEP + 8, r.y + 10 + Math.floor(i / PER_ROW) * 20 + 7]
   }
+  // the cable manager widens with the number of cables, so each keeps a lane of its own (up to 24, then they share)
+  const lanes = $derived(Math.min(24, Math.max(8, twin.cables.length)))
+  const laneW = $derived(Math.max(2.5, 40 / lanes))
   // each cable gets its own lane in the cable manager; only that lane takes clicks, so the units stay clickable
   const cablePath = (c: Cable, k: number) => {
     const a = portXY(c.a.unit, c.a.port), b = portXY(c.b.unit, c.b.port)
     if (!a || !b) return null
-    const gx = X1 + 10 + (k % 8) * 5
+    const gx = X1 + 8 + (k % lanes) * laneW
     return { d: `M${a[0]} ${a[1]} v9 H${gx} V${b[1] + 9} H${b[0]} V${b[1]}`, lane: `M${gx} ${a[1] + 9} V${b[1] + 9}` }
   }
   const slow = (c: Cable) => /^(10|100)Mbps/.test(c.speed ?? '')

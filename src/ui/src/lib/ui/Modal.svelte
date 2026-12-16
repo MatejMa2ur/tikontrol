@@ -1,10 +1,18 @@
-<script lang="ts">
-  import type { Snippet } from 'svelte'
-  import Icon from '../Icon.svelte'
-  let { title, onclose, children, footer, wide = false }: { title: string; onclose: () => void; children: Snippet; footer?: Snippet; wide?: boolean } = $props()
+<script lang="ts" module>
+  // Open dialogs, newest last: Escape closes only the top one, so a review dialog over another doesn't close both
+  const open: symbol[] = []
 </script>
 
-<svelte:window onkeydown={(e) => e.key === 'Escape' && onclose()} />
+<script lang="ts">
+  import type { Snippet } from 'svelte'
+  import { onDestroy } from 'svelte'
+  import Icon from '../Icon.svelte'
+  let { title, onclose, children, footer, wide = false }: { title: string; onclose: () => void; children: Snippet; footer?: Snippet; wide?: boolean } = $props()
+  const me = Symbol(); open.push(me)
+  onDestroy(() => { const i = open.indexOf(me); if (i >= 0) open.splice(i, 1) })
+</script>
+
+<svelte:window onkeydown={(e) => e.key === 'Escape' && open.at(-1) === me && onclose()} />
 <button class="scrim" aria-label="Close" onclick={onclose}></button>
 <div class="modal" class:wide role="dialog" aria-modal="true" aria-label={title}>
   <header class="row between"><h3>{title}</h3><button class="btn ghost" onclick={onclose} aria-label="Close"><Icon name="close" /></button></header>

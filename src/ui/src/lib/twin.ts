@@ -64,7 +64,8 @@ export function kindOfBoard(board = ''): 'switch' | 'ap' | 'router' {
  */
 export function portsOfBoard(board = '', uplink?: string): UnitPort[] {
   const g = +(/-(\d+)G(?:[-+P]|$)/i.exec(board)?.[1] ?? 0)
-  const s = +(/-(\d+)S\+?(?:[-+]|$|RM|IN)/i.exec(board)?.[1] ?? 0)
+  // SFP/SFP+ ("2S+"), SFP28 ("16XS") and QSFP ("2XQ", "2Q+") cages all draw as cages
+  const s = [/-(\d+)S\+?(?=[-+]|$|RM|IN)/i, /-(\d+)XS(?=[-+]|$|RM|IN)/i, /[-+](\d+)X?Q\+?(?=[-+]|$|RM|IN)/i].reduce((n, re) => n + +(re.exec(board)?.[1] ?? 0), 0)
   const cap = (n: number) => Math.min(n, 52) // a model code is untrusted text: no 10 000-port drawings
   const out: UnitPort[] = [
     ...Array.from({ length: cap(g) }, (_, i) => ({ name: `ether${i + 1}`, label: String(i + 1) })),

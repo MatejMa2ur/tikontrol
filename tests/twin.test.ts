@@ -105,3 +105,22 @@ test('appliance checks match the server', () => {
   assert.ok(applianceProblem(app({ on: 'nb:02:00:00:00:10:0g' })))
   assert.ok(applianceProblem(app({ port: 'p'.repeat(25) })))
 })
+
+test('SFP28 and QSFP cages count; big and hostile neighbour lists stay bounded', () => {
+  assert.equal(portsOfBoard('CRS518-16XS-2XQ').length, 18)
+  assert.equal(portsOfBoard('CRS326-24G-2S+RM').length, 26)
+  assert.equal(portsOfBoard('CRS354-48G-4S+2Q+RM').length, 54)
+  const many = Array.from({ length: 60 }, (_, i) => ({ interface: `ether${(i % 5) + 2}`, 'mac-address': `02:00:00:00:${(i >> 8).toString(16).padStart(2, '0')}:${(i & 255).toString(16).padStart(2, '0')}`.toUpperCase(), identity: `sw${i}`, board: 'CRS354-48G-4S+2Q+RM' }))
+  const t = buildTwin({ ...base, neighbors: [...many, ...many] })
+  assert.equal(t.units.length, 62, 'duplicates dropped: upstream + router + 60')
+  assert.equal(new Set(t.cables.map((c) => c.id)).size, t.cables.length)
+  // a neighbour that claims to be the upstream router and also sits on a LAN port can't make a loop
+  const loop = buildTwin({ ...base, behind: '192.0.2.2', neighbors: [...base.neighbors, { interface: 'ether2', 'mac-address': '02:00:00:00:10:01', address: '192.0.2.2' }] })
+  assert.ok(downstream(loop, 'router').length < loop.units.length)
+})
+
+test('an appliance whose host is gone is drawn but not cabled', () => {
+  const t = buildTwin({ ...base, appliances: [app({ on: 'nb:02:00:00:00:99:99' })] })
+  assert.ok(t.units.some((u) => u.id === 'ap:nas'))
+  assert.ok(!t.cables.some((c) => c.b.unit === 'ap:nas'))
+})

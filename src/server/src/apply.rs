@@ -491,6 +491,23 @@ pub fn compile(i: &Intent, current: &mut dyn Router) -> Result<Plan, String> {
         }
         WireguardPeer { interface, name, public_key, allowed_address } => {
             let (ifn, name, key, allowed) = (ros_name(interface)?, ros_name(name)?, wg_key(public_key)?, cidr(allowed_address)?);
+            // one device, one address: a /32 inside the server's subnet that no other peer routes, so a peer can't
+            // take over another device's traffic, and the same key can't be added twice
+            let ip = allowed.strip_suffix("/32").ok_or("a VPN device gets one address: use a /32")?;
+            let peers = current.run(&Cmd::new("/interface/wireguard/peers/print").proplist(&["allowed-address", "public-key"]).query("interface", &ifn))?;
+            if peers.iter().any(|r| r.get("public-key") == Some(&key)) {
+                return Err("this key is already a peer on that interface".into());
+            }
+            if peers.iter().any(|r| r.get("allowed-address").is_some_and(|a| a.split(',').any(|x| x.trim().split('/').next() == Some(ip)))) {
+                return Err(format!("{ip} is already used by another peer"));
+            }
+            let own = current.run(&Cmd::new("/ip/address/print").proplist(&["address"]).query("interface", &ifn))?;
+            if let Some(a) = own.iter().filter_map(|r| r.get("address")).find(|a| a.contains('/')) {
+                let bits = a.split('/').nth(1).unwrap_or("32");
+                if crate::intents::vpn::network(&format!("{ip}/{bits}")) != crate::intents::vpn::network(a) || a.split('/').next() == Some(ip) {
+                    return Err(format!("{ip} is not a free address in {ifn}'s subnet {}", crate::intents::vpn::network(a)));
+                }
+            }
             let c = format!("tik:wg:{key}");
             let ops = vec![Op::add("/interface/wireguard/peers", vec![("interface", ifn.clone()), ("name", name.clone()), ("public-key", key), ("allowed-address", allowed.clone()), ("comment", c.clone())])];
             p(format!("Add WireGuard peer {name} ({allowed}) on {ifn}"), Risk::Medium, ops, vec![Op::on("/interface/wireguard/peers", "remove", "comment", &c, vec![])])
@@ -517,6 +534,7 @@ pub const AREAS: &[Area] = &[
     crate::intents::ports::compile,
     crate::intents::vpn::compile,
     crate::intents::routing::compile,
+    crate::intents::dns::compile,
     crate::intents::users::compile,
     crate::intents::cmr::compile,
     crate::intents::switchmode::compile,
