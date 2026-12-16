@@ -13,7 +13,7 @@ Clean-room: we copy the behaviour, never the assets.
 **Backing:** `ROS` = RouterOS API on the router · `CMR` = MikroTik CMR server · `tik` = our own logic/DB · `✗` = nothing can back it
 
 <!-- progress:start -->
-**Progress:** 133 ✅ · 128 🟨 · 0 🎨 · 5 ⬜ · 17 ➖ (283 items, 50% done) · 128 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
+**Progress:** 133 ✅ · 128 🟨 · 0 🎨 · 56 ⬜ · 18 ➖ (335 items, 42% done) · 128 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
 <!-- progress:end -->
 
 ---
@@ -362,6 +362,66 @@ Already covered elsewhere: Topology Spotlight (10.6) → Topology · Device Supe
 | 10.6 | Multicast Suppressor, Link Debounce (10.5), AP name broadcasting (10.1) | ✗ UniFi device firmware features with no RouterOS setting | – | ➖ |
 | 10.4 | 4G/5G radio telemetry and LEO satellite RF view (10.1) | ✗ needs cellular/satellite hardware we don't target | – | ➖ |
 | 10.1 | Gateway high availability (shadow gateway) | ✗ see Shadow mode above | – | ➖ |
+
+## Gaps from the December 2026 audit
+UniFi Network 10.x–11.1 features (and its companion apps) that had no row above, from a feature-by-feature check on
+2026-12-16. Most sources were search summaries of help.ui.com and blog.ui.com, so check a row against the UniFi docs
+before building it. Each row names the RouterOS feature that could back it.
+
+| Area | Feature | Backing | Phase | Status |
+|---|---|---|---|---|
+| Radios / WiFi monitoring | Time Machine for Wi-Fi radios: history of each radio's channel, width, tx power, noise and client count, with a time slider (10.6). Topology and port history exist; radio history does not. | tik history on ROS `/interface/wifi` or `/interface/wireless` monitor + reg-table | 3 | ⬜ |
+| Dashboard | WiFi Doctor (10.1): checks the Wi-Fi config for problems (2.4 GHz at 40 MHz, mixed WPA modes, a radio on a DFS channel with no fallback, overlapping channels, low minimum rate) and offers fixes through Safe apply. The current insights cover band flapping only. | tik on ROS wifi/wireless config | 3 | ⬜ |
+| Ports | SFP/transceiver details: module vendor, part number, wavelength, temperature, rx/tx optical power, with alerts on low rx power | ROS `/interface/ethernet/monitor` `sfp-*` fields | 2 | ⬜ |
+| Ports | Cable test: cable diagnostics per copper port (pair status and fault distance) | ROS `/interface/ethernet/cable-test` (hardware dependent; check which policy it needs, likely `test` and not `write`) | 3 | ⬜ |
+| Ports | Jumbo frames and flow control (global switch settings, can be overridden per switch) | ROS `/interface/ethernet` `mtu`/`l2mtu`, `rx-flow-control`/`tx-flow-control` | 4 | ⬜ |
+| Networks | Rogue DHCP server detection and DHCP Guarding: alert when an unknown DHCP server answers, and block DHCP offers except from trusted ports | ROS `/ip/dhcp-server/alert` (detect, `valid-server`) + bridge `dhcp-snooping=yes` with `trusted=yes` on uplinks (block) | 3 | ⬜ |
+| Client Devices | IP conflict detection: "multiple devices are using the same IP" (one IP seen with two MACs, or a static address inside the DHCP pool) | tik on ROS ARP + leases over time; ROS `/ip/dhcp-server` `conflict-detection` | 2 | ⬜ |
+| Client Devices | Lock client to AP: pin a Wi-Fi client to one access point | ROS wifi/wireless access-list: accept the MAC on that AP's interface, reject it everywhere else (CAPsMAN/CMR for remote APs) | 4 | ⬜ |
+| WiFi settings | Multicast to Unicast ("Multicast Enhancement") per SSID | ROS legacy `wireless` `multicast-helper=full`; on the `wifi` package, check whether there is an equivalent | 4 | ⬜ |
+| WiFi settings | Minimum data rate per band (raises the basic rate, drops legacy 802.11b, makes clients roam earlier) | ROS legacy `basic-rates-*`/`supported-rates-*`; the `wifi` package has much less rate control (check) | 4 | ⬜ |
+| WiFi settings | PMF (802.11w): Protected Management Frames, set to required, optional or off | ROS legacy security-profile `management-protection`; `wifi` `security.management-protection` | 3 | ⬜ |
+| WiFi settings | DTIM period and group rekey interval | ROS `wifi` `configuration.dtim-period`, `security.group-key-update`; legacy `group-key-update` (check DTIM on legacy) | 4 | ⬜ |
+| WiFi settings | Proxy ARP (the AP answers ARP for its clients) and UAPSD | ✗ mostly: ROS `arp=proxy-arp` is per interface at L3 and does not do the same thing; I found no UAPSD knob | – | ➖ |
+| WiFi settings | Minimum RSSI per SSID or radio: disconnect clients below a signal level. Today it is only used inside the 2.4 GHz fix. | ROS access-list `signal-range` (+ `allow-signal-out-of-range`) | 3 | ⬜ |
+| WiFi settings | WPA2/WPA3-Enterprise SSID with a RADIUS-assigned VLAN (802.1X Wi-Fi). Today RADIUS appears only under Passpoint and Profiles. | ROS `wifi` `security.authentication-types=wpa2-eap,wpa3-eap` + `/interface/wifi/aaa`; legacy `eap-methods=passthrough`; VLAN from RADIUS attributes | 4 | ⬜ |
+| WiFi settings | Wireless meshing / wireless uplink between APs | ROS `wifi` station-bridge/WDS, legacy `station-bridge`/`wds`; CAPsMAN over a wireless backhaul | 4 | ⬜ |
+| Alarm Manager | More alarm triggers: rogue DHCP, IP conflict, loop detected, PoE overload/fault, STP topology change, VPN user connected/disconnected, admin sign-in from a new address, firmware available, rogue AP using our SSID. Tracked today: device offline, WAN down, new client, CPU/RAM. | ROS `/ip/dhcp-server/alert`, ethernet `loop-protect` status, `/interface/ethernet/poe` status, bridge/STP log topics, `/ppp/active`, wireless scan (rogue AP) | 2 | ⬜ |
+| Alarm Manager | Rogue AP detection: an unknown AP broadcasting our SSID or spoofing our BSSID | ROS legacy `/interface/wireless/snooper` or a scheduled `scan` (a scan disconnects clients, so it must be opt-in) | 4 | ⬜ |
+| System Log / Events | Traffic logging per firewall or zone rule (CyberSecure → Traffic Logging), shown in Events and sent to SIEM | ROS filter `log=yes` + `log-prefix=tik-…`, logging action → remote syslog | 3 | ⬜ |
+| System Log / Events | tikontrol's own admin activity log sent to SIEM/syslog (sign-ins and Safe apply changes). The remote syslog row covers the router only. | tik (syslog/RFC 5424 over TLS) | 3 | ⬜ |
+| Networks | VLAN-only network (no router IP and no DHCP: the gateway is another device, or the VLAN is L2 only) | ROS bridge VLAN entry + `/interface/vlan` without `/ip/address` | 3 | ⬜ |
+| Networks | DHCP relay to an external DHCP server per network | ROS `/ip/dhcp-relay` | 4 | ⬜ |
+| Networks | Ping conflict detection before handing out a lease | ROS `/ip/dhcp-server` `conflict-detection=yes` | 3 | ⬜ |
+| Networks | Router as NTP server, handed out over DHCP | ROS `/system/ntp/server` + dhcp-server network `ntp-server` | 3 | ⬜ |
+| Networks | Internet access on/off per network (an isolated IoT or camera network with no WAN). Inter-VLAN isolation is tracked; WAN access is not. | ROS filter forward `out-interface-list=WAN` drop for that network | 3 | ⬜ |
+| Internet (WAN) | IGMP proxy for ISP IPTV (common with European ISPs) | ROS `/routing/igmp-proxy` (upstream = WAN or IPTV VLAN) | 4 | ⬜ |
+| Internet (WAN) | WAN MAC address clone | ROS `/interface/ethernet set mac-address=` | 3 | ⬜ |
+| Internet (WAN) | DHCP client options for the ISP: option 60 vendor class, 61 client-id, 77 user class, often with 802.1p CoS on the WAN VLAN (some EU fibre ISPs require them) | ROS `/ip/dhcp-client/option` + `dhcp-options=`; CoS via bridge filter or mangle `set-priority` on the WAN VLAN | 4 | ⬜ |
+| Internet (WAN) | Custom WAN SLA probes: target hosts, interval and loss/latency thresholds per WAN. The failover row uses netwatch/check-gateway, but the probes can't be configured. | ROS `/tool/netwatch` (icmp/tcp probes with thresholds) + route distance switch | 3 | ⬜ |
+| Internet (WAN) | Load-balancing weights per WAN, with sessions kept on one WAN | ROS PCC mangle (`per-connection-classifier` with weighted buckets) + routing marks. The ECMP row has no weights. | 4 | ⬜ |
+| Internet (WAN) | PPPoE MTU and MSS clamping | ROS pppoe-client `max-mtu`/`max-mru`, ppp profile `change-tcp-mss`, or mangle `change-mss` | 3 | ⬜ |
+| Internet (WAN) | Third-party Dynamic DNS (Cloudflare, DuckDNS, No-IP, dyndns2). `/ip/cloud` only gives `*.sn.mynetname.net`. | ✗ no native client: tik server update (token sealed like router credentials) or a ROS script + `/tool/fetch` (that puts the token on the router) | 3 | ⬜ |
+| Routing | Custom NAT rules page (source NAT/masquerade per network, 1:1 NAT, hairpin/NAT loopback for port forwards) | ROS `/ip/firewall/nat` srcnat/masquerade, `netmap`, hairpin srcnat | 3 | ⬜ |
+| Routing | DNS policies beyond A records: CNAME, MX, TXT, SRV and Forward Domain (conditional forwarding). Local DNS records are tracked, but only for hosts. | ROS `/ip/dns/static` `type=CNAME | MX | ⬜ |
+| Routing | Domain-based policy routes (UniFi Traffic Routes by domain: "send netflix.com over WAN2/VPN") | ROS `/ip/dns/static type=FWD address-list=` (7.x) fills an address-list → mangle `routing-mark`. Routing rules can't match address-lists, but mangle can. | 3 | ⬜ |
+| VPN | Kill switch for VPN-client policy routes: selected clients lose internet when the tunnel is down instead of falling back to the WAN | ROS routing table with only the tunnel route + `blackhole` default at a higher distance | 3 | ⬜ |
+| VPN | Teleport-style invites: a one-time link that expires (UniFi: 24 h, one device) and gives a new device its VPN profile, opened in the companion app or the OS VPN client | tik (expiring one-time WireGuard peer download) · ROS BTH users (`/ip/cloud/back-to-home-user`, 7.14+; check whether they expire) | 3 | ⬜ |
+| VPN | OpenVPN site-to-site (only WireGuard and IPsec are tracked) | ROS ovpn-server + ovpn-client with certificates | 4 | ⬜ |
+| VPN | Site Magic: automatic mesh of site-to-site tunnels between all of the user's sites, with subnets exchanged automatically | tik across sites → ROS WireGuard + routes per site (Supernets already prevent overlaps) | 4 | ⬜ |
+| Security / CyberSecure | Enforce SafeSearch / YouTube Restricted Mode for a network or client group | ROS `/ip/dns/static` CNAME (or FWD) to forcesafesearch.google.com, strict.bing.com, restrict(moderate).youtube.com, safe.duckduckgo.com | 3 | ⬜ |
+| Security / CyberSecure | Force local DNS / stop DNS bypass: redirect port 53, block DoT 853 and known DoH resolvers, so ad blocking and content filtering can't be skipped. The current row says it is bypassable. | ROS dst-nat `dst-port=53 to router`, filter 853, address-list of DoH endpoints | 3 | ⬜ |
+| Profiles | Granular and custom admin roles: per-site access, View Only vs Site Admin vs custom permission sets, hotspot operator. tikontrol has only `admin` and `viewer` (`src/server/src/admins.rs`). | tik | 3 | ⬜ |
+| Control plane / System | MFA for sign-in (TOTP and/or WebAuthn passkeys). UniFi requires MFA for cloud accounts and offers it for local ones. tikontrol has password-only local admins. | tik | 2 | ⬜ |
+| Control plane / System | Off-router backup copies with retention: keep N automatic backups off the router (UniFi: cloud or other console). tikontrol keeps `.rsc` exports; full `.backup` files stay on the router. | tik pulls an encrypted `.backup` (`/system/backup save encryption=aes-sha256 password=`); `/file/read` needs `ftp`, so the writer would need it (least-privilege trade-off) | 3 | ⬜ |
+| Control plane / System | UI language / localisation (UniFi ships many languages; the owner asked for European users) | tik i18n | 3 | ⬜ |
+| Hotspot / Guest portal | Pre-authorization access (walled garden): hosts and subnets reachable before login | ROS `/ip/hotspot/walled-garden`, `/ip/hotspot/walled-garden/ip` | 4 | ⬜ |
+| Hotspot / Guest portal | RADIUS and external-portal authentication for guests | ROS hotspot profile `use-radius=yes`, `/radius service=hotspot`; external portal through a custom `login.html` redirect | 4 | ⬜ |
+| Hotspot / Guest portal | Data quota and rate limit per voucher (the voucher row covers create, print and expiry only) | ROS User Manager `/user-manager/limitation` `transfer-limit`, `rate-limit-*`, linked to profiles | 4 | ⬜ |
+| Hotspot / Guest portal | Portal extras: logo/background image, several languages, redirect URL after login, HTTPS portal certificate | ROS hotspot html dir + profile `login-by=https` `ssl-certificate=` | 4 | ⬜ |
+| Platform | Companion app for every device (WiFiman / Identity Endpoint style): finds tikontrol and MikroTik routers on the LAN (MNDP), imports a VPN profile in one tap (WireGuard/BTH), runs a LAN and internet speed test, shows the current AP, band and signal. A WiFiman row exists only as ➖. | tik (PWA first; native shells optional) · ROS `/ip/neighbor`, `/tool/bandwidth-server` (btest) or a tik HTTPS speed endpoint | 4 | ⬜ |
+| Platform | Wi-Fi and VPN provisioning profiles: an Apple `.mobileconfig`, Android/Windows Wi-Fi profiles and a WireGuard tunnel in one download per device (Identity Endpoint pushes Wi-Fi and VPN) | tik generates profiles in the browser; secrets never stored | 4 | ⬜ |
+| Dashboard | Scheduled speed tests (daily/weekly with history and an alert below a threshold). The speed test row covers runs on demand. | tik server scheduler (opt-in, outbound) | 3 | ⬜ |
 
 ## Themes
 Not a UniFi feature: this is our own addition. Light or dark, the colour theme and the design theme are three separate choices. Themes are sets of CSS variables, so they need no router support.
