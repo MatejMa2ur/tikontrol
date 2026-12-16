@@ -766,7 +766,9 @@ fn grants_access(v: &Value) -> bool {
         // forwarding a domain hands that server the say over where those names point, so it is refused too
         Value::Object(m) => {
             let fwd = m.get("kind").and_then(Value::as_str) == Some("dns-policy") && m.get("type").and_then(Value::as_str).is_some_and(|t| t.trim().eq_ignore_ascii_case("fwd"));
-            fwd || m.get("kind").and_then(Value::as_str).is_some_and(|k| ACCESS_KINDS.contains(&k)) || m.values().any(grants_access)
+            // widening a VPN device's access grants access; narrowing it to internet only takes access away
+            let widen = m.get("kind").and_then(Value::as_str) == Some("wireguard-peer-access") && m.get("internet_only").and_then(Value::as_bool) != Some(true);
+            fwd || widen || m.get("kind").and_then(Value::as_str).is_some_and(|k| ACCESS_KINDS.contains(&k)) || m.values().any(grants_access)
         }
         Value::Array(a) => a.iter().any(grants_access),
         _ => false,
@@ -1060,6 +1062,8 @@ mod tests {
         assert!(!grants_access(&json!({ "kind": "remove-wireguard-peer", "public_key": k })), "taking access away stays allowed");
         assert!(grants_access(&json!({ "kind": "batch", "title": "t", "intents": [{ "kind": "dns-policy", "name": "com", "type": "fwd", "value": "10.0.0.9" }] })));
         assert!(!grants_access(&json!({ "kind": "dns-policy", "name": "nas.lan", "type": "CNAME", "value": "files.lan" })));
+        assert!(grants_access(&json!({ "kind": "wireguard-peer-access", "public_key": k, "internet_only": false })));
+        assert!(!grants_access(&json!({ "kind": "wireguard-peer-access", "public_key": k, "internet_only": true })));
     }
 
     #[test]

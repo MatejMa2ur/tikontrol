@@ -34,6 +34,8 @@ enum V {
     },
     RemoveWireguardPeer { public_key: String },
     WireguardPeerEnabled { public_key: String, enabled: bool },
+    /// Switch an existing device between "internet only" and full access (its `tik:wgnet:<key>` firewall rules).
+    WireguardPeerAccess { public_key: String, internet_only: bool },
     BackToHome { enabled: bool },
     /// `server`: "l2tp" or "ovpn"; `name` picks one OpenVPN server on RouterOS versions that have several.
     /// For L2TP, enabling also sets `use-ipsec=required`; `ipsec_secret` (the pre-shared key) is needed
@@ -114,7 +116,7 @@ fn default_profile() -> String {
     "default-encryption".into()
 }
 
-const KINDS: &[&str] = &["wireguard-server", "remove-wireguard-peer", "wireguard-peer-enabled", "back-to-home", "vpn-server", "wireguard-client", "site-to-site", "vpn-user", "remove-vpn-user", "ovpn-certificates", "ovpn-server-certificate", "export-ovpn-ca"];
+const KINDS: &[&str] = &["wireguard-server", "remove-wireguard-peer", "wireguard-peer-enabled", "wireguard-peer-access", "back-to-home", "vpn-server", "wireguard-client", "site-to-site", "vpn-user", "remove-vpn-user", "ovpn-certificates", "ovpn-server-certificate", "export-ovpn-ca"];
 
 pub fn compile(v: &Value, r: &mut dyn Router) -> Option<Result<Plan, String>> {
     let kind = v.get("kind")?.as_str()?;
@@ -158,18 +160,19 @@ pub fn internet_only_tag(key: &str) -> String {
     format!("tik:wgnet:{key}")
 }
 
-/// "Internet only" for one VPN device: it may ask the router for DNS, nothing else on the router, and reach no LAN
-/// network (other VPN devices included, since the tunnel is on the LAN list). Each rule goes above the first rule of
+/// "Internet only" for one VPN device: it may ask the router for DNS, nothing else on the router, and forward only
+/// out of the WAN list, so it reaches no LAN, VLAN, tunnel or other VPN device. Each rule goes above the first rule of
 /// its chain, so an earlier accept (defconf's established/related, or an accept for the LAN list) can't let a new
-/// connection through first; replies to connections the device made still pass.
+/// connection through first; replies to connections the device made still pass. The rules match the device's VPN
+/// address, which WireGuard's cryptokey routing ties to its key.
 pub fn internet_only_ops(r: &mut dyn Router, ip: Ipv4Addr, key: &str) -> Result<Vec<Op>, String> {
     let lists = r.run(&Cmd::new("/interface/list/print").proplist(&["name"]))?;
-    if !lists.iter().any(|x| x.get("name").map(String::as_str) == Some("LAN")) {
-        return Err("internet only needs the LAN interface list, which this router doesn't have".into());
+    if !lists.iter().any(|x| x.get("name").map(String::as_str) == Some("WAN")) {
+        return Err("internet only needs the WAN interface list, which this router doesn't have".into());
     }
     let (tag, src) = (internet_only_tag(key), ip.to_string());
     // the anchor is never one of this device's own rules: when an undo re-adds them, those are gone
-    let rows = r.run(&Cmd::new(&format!("{FILTER}/print")).proplist(&["chain", "comment"]))?;
+    let rows = r.run(&Cmd::new(&format!("{FILTER}/print")).proplist(&[".id", "chain", "comment"]))?;
     let first = |chain: &str| rows.iter().find(|x| x.get("chain").map(String::as_str) == Some(chain) && x.get("comment") != Some(&tag)).and_then(|x| x.get(".id").cloned());
     let rule = |chain: &str, rest: &[(&'static str, &str)]| {
         let mut a: Vec<(&'static str, String)> = vec![("chain", chain.to_string()), ("src-address", src.clone())];
@@ -184,7 +187,9 @@ pub fn internet_only_ops(r: &mut dyn Router, ip: Ipv4Addr, key: &str) -> Result<
         rule("input", &[("protocol", "udp"), ("dst-port", "53"), ("action", "accept")]),
         rule("input", &[("protocol", "tcp"), ("dst-port", "53"), ("action", "accept")]),
         rule("input", &[("action", "drop")]),
-        rule("forward", &[("out-interface-list", "LAN"), ("action", "drop")]),
+        // allow the way out and drop the rest, so VLANs, tunnels and containers outside the LAN list stay closed too
+        rule("forward", &[("out-interface-list", "WAN"), ("action", "accept")]),
+        rule("forward", &[("action", "drop")]),
     ])
 }
 
@@ -291,7 +296,7 @@ fn build(x: V, r: &mut dyn Router) -> Result<Plan, String> {
             back.push(("public-key", key.clone()));
             let who = old.get("name").cloned().unwrap_or_else(|| key[..8].to_string());
             let mut ops = vec![Op::on(PEERS, "remove", "public-key", &key, vec![])];
-            let mut undo = vec![Op::add(PEERS, back)];
+            let mut undo = vec![];
             // its "internet only" rules go with it: a device that later gets the same address must not inherit them
             let tag = internet_only_tag(&key);
             if !r.run(&Cmd::new(&format!("{FILTER}/print")).proplist(&["chain"]).query("comment", &tag))?.is_empty() {
@@ -299,8 +304,32 @@ fn build(x: V, r: &mut dyn Router) -> Result<Plan, String> {
                 ops.push(Op::on(FILTER, "remove", "comment", &tag, vec![]));
                 undo.extend(internet_only_ops(r, ip, &key)?);
             }
+            // the rules come back before the device can connect again
+            undo.push(Op::add(PEERS, back));
             let mut p = plan(format!("Remove WireGuard peer {who}"), Risk::Medium, ops, undo);
             p.warnings.push("The device can't connect any more. If it used a preshared key, an automatic revert restores the peer without it.".into());
+            Ok(p)
+        }
+        V::WireguardPeerAccess { public_key, internet_only } => {
+            let key = wg_key(&public_key)?;
+            let old = peer(r, &key)?;
+            let who = old.get("name").cloned().unwrap_or_else(|| key[..8].to_string());
+            let tag = internet_only_tag(&key);
+            let has = !r.run(&Cmd::new(&format!("{FILTER}/print")).proplist(&["chain"]).query("comment", &tag))?.is_empty();
+            if has == internet_only {
+                return Err(format!("{who} is already {}", if internet_only { "internet only" } else { "allowed everywhere" }));
+            }
+            let ip = old.get("allowed-address").and_then(|a| a.split('/').next()).and_then(|a| a.parse::<Ipv4Addr>().ok()).ok_or("the device's VPN address can't be read")?;
+            let rules = internet_only_ops(r, ip, &key)?;
+            let remove = vec![Op::on(FILTER, "remove", "comment", &tag, vec![])];
+            let mut p = if internet_only {
+                plan(format!("{who}: internet only"), Risk::Medium, rules, remove)
+            } else {
+                plan(format!("{who}: home network and internet"), Risk::Medium, remove, rules)
+            };
+            if !internet_only {
+                p.warnings.push(format!("{who} gets the same access as a device on the LAN, including the router's management."));
+            }
             Ok(p)
         }
         V::WireguardPeerEnabled { public_key, enabled } => {
@@ -624,27 +653,47 @@ mod tests {
         f.answers.insert("/ip/firewall/filter/print".into(), Ok(vec![row(&[(".id", "*3"), ("chain", "forward")]), row(&[(".id", "*1"), ("chain", "input")])]));
         let p = compile_value(&json!({"kind": "wireguard-peer", "interface": "wg-tik", "name": "Guest", "public_key": K, "allowed_address": "10.66.0.20/32", "internet_only": true}), &mut f).unwrap();
         let tag = format!("tik:wgnet:{K}");
-        assert_eq!(p.cli()[..4], [
+        assert_eq!(p.cli()[..5], [
             format!(r#"/ip/firewall/filter/add chain=input src-address=10.66.0.20 protocol=udp dst-port=53 action=accept comment="{tag}" place-before=*1"#),
             format!(r#"/ip/firewall/filter/add chain=input src-address=10.66.0.20 protocol=tcp dst-port=53 action=accept comment="{tag}" place-before=*1"#),
             format!(r#"/ip/firewall/filter/add chain=input src-address=10.66.0.20 action=drop comment="{tag}" place-before=*1"#),
-            format!(r#"/ip/firewall/filter/add chain=forward src-address=10.66.0.20 out-interface-list=LAN action=drop comment="{tag}" place-before=*3"#),
+            format!(r#"/ip/firewall/filter/add chain=forward src-address=10.66.0.20 out-interface-list=WAN action=accept comment="{tag}" place-before=*3"#),
+            format!(r#"/ip/firewall/filter/add chain=forward src-address=10.66.0.20 action=drop comment="{tag}" place-before=*3"#),
         ]);
-        assert!(p.cli()[4].starts_with("/interface/wireguard/peers/add"), "the peer comes after its rules");
+        assert!(p.cli()[5].starts_with("/interface/wireguard/peers/add"), "the peer comes after its rules");
         assert!(p.undo_cli().iter().any(|c| c == &format!(r#"/ip/firewall/filter/remove [find comment="{tag}"]"#)));
-        // no LAN list: refused rather than half-done
-        f.answers.insert("/interface/list/print".into(), Ok(vec![row(&[("name", "WAN")])]));
-        assert!(compile_value(&json!({"kind": "wireguard-peer", "interface": "wg-tik", "name": "Guest", "public_key": K, "allowed_address": "10.66.0.20/32", "internet_only": true}), &mut f).is_err());
-        // removing the peer removes its rules, and undo puts both back
+        // no WAN list: refused rather than half-done
         f.answers.insert("/interface/list/print".into(), Ok(vec![row(&[("name", "LAN")])]));
+        assert!(compile_value(&json!({"kind": "wireguard-peer", "interface": "wg-tik", "name": "Guest", "public_key": K, "allowed_address": "10.66.0.20/32", "internet_only": true}), &mut f).is_err());
+        // removing the peer removes its rules, and undo puts both back, rules first
+        f.answers.insert("/interface/list/print".into(), Ok(vec![row(&[("name", "WAN")])]));
         f.answers.insert("/interface/wireguard/peers/print".into(), Ok(vec![row(&[("interface", "wg-tik"), ("name", "Guest"), ("allowed-address", "10.66.0.20/32")])]));
         let rm = compile_value(&json!({"kind": "remove-wireguard-peer", "public_key": K}), &mut f).unwrap();
         assert!(rm.cli().iter().any(|c| c == &format!(r#"/ip/firewall/filter/remove [find comment="{tag}"]"#)), "{:?}", rm.cli());
-        assert_eq!(rm.undo_cli().iter().filter(|c| c.contains(&tag)).count(), 4);
+        assert_eq!(rm.undo_cli().iter().filter(|c| c.contains(&tag)).count(), 5);
+        assert!(rm.undo_cli().last().unwrap().starts_with("/interface/wireguard/peers/add"), "{:?}", rm.undo_cli());
         // with the device's own rules on top, the undo anchors below them, on the first rule that stays
         f.answers.insert("/ip/firewall/filter/print".into(), Ok(vec![row(&[(".id", "*9"), ("chain", "input"), ("comment", &tag)]), row(&[(".id", "*1"), ("chain", "input")]), row(&[(".id", "*3"), ("chain", "forward")])]));
         let rm = compile_value(&json!({"kind": "remove-wireguard-peer", "public_key": K}), &mut f).unwrap();
         assert!(rm.undo_cli().iter().filter(|c| c.contains("chain=input")).all(|c| c.ends_with("place-before=*1")), "{:?}", rm.undo_cli());
+    }
+
+    #[test]
+    fn an_existing_device_switches_access_level_both_ways() {
+        let mut f = Fake::default();
+        let tag = format!("tik:wgnet:{K}");
+        f.answers.insert("/interface/list/print".into(), Ok(vec![row(&[("name", "WAN")])]));
+        f.answers.insert("/interface/wireguard/peers/print".into(), Ok(vec![row(&[("interface", "wg-tik"), ("name", "Tablet"), ("allowed-address", "10.66.0.30/32")])]));
+        let to_net = compile_value(&json!({"kind": "wireguard-peer-access", "public_key": K, "internet_only": true}), &mut f).unwrap();
+        assert_eq!(to_net.cli().len(), 5);
+        assert_eq!(to_net.undo_cli(), [format!(r#"/ip/firewall/filter/remove [find comment="{tag}"]"#)]);
+        assert!(compile_value(&json!({"kind": "wireguard-peer-access", "public_key": K, "internet_only": false}), &mut f).is_err(), "already full");
+        f.answers.insert("/ip/firewall/filter/print".into(), Ok(vec![row(&[(".id", "*9"), ("chain", "input"), ("comment", &tag)]), row(&[(".id", "*1"), ("chain", "input")])]));
+        let to_full = compile_value(&json!({"kind": "wireguard-peer-access", "public_key": K, "internet_only": false}), &mut f).unwrap();
+        assert_eq!(to_full.cli(), [format!(r#"/ip/firewall/filter/remove [find comment="{tag}"]"#)]);
+        assert_eq!(to_full.undo_cli().len(), 5);
+        assert!(!to_full.warnings.is_empty());
+        assert!(compile_value(&json!({"kind": "wireguard-peer-access", "public_key": K, "internet_only": true}), &mut f).is_err(), "already internet only");
     }
 
     #[test]
