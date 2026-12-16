@@ -8,7 +8,7 @@
   import { api } from '../lib/backend'
   import { groupByNeighbor } from '../lib/topology'
   import { drops24h, type PortEv } from '../lib/porthistory'
-  import { APPLIANCE_KINDS, applianceProblem, blastRadius, buildTwin, groupUnits, type Appliance, type Cable, type Unit } from '../lib/twin'
+  import { APPLIANCE_KINDS, applianceProblem, blastRadius, buildTwin, groupUnits, macOf, type Appliance, type Cable, type Unit } from '../lib/twin'
   import Icon from '../lib/Icon.svelte'
   import Modal from '../lib/ui/Modal.svelte'
   import Field from '../lib/ui/Field.svelte'
@@ -32,7 +32,7 @@
   // clients each unit serves directly: neighbours get the ones behind their port, appliances on a port with no
   // neighbour take that port's wired clients, the router keeps the rest (its own ports and Wi-Fi)
   const clientsOn = $derived.by(() => {
-    const g = groupByNeighbor(clients.filter((c) => c.online), neighbors)
+    const g = groupByNeighbor(clients.filter((c) => c.online), neighbors.filter((n) => macOf(n))) // same MAC rule as the drawing
     const out: Record<string, number> = {}
     for (const d of g.devices) out[d.id] = d.clients.length
     let direct = g.direct
@@ -96,15 +96,18 @@
     return { d: `M${a[0]} ${a[1]} v9 H${gx} V${b[1] + 9} H${b[0]} V${b[1]}`, lane: `M${gx} ${a[1] + 9} V${b[1] + 9}` }
   }
   const slow = (c: Cable) => /^(10|100)Mbps/.test(c.speed ?? '')
-  const cableState = (c: Cable) => (!c.up ? 'down' : slow(c) || (c.b.unit === 'router' ? drops[c.b.port ?? ''] : drops[c.a.port ?? '']) ? 'warn' : 'ok')
+  // drops are counted per port of this router: only a cable with this router at one end has them
+  const routerPort = (c: Cable) => (c.a.unit === 'router' ? c.a.port : c.b.unit === 'router' ? c.b.port : undefined)
+  const dropsOf = (c: Cable) => { const p = routerPort(c); return p && Object.hasOwn(drops, p) ? drops[p] : 0 }
+  const cableState = (c: Cable) => (c.up === false ? 'down' : c.up === undefined ? 'unknown' : slow(c) || dropsOf(c) ? 'warn' : 'ok')
+  const linkText = (c: Cable) => (c.up === undefined ? 'not visible to tikontrol' : c.up ? 'up' : 'down')
 
   // ---- health per unit ----
   const memPct = $derived(live.mem ?? Math.round((1 - router.memFree / router.memTotal) * 100))
   const unitState = (u: Unit): 'ok' | 'warn' | 'down' | 'unknown' => {
     if (u.id === 'router') return live.cpu > 85 || memPct > 90 ? 'warn' : 'ok'
     const c = twin.cables.find((x) => x.b.unit === u.id || x.a.unit === u.id && x.b.unit === 'router')
-    if (!u.managed) return c ? (c.up ? 'ok' : 'down') : 'unknown'
-    return !c ? 'unknown' : c.up ? 'ok' : 'down'
+    return !c || c.up === undefined ? 'unknown' : c.up ? 'ok' : 'down'
   }
   const poeWatts = poeMon.reduce((s, m) => s + (Number(m['poe-out-power']) || 0), 0)
   const poeOn = poeMon.filter((m) => m['poe-out-status'] === 'powered-on').length
@@ -127,7 +130,7 @@
     const i = ids.indexOf(id), j = i + by
     if (i < 0 || j < 0 || j >= ids.length) return
     ;[ids[i], ids[j]] = [ids[j], ids[i]]
-    prefs.twin = { ...prefs.twin, order: ids }
+    prefs.twin = { ...prefs.twin, order: ids.slice(0, 128) } // the server keeps at most 128; the rest fall back to their role
     grouped = false // a hand-made order only shows without grouping
   }
   let edit = $state<(Appliance & { isNew: boolean }) | null>(null)
@@ -143,7 +146,7 @@
     edit = null
   }
   function removeAppliance(id: string) {
-    prefs.twin = { order: prefs.twin.order.filter((o) => o !== `ap:${id}`), appliances: prefs.twin.appliances.filter((a) => a.id !== id) }
+    prefs.twin = { ...prefs.twin, order: prefs.twin.order.filter((o) => o !== `ap:${id}`), appliances: prefs.twin.appliances.filter((a) => a.id !== id) }
     sel = null
   }
   const KIND_LABEL: Record<string, string> = { modem: 'Modem / ISP box', switch: 'Unmanaged switch', patch: 'Patch panel', nas: 'NAS / storage', server: 'Server', ups: 'UPS', pdu: 'Power strip / PDU', other: 'Other' }
@@ -154,7 +157,7 @@
 <div class="twin">
   <div class="rackwrap card">
     <div class="row between wrap toolbar">
-      <div class="row small muted"><span><b>{twin.units.length}</b> units</span><span><b>{twin.cables.length}</b> cables</span><span><b>{twin.cables.filter((c) => !c.up).length}</b> down</span></div>
+      <div class="row small muted"><span><b>{twin.units.length}</b> units</span><span><b>{twin.cables.length}</b> cables</span><span><b>{twin.cables.filter((c) => c.up === false).length}</b> down</span></div>
       <div class="row">
         <div class="seg" role="group" aria-label="Rack width"><button class:on={narrow === false} aria-pressed={!narrow} onclick={() => setWidth('19')}>19-inch</button><button class:on={narrow} aria-pressed={narrow} onclick={() => setWidth('10')}>10-inch</button></div>
         <span class="tg"><Toggle bind:checked={grouped} label="Group by role" /> <span aria-hidden="true">Group by role</span></span>
@@ -191,7 +194,7 @@
           {#if path}
             {@const s = cableState(c)}
             <g class="cable {s}" class:inferred={c.inferred} class:sel={selCable?.id === c.id} class:dim={blast && result && !(hit.has(c.b.unit))}
-              role="button" tabindex="0" aria-pressed={selCable?.id === c.id} aria-label="Cable {nameOf(c.a.unit)}{c.a.port ? ` ${c.a.port}` : ''} to {nameOf(c.b.unit)}{c.b.port ? ` ${c.b.port}` : ''}: {c.up ? 'up' : 'down'}{c.speed ? `, ${c.speed}` : ''}"
+              role="button" tabindex="0" aria-pressed={selCable?.id === c.id} aria-label="Cable {nameOf(c.a.unit)}{c.a.port ? ` ${c.a.port}` : ''} to {nameOf(c.b.unit)}{c.b.port ? ` ${c.b.port}` : ''}: {linkText(c)}{cableState(c) === 'warn' ? (slow(c) ? ', slow' : ', dropped in the last 24 hours') : ''}{c.speed ? `, ${c.speed}` : ''}"
               onclick={() => pick({ cable: c.id })} onkeydown={(e) => keyed(e, { cable: c.id })}>
               <path d={path.d} class="wire" /><path d={path.lane} class="hitbox" />
             </g>
@@ -199,7 +202,7 @@
         {/each}
       </svg>
     </div>
-    <div class="legend row small muted"><span><i class="ln ok"></i> Link up</span><span><i class="ln warn"></i> Slow or dropped in 24 h</span><span><i class="ln down"></i> Down</span><span><i class="ln inferred"></i> Inferred (behind another device)</span><span><span class="sq"></span> Read by tikontrol</span><span><span class="sq app"></span> Placed by hand</span></div>
+    <div class="legend row small muted"><span><i class="ln ok"></i> Link up</span><span><i class="ln warn"></i> Slow or dropped in 24 h</span><span><i class="ln down"></i> Down</span><span><i class="ln unknown"></i> Link not visible</span><span><i class="ln inferred"></i> Inferred (behind another device)</span><span><span class="sq"></span> Read by tikontrol</span><span><span class="sq app"></span> Placed by hand</span></div>
   </div>
 
   <aside class="card side" aria-live="polite">
@@ -260,13 +263,13 @@
       <div class="row between"><h3>Cable</h3><button class="btn ghost" onclick={() => (sel = null)} aria-label="Close details"><Icon name="close" size={14} /></button></div>
       <p class="small">{nameOf(c.a.unit)}{c.a.port ? ` · ${c.a.port}` : ''} → {nameOf(c.b.unit)}{c.b.port ? ` · ${c.b.port}` : ''}</p>
       <dl class="kv small">
-        <dt>Link</dt><dd><span class="pill" class:ok={c.up} class:bad={!c.up}>{c.up ? 'Up' : 'Down'}</span></dd>
+        <dt>Link</dt><dd><span class="pill" class:ok={c.up} class:bad={c.up === false}>{c.up === undefined ? 'Not visible' : c.up ? 'Up' : 'Down'}</span></dd>
         <dt>Speed</dt><dd>{c.speed ?? (rp ? rateOf(rp) : undefined) ?? '—'}{slow(c) ? ' (slower than gigabit: check the cable)' : ''}</dd>
         {#if rp}
           <dt>Duplex</dt><dd>{mon.find((m) => m.name === rp)?.['full-duplex'] === false ? 'Half (check auto-negotiation)' : mon.find((m) => m.name === rp)?.['full-duplex'] ? 'Full' : '—'}</dd>
           <dt>Traffic ↓ / ↑</dt><dd>{bytes(+st['tx-byte'] || 0)} / {bytes(+st['rx-byte'] || 0)}</dd>
           <dt>Errors</dt><dd>{(+st['rx-error'] || 0) + (+st['tx-error'] || 0)} errors · {(+st['rx-drop'] || 0) + (+st['tx-drop'] || 0)} drops</dd>
-          <dt>Link drops (24 h)</dt><dd>{isBackend ? drops[rp] ?? 0 : '—'}</dd>
+          <dt>Link drops (24 h)</dt><dd>{isBackend && rp ? dropsOf(c) : '—'}</dd>
         {/if}
         {#if c.inferred}<dd class="full muted">Inferred: both devices were heard on the same router port, so this one is drawn behind the first. Neither reports the port between them.</dd>{/if}
       </dl>
@@ -283,7 +286,7 @@
     <Field label="Type"><select bind:value={edit.kind} aria-label="Type">{#each APPLIANCE_KINDS as k}<option value={k}>{KIND_LABEL[k]}</option>{/each}</select></Field>
     <Field label="Height" help="Rack units, 1-8"><input type="number" min="1" max="8" bind:value={edit.u} aria-label="Height in rack units" /></Field>
     <Field label="Ports" help="0-52, for the drawing"><input type="number" min="0" max="52" bind:value={edit.ports} aria-label="Number of ports" /></Field>
-    <Field label="Connected to"><select bind:value={edit.on} aria-label="Connected to">{#each hosts as h}<option value={h.id}>{h.name}</option>{/each}</select></Field>
+    <Field label="Connected to"><select bind:value={edit.on} aria-label="Connected to" onchange={() => (edit!.port = '')}>{#each hosts as h}<option value={h.id}>{h.name}</option>{/each}</select></Field>
     <Field label="On port" help={edit.kind === 'modem' ? 'Leave empty for the modem in front of this router' : 'Empty = not cabled'}>
       <select bind:value={edit.port} aria-label="On port"><option value="">—</option>{#each hosts.find((h) => h.id === edit!.on)?.ports ?? [] as p}<option value={p.name}>{p.name}</option>{/each}</select>
     </Field>
@@ -319,13 +322,14 @@
   .cable { cursor: pointer; outline: none; }
   .wire { pointer-events: none; fill: none; stroke-width: 2.5; stroke-linejoin: round; stroke: var(--ok); opacity: .9; }
   .hitbox { fill: none; stroke: transparent; stroke-width: 10; }
-  .cable.warn .wire { stroke: var(--warn); }
+  .cable.warn .wire { stroke: var(--warn); stroke-dasharray: 9 2 2 2; } /* a pattern too, not only colour (WCAG 1.4.1) */
+  .cable.unknown .wire { stroke: var(--muted); }
   .cable.down .wire { stroke: var(--bad); stroke-dasharray: 5 4; }
   .cable.inferred .wire { stroke-dasharray: 2 4; }
   .cable:hover .wire, .cable:focus-visible .wire, .cable.sel .wire { stroke-width: 4.5; opacity: 1; }
   .legend { gap: 14px; margin-top: 8px; flex-wrap: wrap; }
   .ln { display: inline-block; width: 18px; border-top: 2.5px solid var(--ok); vertical-align: middle; }
-  .ln.warn { border-color: var(--warn); } .ln.down { border-top-style: dashed; border-color: var(--bad); } .ln.inferred { border-top-style: dotted; }
+  .ln.warn { border-color: var(--warn); border-top-style: dashed; } .ln.unknown { border-color: var(--muted); } .ln.down { border-top-style: dashed; border-color: var(--bad); } .ln.inferred { border-top-style: dotted; }
   .sq { display: inline-block; width: 12px; height: 9px; border: 1.2px solid var(--line); background: var(--panel2); vertical-align: middle; }
   .sq.app { border-style: dashed; }
   .side { padding: 14px; align-self: start; position: sticky; top: 62px; }

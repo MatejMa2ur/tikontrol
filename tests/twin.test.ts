@@ -124,3 +124,26 @@ test('an appliance whose host is gone is drawn but not cabled', () => {
   assert.ok(t.units.some((u) => u.id === 'ap:nas'))
   assert.ok(!t.cables.some((c) => c.b.unit === 'ap:nas'))
 })
+
+test('links tikontrol can not see are unknown, not down', () => {
+  const t = buildTwin({ ...base, appliances: [app({ id: 'nas', on: 'nb:02:00:00:00:10:01', port: 'Port3' })] })
+  assert.equal(t.cables.find((c) => c.id === 'c:ap:nas')!.up, undefined, 'a port on a neighbour')
+  assert.equal(t.cables.find((c) => c.id === 'c:nb:02:00:00:00:10:03')!.up, undefined, 'a daisy chain behind an up port')
+  assert.equal(t.cables.find((c) => c.id === 'c:nb:02:00:00:00:10:02')!.up, false, 'the router port itself is down')
+})
+
+test('behind another router: the devices beside it hang off it, and losing it costs the gateway', () => {
+  const t = buildTwin({ ...base, behind: '192.0.2.2' })
+  const desk = t.cables.find((c) => c.b.unit === 'nb:02:00:00:00:10:03')!
+  assert.equal(desk.a.unit, 'nb:02:00:00:00:10:01', 'not drawn below this router')
+  assert.equal(t.behind, true)
+  const b = blastRadius(t, { unit: 'nb:02:00:00:00:10:01' }, { router: 3 })
+  assert.ok(b.internetOnly && /gateway/.test(b.text) && !/keeps working/.test(b.text))
+})
+
+test('hostile rows and prefs: odd MACs, prototype keys, duplicate ids', () => {
+  const t = buildTwin({ ...base, rates: JSON.parse('{"__proto__": "x"}'), neighbors: [null, { interface: 'ether2', 'mac-address': 42 }, { interface: '__proto__', 'mac-address': '02:00:00:00:10:09' }] as any, appliances: [app(), app({ name: 'Copy' })] })
+  assert.equal(t.units.filter((u) => u.id === 'ap:nas').length, 1)
+  assert.deepEqual(t.units.filter((u) => u.id.startsWith('nb:')).map((u) => u.id), ['nb:02:00:00:00:10:09'], 'only the row with a real MAC; an odd port name is just a name (Map, not an object)')
+  for (const bad of ['a؜b', 'a\u{E0001}b', 'a‎b', 'a\u0007b']) assert.ok(applianceProblem(app({ name: bad })), JSON.stringify(bad))
+})
