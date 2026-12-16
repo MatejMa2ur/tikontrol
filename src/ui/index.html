@@ -6,6 +6,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>tikontrol</title>
     <meta name="theme-color" content="#0c0f14" />
+    <!-- installable as an app on phones and computers (no service worker: router data is never cached) -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="tikontrol" />
   </head>
   <body>
     <div id="app"></div>

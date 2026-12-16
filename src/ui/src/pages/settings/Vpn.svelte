@@ -9,6 +9,7 @@
   import Toggle from '../../lib/ui/Toggle.svelte'
   import Modal from '../../lib/ui/Modal.svelte'
   import Qr from '../../lib/ui/Qr.svelte'
+  import { confName, endpointOf, lanSubnets, nextPeerAddress, peerConfig, serverOf } from '../../lib/wgpeer'
 
   const wg: any[] = raw.wireguard ?? []
   const peers: any[] = raw.wgPeers ?? []
@@ -23,14 +24,32 @@
     return { priv: b64(pkcs8.slice(-32).buffer), pub: b64(await crypto.subtle.exportKey('raw', k.publicKey)) }
   }
 
+  // "Connect a device": address, endpoint, routes and port come from the router (lib/wgpeer.ts), not fixed values
+  const server = serverOf(raw)
+  const srv = wg.find((w) => w.name === 'wg-tik')
+  const where = endpointOf({ ddns: raw.cloud?.['dns-name'], publicIp: internet.publicIp, wanIp: internet.wanIp })
+  const homeNets = lanSubnets(raw)
   let add = $state<null | { name: string; ip: string; full: boolean; priv: string; pub: string; err?: string }>(null)
   async function newPeer() {
-    const n = peers.length + 10
-    add = { name: 'Phone', ip: `10.66.0.${n}/32`, full: true, priv: '', pub: '' }
-    try { Object.assign(add, await keypair()) } catch { add.err = 'This browser has no X25519 in WebCrypto; the backend will generate keys instead.' }
+    add = { name: 'Phone', ip: nextPeerAddress(server?.address?.host ? `${server.address.host}/${server.address.bits}` : undefined, peers.map((p) => (p['allowed-address'] ?? []).join?.(',') ?? String(p['allowed-address'] ?? ''))) ?? '', full: true, priv: '', pub: '' }
+    try { Object.assign(add, await keypair()) } catch { add.err = 'This browser has no X25519 in WebCrypto, so it can\'t make the keys. Use a current Chrome, Edge, Firefox or Safari.' }
   }
-  const srv = wg.find((w) => w.name === 'wg-tik')
-  const conf = $derived(add ? `[Interface]\nPrivateKey = ${add.priv}\nAddress = ${add.ip}\nDNS = ${internet.gatewayIp}\n\n[Peer]\nPublicKey = ${srv?.['public-key'] ?? '<router public key>'}\nEndpoint = ${raw.cloud?.['dns-name'] ?? internet.publicIp}:13231\nAllowedIPs = ${add.full ? '0.0.0.0/0' : '192.168.88.0/24'}\nPersistentKeepalive = 25` : '')
+  const confOrError = $derived.by(() => {
+    if (!add) return { conf: '', error: '' }
+    if (!server) return { conf: '', error: 'there is no tikontrol WireGuard server yet: create wg-tik first' }
+    try {
+      return { conf: peerConfig({ privateKey: add.priv, address: add.ip, dns: internet.gatewayIp, serverKey: server?.publicKey ?? '', host: where.host ?? '', port: server?.port ?? 13231, allowed: add.full ? ['0.0.0.0/0'] : [...homeNets, ...(server?.address ? [server.address.network] : [])] }), error: '' }
+    } catch (e) { return { conf: '', error: (e as Error).message } }
+  })
+  const conf = $derived(confOrError.conf)
+  function download() {
+    if (!conf || !add) return
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(new Blob([conf], { type: 'application/octet-stream' }))
+    a.download = confName(add.name)
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+  }
 
   // WireGuard peers tikontrol can pause or remove: everything but Back To Home (managed by /ip/cloud)
   const ownPeer = (p: any) => p.interface !== 'back-to-home-vpn' && !!p['public-key']
@@ -298,31 +317,43 @@
 </Section>
 
 {#if add}
-  <Modal title="Add VPN device" onclose={() => (add = null)} wide>
+  <Modal title="Connect a device" onclose={() => (add = null)} wide>
     <div class="cols">
       <div>
-        <Field label="Name"><input type="text" bind:value={add.name} /></Field>
-        <Field label="Address"><input type="text" bind:value={add.ip} /></Field>
-        <Field label="Send all traffic home"><Toggle bind:checked={add.full} label="Full tunnel" /></Field>
-        {#if add.err}<div class="muted small">{add.err}</div>{/if}
-        <pre class="cmds">{conf}</pre>
+        <ol class="steps small">
+          <li>Install the free WireGuard app on the phone or computer (App Store, Google Play, or wireguard.com for Windows, macOS and Linux).</li>
+          <li>Name the device below and choose what goes through home.</li>
+          <li>Review & apply, then scan the QR code or open the downloaded file in the WireGuard app.</li>
+        </ol>
+        <Field label="Name"><input type="text" bind:value={add.name} maxlength="40" aria-label="Device name" /></Field>
+        <Field label="Address" help={server?.address ? `Next free address in ${server.address.network}` : 'Create the WireGuard server first'}><input type="text" bind:value={add.ip} aria-label="Device VPN address" /></Field>
+        <Field label="Send all traffic home" help={add.full ? 'Everything, including web browsing, goes through home (safer on public Wi-Fi)' : `Only home networks: ${[...homeNets, ...(server?.address ? [server.address.network] : [])].join(', ') || 'none found'}`}><Toggle bind:checked={add.full} label="Full tunnel" /></Field>
+        <p class="note small" class:warnbox={!where.reachable} role={where.reachable ? undefined : 'alert'}>{where.reachable ? where.why : `${where.why} See Back To Home below.`}</p>
+        {#if add.err}<p class="note small warnbox" role="alert">{add.err}</p>{/if}
+        {#if confOrError.error && add.priv}<p class="note small warnbox" role="alert">Can't build the profile yet: {confOrError.error}.</p>{/if}
       </div>
-      <div class="qr">{#if add.priv}<Qr text={conf} size={220} /><span class="muted small">Scan with the WireGuard app. The private key is shown only now.</span>{/if}</div>
+      <div class="qr">
+        {#if conf}
+          <Qr text={conf} size={220} />
+          <button class="btn" onclick={download}><Icon name="download" size={14} /> Download {confName(add.name)}</button>
+          <span class="muted small">The private key exists only in this window. tikontrol never stores it; close the window and it is gone.</span>
+        {/if}
+      </div>
     </div>
-    {#snippet footer()}<button class="btn" onclick={() => (add = null)}>Cancel</button><button class="btn primary" disabled={!srv || !add?.pub} title={srv ? undefined : 'Create the WireGuard server first'} onclick={() => { review(`VPN device ${add!.name}`, [
-      ...(wg.some((w) => w.name === 'wg-tik') ? [] : ['/interface/wireguard/add name=wg-tik listen-port=13231', '/ip/address/add address=10.66.0.1/24 interface=wg-tik', '/interface/list/member/add list=LAN interface=wg-tik', '/ip/firewall/filter/add chain=input protocol=udp dst-port=13231 action=accept place-before=0 comment="tik:wireguard"']),
+    {#snippet footer()}<button class="btn" onclick={() => (add = null)}>Cancel</button><button class="btn primary" disabled={!srv || !add?.pub || !conf} title={srv ? undefined : 'Create the WireGuard server first'} onclick={() => { review(`VPN device ${add!.name}`, [
       `/interface/wireguard/peers/add interface=wg-tik name="${add!.name}" public-key="${add!.pub}" allowed-address=${add!.ip} comment="tik:wg:${add!.pub}"`,
-    ], { kind: 'wireguard-peer', interface: 'wg-tik', name: add!.name, public_key: add!.pub, allowed_address: add!.ip }); add = null }}>Review & apply</button>{/snippet}
+    ], { kind: 'wireguard-peer', interface: 'wg-tik', name: add!.name, public_key: add!.pub, allowed_address: add!.ip }) }}>Review & apply</button>{/snippet}
   </Modal>
 {/if}
 
 <style>
   .cols { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 18px; }
   .qr { display: grid; justify-items: center; align-content: start; gap: 8px; text-align: center; }
-  .cmds { background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font: 11px/1.6 var(--mono); white-space: pre-wrap; word-break: break-all; }
   .r { text-align: right; margin-top: 10px; }
   .small { font-size: 12px; } .tiny { font-size: 11px; word-break: break-all; }
   .nowrap { white-space: nowrap; }
+  .steps { margin: 0 0 10px; padding-left: 18px; line-height: 1.6; }
+  .warnbox { border-color: var(--warn) !important; }
   .note { border: 1px solid var(--line); border-radius: 8px; padding: 10px; font-size: 13px; line-height: 1.5; margin: 8px 0; }
   .sr { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   @media (max-width: 800px) { .cols { grid-template-columns: minmax(0, 1fr); } }

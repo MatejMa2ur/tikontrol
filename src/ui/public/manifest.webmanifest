@@ -1,0 +1,11 @@
+{
+  "name": "tikontrol",
+  "short_name": "tikontrol",
+  "description": "Unofficial personal project, not by MikroTik: read-only-by-default web UI for your router",
+  "start_url": "/#/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0c0f14",
+  "theme_color": "#0c0f14",
+  "icons": [{ "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}
