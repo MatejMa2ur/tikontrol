@@ -1,0 +1,29 @@
+# tikontrol on a home server: `docker compose up -d` (or `podman compose up -d`), then open https://<this host>:8443.
+# deploy/selfhost.sh writes this file, fills in .env and prints the setup link; see docs/DEPLOY.md.
+# Keep this file and the copy inside deploy/selfhost.sh the same (tests/selfhost.test.ts checks it).
+name: tikontrol
+services:
+  tikontrol:
+    image: ${TIK_IMAGE:-ghcr.io/matejma2ur/tikontrol:latest}
+    restart: unless-stopped
+    # one static binary as user 65532: no shell, no root, nothing it may write but /data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 64m
+    pids_limit: 64
+    ports:
+      # only on your LAN: never forward this port on the internet router (use WireGuard or Back To Home)
+      - "${TIK_BIND:-0.0.0.0}:${TIK_PORT:-8443}:8443"
+    environment:
+      # the MikroTik router's address (optionally host:port of API-SSL); empty: type it in on the setup page
+      TIK_ROUTER: ${TIK_ROUTER:-}
+      # the address you open in the browser, so the HTTPS certificate fits it (a private IPv4 or a .lan name)
+      TIK_TLS_NAMES: ${TIK_TLS_NAMES:-}
+      TIK_POLL: ${TIK_POLL:-30}
+    volumes:
+      - data:/data
+volumes:
+  data:
+    # the same volume as the plain `docker run` in docs/DEPLOY.md, so switching keeps your setup
+    name: tikontrol-data
