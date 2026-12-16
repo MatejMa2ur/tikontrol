@@ -17,6 +17,7 @@ All settings are environment variables.
 | `TIK_TLS_CERT`, `TIK_TLS_KEY` | – | Your own certificate and key (PEM), used as they are. Without them tikontrol makes its own local CA and server certificate, see [Trusted HTTPS](#trusted-https). |
 | `TIK_TLS_NAMES` | – | Extra names for the generated certificate, comma-separated: private IPv4 addresses or names under `tikontrol`, `localhost`, `.lan`, `.home.arpa`, `.internal`, `.local`. Behind a dst-nat, add the address you open in the browser (for example `192.168.1.1`). |
 | `TIK_HTTP` | – | Plain HTTP, loopback addresses only (a local reverse proxy, development). |
+| `TIK_ROUTER` | the default gateway | The router's address for first setup, optionally `host:port` of API-SSL. Only that address is accepted on the setup page. |
 | `TIK_POLL` | `30` | Seconds between router snapshots (5–3600). Lower costs router CPU. |
 | `TIK_READER` | `tikontrol-read` | Name of the read-only user setup creates (same `tikontrol-read` group). Give a second instance its own, e.g. `tikontrol-read-dev`, so its setup doesn't reset the first one's user. Must start with `tikontrol-read`. |
 | `TIK_DEBUG_API` | – | Log each RouterOS API command path and the reply types it got (no values). For diagnosing a router that behaves differently. |
@@ -77,7 +78,7 @@ less selfhost.sh   # read what it does first
 sh selfhost.sh
 ```
 
-It asks two things, both pre-filled: the router's address (this host's default gateway) and the address you will open tikontrol at (this host's LAN address, so the HTTPS certificate fits it). It writes `~/tikontrol/compose.yaml` and `.env` (set `TIK_DIR` for another folder), starts the hardened container below and prints the link, the certificate fingerprints and the setup token. It changes nothing on the router: the setup page does that after you sign in.
+It asks two things, both pre-filled: the router's address (this host's default gateway) and the address you will open tikontrol at (this host's LAN address, so the HTTPS certificate fits it). The port is published on that LAN address only, not on every interface: Docker's port rules go around ufw and firewalld, so a host with a public interface would otherwise show the setup page to the internet. Without a LAN address it falls back to `127.0.0.1`. It writes `~/tikontrol/compose.yaml` and `.env` (set `TIK_DIR` for another folder), starts the hardened container below and prints the link, the certificate fingerprints and the setup token. It changes nothing on the router: the setup page does that after you sign in.
 
 | Command | What it does |
 |---|---|
@@ -87,7 +88,22 @@ It asks two things, both pre-filled: the router's address (this host's default g
 | `sh selfhost.sh logs` | Follow the log. |
 | `sh selfhost.sh uninstall` | Stop and remove the container. The data is deleted only if you type `yes`. |
 
-Prefer to do it by hand? [`compose.yaml`](../compose.yaml) in the repo is the same file: put the settings from the table above in `.env` next to it and run `docker compose up -d`. It uses the same `tikontrol-data` volume as the `docker run` below, so you can switch either way.
+Compose settings, in `.env` next to `compose.yaml` (plus `TIK_ROUTER`, `TIK_TLS_NAMES` and `TIK_POLL` from the table above):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `TIK_BIND` | `127.0.0.1` | The host address the port is published on. Set this host's LAN address; `0.0.0.0` only on a host with no public interface. |
+| `TIK_PORT` | `8443` | The port on that address. |
+| `TIK_IMAGE` | `ghcr.io/matejma2ur/tikontrol:latest` | The image. `:latest` follows the main branch; pin `:<sha>` (or a release tag once releases exist) for fewer surprises. |
+
+Notes:
+- `install` rewrites `compose.yaml` each time, so keep your own settings in `.env`.
+- The setup token is printed in the terminal and stays in `docker logs` until the container is recreated: anyone who can read the logs can finish setup before you do.
+- Backups stream out of a pinned `alpine` helper that runs as tikontrol's user with no network and no capabilities; the file is created by you with mode 600. A restore checks the archive first (readable, plain files only, no `..` paths, tikontrol's key inside), backs up the current data, and swaps the data only when unpacking worked.
+- The optional DHCP listener needs to bind UDP 67, which `cap_drop: [ALL]` takes away: it is not available in this setup.
+- Podman, rootless: the default subuid range covers user 65532; `mem_limit` and `pids_limit` need cgroup v2 delegation, and `restart: unless-stopped` survives a reboot only with `podman-restart.service` enabled. Not tested yet.
+
+Prefer to do it by hand? [`compose.yaml`](../compose.yaml) in the repo is the same file: put the settings in `.env` next to it and run `docker compose up -d`. It uses the same `tikontrol-data` volume as the `docker run` below, so you can switch either way.
 
 ## Docker (home server)
 
