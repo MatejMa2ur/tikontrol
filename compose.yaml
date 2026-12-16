@@ -6,6 +6,7 @@ services:
   tikontrol:
     image: ${TIK_IMAGE:-ghcr.io/matejma2ur/tikontrol:latest}
     restart: unless-stopped
+    user: "65532:65532"
     # one static binary as user 65532: no shell, no root, nothing it may write but /data
     read_only: true
     cap_drop: [ALL]
@@ -13,8 +14,8 @@ services:
     mem_limit: 64m
     pids_limit: 64
     ports:
-      # only on your LAN: never forward this port on the internet router (use WireGuard or Back To Home)
-      - "${TIK_BIND:-0.0.0.0}:${TIK_PORT:-8443}:8443"
+      # TIK_BIND: this host's LAN address (selfhost.sh sets it); never forward this port on the internet router
+      - "${TIK_BIND:-127.0.0.1}:${TIK_PORT:-8443}:8443"
     environment:
       # the MikroTik router's address (optionally host:port of API-SSL); empty: type it in on the setup page
       TIK_ROUTER: ${TIK_ROUTER:-}

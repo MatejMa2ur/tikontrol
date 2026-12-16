@@ -1,4 +1,5 @@
-# Publishes the container image to ghcr.io/<owner>/tikontrol on every push to master: :latest and :<sha>.
+# Publishes the container image to ghcr.io/<owner>/tikontrol: every push to master gives :latest and :<sha>;
+# a release tag vX.Y.Z gives :X.Y.Z, :X.Y and :stable, which are never pruned.
 # RouterOS containers with remote-image=ghcr.io/<owner>/tikontrol:latest pick it up on repull.
 # Cross-compiles in the build stage (see Containerfile), so no QEMU. Plain docker CLI: no third-party actions.
 name: image
@@ -6,6 +7,7 @@ name: image
 on:
   push:
     branches: [master]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
   workflow_dispatch:
 
 permissions:
@@ -30,17 +32,27 @@ jobs:
           ACTOR: ${{ github.actor }}
           OWNER: ${{ github.repository_owner }}
           SHA: ${{ github.sha }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -eu
           img="ghcr.io/$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')/tikontrol"
           echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          tags="-t $img:${SHA::12}"
+          if [ "$REF_TYPE" = tag ]; then
+            v=${REF_NAME#v}
+            echo "$v" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || { echo "not a release tag: $REF_NAME"; exit 1; }
+            tags="$tags -t $img:$v -t $img:${v%.*} -t $img:stable"
+          else
+            tags="$tags -t $img:latest"
+          fi
           docker buildx create --name tik --driver docker-container --use
           docker buildx build --platform linux/arm/v7,linux/arm64,linux/amd64 -f Containerfile \
             --label org.opencontainers.image.source="https://github.com/$GITHUB_REPOSITORY" \
             --cache-from "type=registry,ref=$img:buildcache" --cache-to "type=registry,ref=$img:buildcache,mode=max" \
-            -t "$img:latest" -t "$img:${SHA::12}" --push .
-      # Keep the newest 10 builds. Each build is one tagged multi-arch index plus untagged per-arch manifests,
-      # so only delete untagged versions no kept index still points to.
+            $tags --push .
+      # Keep every release and the newest 10 other builds. Each build is one tagged multi-arch index plus untagged
+      # per-arch manifests, so only delete untagged versions no kept index still points to.
       - name: Prune old versions
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -52,9 +64,11 @@ jobs:
           base="/$kind/$OWNER/packages/container/tikontrol/versions"
           gh api --paginate "$base?per_page=100" > versions.json
           jq -s 'add | map(select((.metadata.container.tags | length > 0) and (.metadata.container.tags | index("buildcache") | not))) | sort_by(.created_at) | reverse' versions.json > tagged.json
-          keep=$(jq -r '.[:10][] | .name' tagged.json)
+          rel='.metadata.container.tags | map(test("^[0-9]+\\.[0-9]+(\\.[0-9]+)?$") or . == "stable") | any'
+          jq "map(select($rel | not))" tagged.json > builds.json
+          keep=$(jq -r "(.[:10][] | .name), (\$all[0][] | select($rel) | .name)" --slurpfile all tagged.json builds.json)
           refs=$(for d in $keep; do docker buildx imagetools inspect --raw "ghcr.io/$owner/tikontrol@$d" | jq -r '.manifests[]?.digest'; done)
-          jq -r '.[10:][] | .id' tagged.json > drop.txt
+          jq -r '.[10:][] | .id' builds.json > drop.txt
           jq -rs 'add | map(select(.metadata.container.tags | length == 0)) | .[] | "\(.id) \(.name)"' versions.json |
             while read -r id name; do echo "$refs" | grep -qx "$name" || echo "$id"; done >> drop.txt
           while read -r id; do gh api -X DELETE "$base/$id" && echo "deleted $id"; done < drop.txt

@@ -4,6 +4,15 @@ One paste in the router's terminal installs tikontrol as a RouterOS App. The scr
 
 > **Status:** tested on a hAP ac² with RouterOS 7.26beta1, including a re-run on an already installed router. Other models should work the same way; if you try one, please report the result in an issue.
 
+## Which way?
+
+| You have | Use | Why |
+|---|---|---|
+| An always-on Linux box, NAS or Raspberry Pi with Docker or Podman | [Home server](DEPLOY.md#home-server-in-one-command): `sh selfhost.sh` | The safer host: it keeps working while a change cuts the router's LAN off, and it has room for history ([FEASIBILITY.md](FEASIBILITY.md)). |
+| Only the router, an ARM64 or x86 one with a USB stick or SSD | This page: the one-paste installer | Nothing else to run, but tikontrol then lives on the device it changes and can't notice when a change cuts the LAN off. MikroTik also gives containers "no security guarantee of any kind". |
+| A small router (128 MB RAM, such as the hAP ac²) | Either; a home server if you have one | It works, but memory is tight and the container shares the router's flash. |
+| A MIPS, PowerPC, Tile or ARMv5 router | [Home server](DEPLOY.md#home-server-in-one-command) | These routers can't run containers. |
+
 ## What you need
 
 - **RouterOS 7.22 or later** (32-bit ARM routers need 7.26 or later for Apps).

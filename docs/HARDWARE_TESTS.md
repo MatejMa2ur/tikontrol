@@ -165,7 +165,7 @@ Cross-cutting questions (dotted proplists, Safe apply under device mode or after
 - [ ] **Runs as RouterOS container (arm/v7, arm64)** 🟨: an arm/v7 and an arm64 router: the container reaches its own API on 8729 within its memory limit
 - [ ] **Runs on Docker (home server)** 🟨: a Docker host reaches a real router through NAT
 - [ ] **One-paste RouterOS installer (`deploy/install.rsc`, checks, api-ssl, App, static lease, DNS) and uninstaller ([INSTALL.md](INSTALL.md))** 🟨: run `install.rsc` and `uninstall.rsc` on a real router
-- [ ] **Home server in one command (`deploy/selfhost.sh` + `compose.yaml`: finds the router and the LAN address, hardened container, prints the link and setup token; update, backup, restore, uninstall that keeps data unless confirmed; tested end to end with Docker against a local image)** 🟨: run it on a real home server against a real router, and once on Podman
+- [ ] **Home server in one command (`deploy/selfhost.sh` + `compose.yaml`: finds the router and the LAN address and publishes the port only there, hardened container, prints the link and setup token; update, private backups, a restore that checks the archive and backs up first, uninstall that keeps data unless confirmed; tested end to end with Docker against a local image, including broken and hostile backups)** 🟨: run it on a real home server against a real router, and once on Podman
 
 ## UniFi Network 10.1 – 11.1 releases
 
