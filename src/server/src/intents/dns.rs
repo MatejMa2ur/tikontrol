@@ -33,7 +33,7 @@ enum D {
 
 const KINDS: &[&str] = &["dns-policy", "remove-dns-policy"];
 const STATIC: &str = "/ip/dns/static";
-const KEYS: [&str; 13] = ["name", "type", "cname", "mx-exchange", "mx-preference", "text", "srv-target", "srv-port", "srv-priority", "srv-weight", "forward-to", "match-subdomain", "disabled"];
+const KEYS: [&str; 16] = ["name", "regexp", "address-list", "ttl", "type", "cname", "mx-exchange", "mx-preference", "text", "srv-target", "srv-port", "srv-priority", "srv-weight", "forward-to", "match-subdomain", "disabled"];
 
 pub fn compile(v: &Value, r: &mut dyn Router) -> Option<Result<Plan, String>> {
     let kind = v.get("kind")?.as_str()?;
@@ -55,6 +55,19 @@ fn srv_name(n: &str) -> bool {
     matches!((l.next(), l.next()), (Some(s), Some(p)) if s.starts_with('_') && s.len() > 1 && (p == "_tcp" || p == "_udp" || p == "_tls"))
 }
 
+/// A name whose first labels may start with `_` (`_dmarc.example.lan`, `sel._domainkey.example.lan`,
+/// `_acme-challenge.example.lan`), as TXT and CNAME records use; the rest is checked like any DNS name.
+fn underscore_name(n: &str) -> Result<String, String> {
+    let labels: Vec<&str> = n.split('.').collect();
+    let k = labels.iter().rposition(|l| l.starts_with('_')).map_or(0, |i| i + 1);
+    let lead_ok = labels[..k].iter().all(|l| { let t = l.trim_start_matches('_'); l.len() <= 63 && !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') });
+    if !lead_ok || k == labels.len() {
+        return Err("invalid DNS name".into());
+    }
+    let rest = dns_name(&labels[k..].join("."))?;
+    Ok(if k == 0 { rest } else { format!("{}.{rest}", labels[..k].join(".")) })
+}
+
 fn build(x: D, r: &mut dyn Router) -> Result<Plan, String> {
     match x {
         D::DnsPolicy { name, rtype, value, priority, weight, port, subdomains } => {
@@ -72,6 +85,8 @@ fn build(x: D, r: &mut dyn Router) -> Result<Plan, String> {
                     return Err("invalid SRV service label".into());
                 }
                 format!("{}.{}.{}", rest[0], rest[1], dns_name(tail)?)
+            } else if t == "TXT" || t == "CNAME" {
+                underscore_name(&raw)?
             } else {
                 dns_name(&raw)?
             };
@@ -104,11 +119,12 @@ fn build(x: D, r: &mut dyn Router) -> Result<Plan, String> {
                 }
                 "FWD" => {
                     let server = ipv4(&value)?;
-                    if server.is_unspecified() || server.is_broadcast() || server.is_multicast() {
-                        return Err("forward to a real DNS server address".into());
+                    if server.is_unspecified() || server.is_broadcast() || server.is_multicast() || server.is_loopback() || server.is_link_local() {
+                        return Err("forward to a real DNS server address (not this router itself)".into());
                     }
                     args.push(("forward-to", server.to_string()));
-                    (format!("questions for {name} → {server}"), Risk::Medium)
+                    // a whole top-level domain, or everything under a name, reaches far more than a local domain
+                    (format!("questions for {name} → {server}"), if !name.contains('.') || subdomains { Risk::High } else { Risk::Medium })
                 }
                 _ => return Err("type must be CNAME, MX, TXT, SRV or FWD (use the plain DNS record for A)".into()),
             };
@@ -117,10 +133,26 @@ fn build(x: D, r: &mut dyn Router) -> Result<Plan, String> {
             if !r.run(&Cmd::new(&format!("{STATIC}/print")).proplist(&["name"]).query("comment", &c))?.is_empty() {
                 return Err(format!("tikontrol already has a {t} record for {name}: remove it first"));
             }
+            // records for the same name made elsewhere: a CNAME can't share its name (RFC 1034), others may shadow
+            let same: Vec<String> = r.run(&Cmd::new(&format!("{STATIC}/print")).proplist(&["name", "type", "comment"]).query("name", &name))?
+                .iter()
+                .filter(|x| x.get("name").is_some_and(|n| n.eq_ignore_ascii_case(&name)))
+                .map(|x| x.get("type").filter(|v| !v.is_empty()).cloned().unwrap_or_else(|| "A".into()))
+                .collect();
+            if !same.is_empty() && (t == "CNAME" || same.iter().any(|x| x == "CNAME")) {
+                return Err(format!("{name} already has a {} record, and a CNAME can't share its name with other records", same.join(", ")));
+            }
+            let clash = same.contains(&t);
             args.push(("comment", c.clone()));
             let mut p = plan(format!("DNS {t}: {what}"), risk, vec![Op::add(STATIC, args)], vec![Op::on(STATIC, "remove", "comment", &c, vec![])]);
+            if clash {
+                p.warnings.push(format!("The router already has a {t} record for {name} made outside tikontrol; both are answered."));
+            }
             if t == "FWD" {
-                p.warnings.push(format!("Every question for {name}{} goes to that server, which then sees those names. Use it for a local domain of another network or VPN.", if subdomains { " and the names under it" } else { "" }));
+                p.warnings.push(format!(
+                    "Every question for {name}{} goes to that server: it sees those names and decides where they point, so it can send your devices anywhere. Use it only for a local domain of another network or VPN you trust.",
+                    if subdomains { " and every name under it" } else { "" }
+                ));
             }
             Ok(p)
         }
@@ -131,13 +163,20 @@ fn build(x: D, r: &mut dyn Router) -> Result<Plan, String> {
             let rows = r.run(&Cmd::new(&format!("{STATIC}/print")).proplist(&KEYS).query("comment", &comment))?;
             let old = rows.first().ok_or("no such DNS policy")?;
             let bools = ["match-subdomain", "disabled"];
-            let mut back: Vec<(&'static str, String)> = KEYS
+            // the remove takes every row with that comment, so the undo puts every one of them back
+            let undo = rows
                 .iter()
-                .filter_map(|k| old.get(*k).filter(|v| !v.is_empty()).map(|v| (*k, if bools.contains(k) { yn(v == "true" || v == "yes") } else { v.clone() })))
+                .map(|row| {
+                    let mut back: Vec<(&'static str, String)> = KEYS
+                        .iter()
+                        .filter_map(|k| row.get(*k).filter(|v| !v.is_empty()).map(|v| (*k, if bools.contains(k) { yn(v == "true" || v == "yes") } else { v.clone() })))
+                        .collect();
+                    back.push(("comment", comment.clone()));
+                    Op::add(STATIC, back)
+                })
                 .collect();
-            back.push(("comment", comment.clone()));
             let name = old.get("name").cloned().unwrap_or_default();
-            Ok(plan(format!("Remove DNS {} record {name}", old.get("type").cloned().unwrap_or_default()), Risk::Low, vec![Op::on(STATIC, "remove", "comment", &comment, vec![])], vec![Op::add(STATIC, back)]))
+            Ok(plan(format!("Remove DNS {} record {name}", old.get("type").cloned().unwrap_or_default()), Risk::Low, vec![Op::on(STATIC, "remove", "comment", &comment, vec![])], undo))
         }
     }
 }
@@ -176,9 +215,21 @@ mod tests {
             json!({"kind": "dns-policy", "name": "x.lan", "type": "FWD", "value": "10.0.0.1; /system/reboot"}),
             json!({"kind": "dns-policy", "name": "x.lan", "type": "MX", "value": "mail.lan", "extra": 1}),
             json!({"kind": "remove-dns-policy", "comment": "defconf"}),
+            json!({"kind": "dns-policy", "name": "x.lan", "type": "FWD", "value": "127.0.0.1"}),
+            json!({"kind": "dns-policy", "name": "_.lan", "type": "TXT", "value": "x"}),
+            json!({"kind": "dns-policy", "name": "_dmarc", "type": "TXT", "value": "x"}),
+            json!({"kind": "dns-policy", "name": "_a;b.x.lan", "type": "TXT", "value": "x"}),
         ] {
             assert!(compile_value(&bad, &mut f).is_err(), "{bad}");
         }
+        // underscore labels for TXT and CNAME; a whole TLD forwarded is high risk
+        let dmarc = compile_value(&json!({"kind": "dns-policy", "name": "_dmarc.example.lan", "type": "TXT", "value": "v=DMARC1; p=none"}), &mut f).unwrap();
+        assert!(dmarc.cli()[0].contains("name=_dmarc.example.lan"));
+        assert!(compile_value(&json!({"kind": "dns-policy", "name": "sel._domainkey.example.lan", "type": "TXT", "value": "k=rsa"}), &mut f).is_ok());
+        assert!(compile_value(&json!({"kind": "dns-policy", "name": "_dmarc.example.lan", "type": "MX", "value": "m.lan"}), &mut f).is_err());
+        let tld = compile_value(&json!({"kind": "dns-policy", "name": "com", "type": "FWD", "value": "10.9.0.1"}), &mut f).unwrap();
+        assert!(matches!(tld.risk, crate::apply::Risk::High), "{:?}", tld.risk);
+        assert!(tld.warnings.iter().any(|w| w.contains("send your devices anywhere")));
         // one tikontrol record per type and name
         f.answers.insert("/ip/dns/static/print".into(), Ok(vec![row(&[("name", "nas.lan")])]));
         assert!(compile_value(&json!({"kind": "dns-policy", "name": "nas.lan", "type": "CNAME", "value": "storage.lan"}), &mut f).is_err());
@@ -186,5 +237,13 @@ mod tests {
         let p = compile_value(&json!({"kind": "remove-dns-policy", "comment": "tik:dnsp:FWD:office.lan"}), &mut f).unwrap();
         assert_eq!(p.cli(), [r#"/ip/dns/static/remove [find comment="tik:dnsp:FWD:office.lan"]"#]);
         assert_eq!(p.undo_cli(), ["/ip/dns/static/add name=office.lan type=FWD forward-to=10.9.0.1 match-subdomain=yes disabled=no comment=tik:dnsp:FWD:office.lan"]);
+        // two rows with the same tag (a batch, or a copy made by hand): both come back
+        let two = row(&[("name", "office.lan"), ("type", "FWD"), ("forward-to", "10.9.0.1")]);
+        f.answers.insert("/ip/dns/static/print".into(), Ok(vec![two.clone(), two]));
+        assert_eq!(compile_value(&json!({"kind": "remove-dns-policy", "comment": "tik:dnsp:FWD:office.lan"}), &mut f).unwrap().undo_cli().len(), 2);
+        // a CNAME can't join another record of the same name
+        f.answers.insert("/ip/dns/static/print".into(), Ok(vec![row(&[("name", "files.lan"), ("type", "")])]));
+        let e = compile_value(&json!({"kind": "dns-policy", "name": "files.lan", "type": "CNAME", "value": "nas.lan"}), &mut f);
+        assert!(e.is_err());
     }
 }
