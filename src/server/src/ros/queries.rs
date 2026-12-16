@@ -396,8 +396,15 @@ pub mod tests {
     }
     impl Router for Fake {
         fn run(&mut self, cmd: &Cmd) -> Result<Vec<Row>, String> {
-            self.seen.push(cmd.words()?.to_vec());
-            self.answers.get(cmd.path()).cloned().unwrap_or(Ok(vec![]))
+            let words = cmd.words()?.to_vec();
+            // like RouterOS, a print with .proplist returns only the fields it names
+            let keep: Option<Vec<String>> = words.iter().find_map(|w| w.strip_prefix("=.proplist=")).map(|l| l.split(',').map(String::from).collect());
+            self.seen.push(words);
+            let rows = self.answers.get(cmd.path()).cloned().unwrap_or(Ok(vec![]))?;
+            Ok(match keep {
+                Some(k) => rows.into_iter().map(|r| r.into_iter().filter(|(f, _)| k.contains(f)).collect()).collect(),
+                None => rows,
+            })
         }
     }
 

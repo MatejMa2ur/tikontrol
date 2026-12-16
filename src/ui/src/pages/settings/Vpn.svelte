@@ -13,6 +13,8 @@
 
   const wg: any[] = raw.wireguard ?? []
   const peers: any[] = raw.wgPeers ?? []
+  // peers kept to the internet: their firewall rules are tagged tik:wgnet:<public key> (server: intents/vpn.rs)
+  const netOnlyKeys = new Set<string>((Array.isArray(raw.filter) ? raw.filter : []).map((f: any) => String(f?.comment ?? '')).filter((c: string) => c.startsWith('tik:wgnet:')).map((c: string) => c.slice(10)))
   const l2tp: any = raw.l2tp ?? {}
   const bth = wg.find((w) => w.name === 'back-to-home-vpn')
 
@@ -60,6 +62,14 @@
   const ownPeer = (p: any) => p.interface !== 'back-to-home-vpn' && !!p['public-key']
   const peerName = (p: any) => p.name || String(p['public-key']).slice(0, 8)
   const removePeer = (p: any) => review(`Remove WireGuard peer ${peerName(p)}`, [`/interface/wireguard/peers/remove [find public-key="${p['public-key']}"]`], { kind: 'remove-wireguard-peer', public_key: p['public-key'] })
+  // the server works out the exact rules (and their place in each chain); these lines are only the preview without it
+  const peerAccess = (p: any) => {
+    const toNet = !netOnlyKeys.has(p['public-key']), ip = String((p['allowed-address'] ?? [])[0] ?? '').split('/')[0], tag = `tik:wgnet:${p['public-key']}`
+    review(`${peerName(p)}: ${toNet ? 'internet only' : 'home network and internet'}`,
+      toNet ? [`/ip/firewall/filter/add chain=input src-address=${ip} protocol=udp dst-port=53 action=accept comment="${tag}"`, `/ip/firewall/filter/add chain=input src-address=${ip} protocol=tcp dst-port=53 action=accept comment="${tag}"`, `/ip/firewall/filter/add chain=input src-address=${ip} action=drop comment="${tag}"`, `/ip/firewall/filter/add chain=forward src-address=${ip} out-interface-list=WAN action=accept comment="${tag}"`, `/ip/firewall/filter/add chain=forward src-address=${ip} action=drop comment="${tag}"`]
+        : [`/ip/firewall/filter/remove [find comment="${tag}"]`],
+      { kind: 'wireguard-peer-access', public_key: p['public-key'], internet_only: toNet })
+  }
   const togglePeer = (p: any) => review(`${p.disabled ? 'Enable' : 'Disable'} WireGuard peer ${peerName(p)}`, [`/interface/wireguard/peers/set [find public-key="${p['public-key']}"] disabled=${p.disabled ? 'no' : 'yes'}`], { kind: 'wireguard-peer-enabled', public_key: p['public-key'], enabled: !!p.disabled })
 
   // Connected now: L2TP/OpenVPN sessions plus WireGuard peers with a handshake in the last 3 minutes
@@ -197,8 +207,8 @@
   {#if !srv}<div class="muted small">No tikontrol WireGuard server yet. <button class="btn small" onclick={() => review('WireGuard server wg-tik', ['/interface/wireguard/add name=wg-tik listen-port=13231', '/ip/address/add address=10.66.0.1/24 interface=wg-tik', '/interface/list/member/add list=LAN interface=wg-tik', '/ip/firewall/filter/add chain=input protocol=udp dst-port=13231 action=accept comment=tik:wgsrv:wg-tik'], { kind: 'wireguard-server', name: 'wg-tik', listen_port: 13231, address: '10.66.0.1/24', lan: true })}>Create <span class="mono">wg-tik</span> on port 13231</button></div>{/if}
   <table>
     <thead><tr><th>Device</th><th>Interface</th><th>Allowed IPs</th><th>Last handshake</th><th class="r">Traffic</th><th><span class="sr">Actions</span></th></tr></thead>
-    <tbody>{#each peers as p}<tr class="nohover"><td><b>{p.name}</b> <span class="muted small">{p.comment ?? ''}</span>{#if p.disabled} <span class="pill">Disabled</span>{/if}</td><td class="mono small">{p.interface}</td><td class="mono small">{(p['allowed-address'] ?? []).join(', ')}</td><td>{p['last-handshake'] ?? 'never'}</td><td class="r mono small">{p.rx ?? 0} / {p.tx ?? 0}</td>
-      <td class="r nowrap">{#if ownPeer(p)}<button class="btn small" onclick={() => togglePeer(p)} aria-label={`${p.disabled ? 'Enable' : 'Disable'} ${peerName(p)}`}>{p.disabled ? 'Enable' : 'Disable'}</button> <button class="btn small" onclick={() => removePeer(p)} aria-label={`Remove ${peerName(p)}`}>Remove</button>{:else if p.interface === 'back-to-home-vpn'}<span class="muted small">MikroTik app</span>{/if}</td></tr>{/each}</tbody>
+    <tbody>{#each peers as p}<tr class="nohover"><td><b>{p.name}</b> <span class="muted small">{p.comment ?? ''}</span>{#if p.disabled} <span class="pill">Disabled</span>{/if}{#if netOnlyKeys.has(p['public-key'])} <span class="pill" title="Reaches the internet and the router's DNS only">Internet only</span>{/if}</td><td class="mono small">{p.interface}</td><td class="mono small">{(p['allowed-address'] ?? []).join(', ')}</td><td>{p['last-handshake'] ?? 'never'}</td><td class="r mono small">{p.rx ?? 0} / {p.tx ?? 0}</td>
+      <td class="r nowrap">{#if ownPeer(p)}<button class="btn small" onclick={() => togglePeer(p)} aria-label={`${p.disabled ? 'Enable' : 'Disable'} ${peerName(p)}`}>{p.disabled ? 'Enable' : 'Disable'}</button> <button class="btn small" onclick={() => peerAccess(p)} aria-label={`${netOnlyKeys.has(p['public-key']) ? 'Allow the home network for' : 'Limit to internet only:'} ${peerName(p)}`}>{netOnlyKeys.has(p['public-key']) ? 'Allow home' : 'Internet only'}</button> <button class="btn small" onclick={() => removePeer(p)} aria-label={`Remove ${peerName(p)}`}>Remove</button>{:else if p.interface === 'back-to-home-vpn'}<span class="muted small">MikroTik app</span>{/if}</td></tr>{/each}</tbody>
   </table>
 </Section>
 
@@ -351,7 +361,7 @@
     </div>
     {#snippet footer()}<button class="btn" onclick={() => (add = null)}>Cancel</button><button class="btn primary" disabled={!srv || !add?.pub || !conf} title={srv ? undefined : 'Create the WireGuard server first'} onclick={() => { const name = add!.name.trim(), ip = parseCidr(add!.ip); if (!ip) return; add!.sent = true; given.push(`${ip.host}/32`); review(`VPN device ${name}`, [
       `/interface/wireguard/peers/add interface=wg-tik name="${name}" public-key="${add!.pub}" allowed-address=${ip.host}/${ip.bits} comment="tik:wg:${add!.pub}"`,
-      ...(add!.netOnly ? [`/ip/firewall/filter/add chain=input src-address=${ip.host} … (DNS only) and chain=forward out-interface-list=LAN action=drop, comment=tik:wgnet:…`] : []),
+      ...(add!.netOnly ? [`/ip/firewall/filter/add chain=input src-address=${ip.host} … (DNS only), chain=forward out-interface-list=WAN action=accept, then drop, comment=tik:wgnet:…`] : []),
     ], { kind: 'wireguard-peer', interface: 'wg-tik', name, public_key: add!.pub, allowed_address: `${ip.host}/${ip.bits}`, internet_only: add!.netOnly }) }}>Review & apply</button>{/snippet}
   </Modal>
 {/if}

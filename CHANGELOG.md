@@ -9,7 +9,9 @@ still waiting for a test on real hardware.
 
 ### Added
 - **VPN:** "Internet only" per device in Connect a device: the device gets the internet and the router's DNS, and
-  reaches nothing at home (no LAN devices, no router settings, no other VPN devices). The rules go with the peer.
+  reaches nothing at home (no LAN devices, VLANs, tunnels, router settings or other VPN devices): it may only forward
+  out of the WAN interface list. The rules go with the peer, and an existing device can be switched either way from
+  the peers table.
 
 ## [0.1.0] - 2026-12-16
 
