@@ -401,7 +401,7 @@
   .warnc { color: var(--warn); }
   .dash { display: grid; grid-template-columns: 250px minmax(0, 1fr); min-height: calc(100vh - 46px); }
   /* left column */
-  .side { border-right: 1px solid var(--line); padding: 14px 14px 30px; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
+  .side { background: var(--panel); border-right: 1px solid var(--line); padding: 14px 14px 30px; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
   .clock { text-align: center; padding-bottom: 8px; border-bottom: 1px solid var(--line); margin: 0 -14px 6px; }
   .hw { margin: 10px 0 14px; }
   .dev { font-size: 13px; }
