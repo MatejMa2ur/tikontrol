@@ -1,11 +1,11 @@
 //! tikontrol companion: a small desktop app next to a self-hosted tikontrol. VPN home in one click (through the
 //! computer's own WireGuard), automatic when away, this computer's connection, nearby MikroTik devices and a way
 //! into tikontrol. Unofficial personal project, not by MikroTik. No telemetry: it talks only to the local network,
-//! the router's VPN endpoint and the tikontrol address you enter.
+//! the router's VPN endpoint, the tikontrol address you enter and the home computers you list for remote desktop.
 //!
 //! It lives in the tray (menu bar): the menu shows the VPN and home state, connects and disconnects, and opens
 //! tikontrol in the browser, which is where everything else is done. The small window is for setting up.
-//! Each feature is its own module and window section (`ui.rs`), so new ones (remote desktop is planned) slot in.
+//! Each feature is its own module and window section (`ui.rs`), so new ones slot in.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod autostart;
@@ -13,6 +13,7 @@ mod config;
 mod mndp;
 mod net;
 mod profile;
+mod remote;
 mod tray;
 mod ui;
 mod vpn;
@@ -77,7 +78,12 @@ fn main() -> eframe::Result {
                         menu_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
                         ui::show(&menu_ctx, true);
                     }
-                    _ => {}
+                    // a saved computer, looked up now (the list may have changed since the menu was built)
+                    _ => {
+                        if let Some(c) = tray::remote_index(id).and_then(|i| st.cfg.remote.get(i)) {
+                            send(worker::Cmd::RemoteOpen(c.name.clone()));
+                        }
+                    }
                 }
                 menu_ctx.request_repaint();
             });
@@ -119,7 +125,7 @@ fn start_tray(shared: worker::Shared) -> ui::TrayHandle {
             Ok(mut t) => {
                 let _ = ok_tx.send(true);
                 gtk::glib::timeout_add_local(std::time::Duration::from_secs(1), move || {
-                    if let Ok(s) = shared.lock() { t.show(tray::View::of(&s)); }
+                    if let Ok(s) = shared.lock() { t.show(tray::View::of(&s), &s.cfg.remote.iter().map(|c| c.name.clone()).collect::<Vec<_>>()); }
                     gtk::glib::ControlFlow::Continue
                 });
                 gtk::main();

@@ -4,7 +4,7 @@
 //! on the window's main thread.
 
 use crate::worker::State;
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 pub const OPEN: &str = "open";
@@ -14,6 +14,13 @@ pub const START: &str = "start";
 pub const SETTINGS: &str = "settings";
 pub const QUIT: &str = "quit";
 const STATUS: &str = "status";
+/// A remote desktop item's id is this plus its place in the list.
+const REMOTE: &str = "rd:";
+
+/// The place in the remote desktop list of a menu item id.
+pub fn remote_index(id: &str) -> Option<usize> {
+    id.strip_prefix(REMOTE)?.parse().ok()
+}
 
 /// What the tray shows, taken from the worker's state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -94,6 +101,10 @@ pub struct Tray {
     auto: CheckMenuItem,
     start: CheckMenuItem,
     last: Option<View>,
+    menu: Menu,
+    /// "Remote desktop", in the menu only while the list has computers.
+    remote: Submenu,
+    remote_names: Vec<String>,
 }
 
 impl Tray {
@@ -106,20 +117,40 @@ impl Tray {
         let start = CheckMenuItem::with_id(START, "Start with the computer", true, false, None);
         let settings = MenuItem::with_id(SETTINGS, "Settings…", true, None);
         let quit = MenuItem::with_id(QUIT, "Quit", true, None);
+        let remote = Submenu::new("Remote desktop", true);
         let sep = PredefinedMenuItem::separator;
         menu.append_items(&[&status, &sep(), &open, &toggle, &sep(), &auto, &start, &sep(), &settings, &quit]).map_err(|e| e.to_string())?;
         let icon = TrayIconBuilder::new()
-            .with_menu(Box::new(menu))
+            .with_menu(Box::new(menu.clone()))
             // macOS menu bar convention: a click opens the menu (its first item opens tikontrol)
             .with_menu_on_left_click(cfg!(target_os = "macos"))
             .with_tooltip("tikontrol companion")
             .with_icon(icon(View::default()))
             .build()
             .map_err(|e| e.to_string())?;
-        Ok(Tray { icon, status, open, toggle, auto, start, last: None })
+        Ok(Tray { icon, status, open, toggle, auto, start, last: None, menu, remote, remote_names: Vec::new() })
     }
 
-    pub fn show(&mut self, v: View) {
+    /// The saved computers' labels (user data: menu items show text only, `&` shows as itself).
+    fn show_remote(&mut self, names: &[String]) {
+        if self.remote_names == names {
+            return;
+        }
+        while self.remote.remove_at(0).is_some() {}
+        for (i, n) in names.iter().enumerate() {
+            let _ = self.remote.append(&MenuItem::with_id(format!("{REMOTE}{i}"), crate::remote::menu_text(n), true, None));
+        }
+        match (self.remote_names.is_empty(), names.is_empty()) {
+            // after "Connect VPN home": status, separator, open, toggle
+            (true, false) => { let _ = self.menu.insert(&self.remote, 4); }
+            (false, true) => { let _ = self.menu.remove(&self.remote); }
+            _ => {}
+        }
+        self.remote_names = names.to_vec();
+    }
+
+    pub fn show(&mut self, v: View, remote: &[String]) {
+        self.show_remote(remote);
         // a check item ticks itself when clicked; put it back to what is true (the click becomes a command)
         if self.auto.is_checked() != v.auto {
             self.auto.set_checked(v.auto);
@@ -164,7 +195,7 @@ pub fn on_menu(f: impl Fn(&str) + Send + Sync + 'static) {
 
 #[cfg(test)]
 mod tests {
-    use super::View;
+    use super::{remote_index, View};
 
     #[test]
     fn the_menu_says_where_things_stand() {
@@ -180,5 +211,12 @@ mod tests {
         assert_eq!(v.status(), "VPN: working… · at home");
         v.attention = true;
         assert!(v.tooltip().contains("needs you"));
+    }
+
+    #[test]
+    fn remote_items_carry_their_place() {
+        assert_eq!(remote_index("rd:3"), Some(3));
+        assert_eq!(remote_index("rd:x"), None);
+        assert_eq!(remote_index("open"), None);
     }
 }

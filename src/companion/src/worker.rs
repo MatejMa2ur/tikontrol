@@ -3,7 +3,7 @@
 
 use crate::config::Config;
 use crate::net::{self, Link};
-use crate::{profile, vpn};
+use crate::{profile, remote, vpn};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -43,6 +43,12 @@ pub enum Cmd {
     Autostart(bool),
     /// Read everything now (the window or the tray menu was just opened).
     Refresh,
+    /// Add a computer to the remote desktop list (checked again here).
+    RemoteAdd { name: String, address: String, kind: remote::Kind, port: String },
+    /// Remove the computer of this name.
+    RemoteRemove(String),
+    /// Open the computer of this name in the OS's remote desktop app, bringing the VPN up first when away.
+    RemoteOpen(String),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -65,6 +71,15 @@ pub struct State {
     pub offer: Option<Offer>,
     /// Starts with the computer (read once at start, then as set here).
     pub autostart: bool,
+    /// Whether each saved remote desktop computer answered (same order as `cfg.remote`); empty: not checked yet.
+    pub remote: Vec<bool>,
+}
+
+impl State {
+    /// Away from home with the VPN off: home computers can't be reached, and aren't probed.
+    pub fn away_without_vpn(&self) -> bool {
+        self.home == Some(false) && !self.vpn_up
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -175,6 +190,23 @@ fn run(shared: Shared, seen: Arc<Mutex<crate::mndp::Seen>>, rx: Receiver<Cmd>, w
                 done = Some(crate::autostart::set(on).map(|_| String::new()));
                 autostart = crate::autostart::is_on();
             }
+            Some(Cmd::RemoteAdd { name, address, kind, port }) => {
+                done = Some(remote::check_new(&cfg.remote, &name, &address, kind, &port).and_then(|c| {
+                    cfg.remote.push(c);
+                    cfg.save().map(|_| String::new())
+                }));
+            }
+            Some(Cmd::RemoteRemove(name)) => {
+                cfg.remote.retain(|c| c.name != name);
+                done = Some(cfg.save().map(|_| String::new()));
+            }
+            Some(Cmd::RemoteOpen(name)) => {
+                let before = shared.lock().map(|s| s.clone()).unwrap_or_default();
+                if before.away_without_vpn() {
+                    manual = true; // brought up for this: auto-connect doesn't take it down again
+                }
+                done = Some(open_remote(&cfg, &name, &before, dir.as_deref(), &note));
+            }
             Some(Cmd::Refresh) | None => {}
         }
         // everything each tick while the window is open (or something was asked); hidden: Wi-Fi and delays once a minute
@@ -216,12 +248,57 @@ fn run(shared: Shared, seen: Arc<Mutex<crate::mndp::Seen>>, rx: Receiver<Cmd>, w
         } else {
             (before.router_ms, before.tikontrol_ms)
         };
+        // the saved computers only, and only while the window is open or something was asked; never on someone
+        // else's network with the VPN off
+        let shown = now().saturating_sub(SHOWN.load(Ordering::Relaxed)) < 30;
+        let away_without_vpn = home == Some(false) && !up;
+        let remote_reach = if away_without_vpn || cfg.remote.is_empty() {
+            Vec::new()
+        } else if shown || cmd_seen {
+            remote::probe_all(&cfg.remote)
+        } else if before.remote.len() == cfg.remote.len() {
+            before.remote.clone()
+        } else {
+            Vec::new()
+        };
         if let Ok(mut st) = shared.lock() {
             let (note, note_ok) = match done { Some(Ok(n)) => (n, true), Some(Err(e)) => (e, false), None => (st.note.clone(), st.note_ok) };
-            *st = State { cfg: cfg.clone(), link, home, home_hint, vpn_up: up, router_ms, tikontrol_ms, note, note_ok, busy: false, offer, autostart };
+            *st = State { cfg: cfg.clone(), link, home, home_hint, vpn_up: up, router_ms, tikontrol_ms, note, note_ok, busy: false, offer, autostart, remote: remote_reach };
         }
         wake();
     }
+}
+
+/// Opens a saved computer. Away from home with the VPN off, the VPN comes up first (and must be up within 30 s).
+fn open_remote(cfg: &Config, name: &str, before: &State, dir: Option<&Path>, note: &dyn Fn(&str)) -> Result<String, String> {
+    let c = cfg.remote.iter().find(|c| c.name == name).ok_or("That computer isn't in the list any more.")?;
+    if before.away_without_vpn() {
+        let (Some(t), Some(d)) = (&cfg.tunnel, dir) else {
+            return Err("You're away from home: set up the VPN first.".into());
+        };
+        note("Connecting the VPN…");
+        vpn::set(t, true, d)?;
+        let mut up = false;
+        for _ in 0..60 {
+            if vpn::is_up(t) {
+                up = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        if !up {
+            return Err("The VPN didn't come up, so the computer can't be reached.".into());
+        }
+        // a moment for the tunnel to pass traffic
+        for _ in 0..5 {
+            if remote::probe(c, Duration::from_secs(1)) {
+                break;
+            }
+        }
+    }
+    note(&format!("Opening {}…", c.name));
+    remote::open(c)?;
+    Ok(String::new())
 }
 
 fn import(cfg: &mut Config, path: &Path, remove: bool, auto: bool, dir: Option<&Path>) -> Result<String, String> {

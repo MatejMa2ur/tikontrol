@@ -18,6 +18,8 @@ pub struct Config {
     pub auto_connect: bool,
     /// The home router's WireGuard public key, from the first profile: a profile for another router gets a warning.
     pub peer_key: Option<String>,
+    /// Computers at home to open with the OS's remote desktop app (labels and addresses only).
+    pub remote: Vec<crate::remote::Computer>,
 }
 
 fn path() -> Option<PathBuf> {
@@ -33,6 +35,7 @@ impl Config {
     fn clean(mut self) -> Self {
         self.tunnel = self.tunnel.filter(|t| crate::profile::valid_name(t));
         self.home_gateway_mac = self.home_gateway_mac.and_then(|m| crate::net::norm_mac(&m));
+        self.remote = crate::remote::clean(std::mem::take(&mut self.remote));
         if crate::net::url_parts(&self.tikontrol_url).is_none() && !self.tikontrol_url.is_empty() {
             self.tikontrol_url.clear();
         }
@@ -55,6 +58,6 @@ mod tests {
     fn hand_edited_settings_are_checked() {
         let c: Config = serde_json::from_str(r#"{"tunnel":"a b; rm","home_gateway_mac":"2:0:0:aa:bb:1","tikontrol_url":"javascript:x","auto_connect":true,"unknown":1}"#).unwrap();
         let c = c.clean();
-        assert_eq!(c, Config { tikontrol_url: "".into(), tunnel: None, endpoint: None, home_gateway_mac: Some("02:00:00:AA:BB:01".into()), auto_connect: true, peer_key: None });
+        assert_eq!(c, Config { tikontrol_url: "".into(), tunnel: None, endpoint: None, home_gateway_mac: Some("02:00:00:AA:BB:01".into()), auto_connect: true, peer_key: None, remote: vec![] });
     }
 }

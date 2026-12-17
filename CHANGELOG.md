@@ -19,6 +19,10 @@ still waiting for a test on real hardware.
   enabled once with Source: GitHub Actions (docs/RELEASING.md).
 - **Security reports:** SECURITY.md asks for vulnerabilities to be reported privately through GitHub's "Report a
   vulnerability"; the website points there too.
+- **Companion: remote desktop.** Save a few home computers (name, address, RDP or VNC) and open one from Settings or
+  the tray menu in the computer's own remote desktop app (Remote Desktop Connection, Windows App, Screen Sharing,
+  Remmina). Away from home it connects the VPN first. It only checks the saved computers, only while the window is
+  open, and never forwards ports or relays anything (docs/COMPANION.md).
 - **Companion:** the release can sign and notarise the macOS app with a Developer ID, and sign the Windows app
   through SignPath Foundation's free open-source signing, each when its optional secrets are set
   (docs/RELEASING.md, docs/CODE_SIGNING.md); without them the builds stay unsigned as before.

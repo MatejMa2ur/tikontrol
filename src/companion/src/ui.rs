@@ -1,5 +1,5 @@
 //! The settings window: setting up the VPN and tikontrol's address, plus what this computer sees. Day to day the
-//! tray menu (`tray.rs`) is enough. A new feature (remote desktop is planned) is a new module plus a section here.
+//! tray menu (`tray.rs`) is enough. A new feature is a new module plus a section here.
 
 use crate::mndp::{Neighbour, Seen};
 use crate::worker::{Cmd, Shared, State};
@@ -29,12 +29,20 @@ pub struct App {
     copied: bool,
     /// Something waited for the user at the last check (the window is brought up when that starts).
     attention: bool,
+    /// The remote desktop form: name, address, kind, port.
+    rd_name: String,
+    rd_addr: String,
+    rd_kind: crate::remote::Kind,
+    rd_port: String,
+    /// Computers were saved at start: the section starts open.
+    rd_open: bool,
 }
 
 impl App {
     pub fn new(shared: Shared, seen: Arc<Mutex<Seen>>, tx: Sender<Cmd>, tray: TrayHandle, nearby_err: Option<String>) -> Self {
-        let url = crate::config::load().tikontrol_url;
-        App { shared, seen, tx, tray, nearby_err, url, path: String::new(), offer_auto: true, copied: false, attention: false }
+        let cfg = crate::config::load();
+        let (url, rd_open) = (cfg.tikontrol_url, !cfg.remote.is_empty());
+        App { shared, seen, tx, tray, nearby_err, url, path: String::new(), offer_auto: true, copied: false, attention: false, rd_name: String::new(), rd_addr: String::new(), rd_kind: crate::remote::Kind::Rdp, rd_port: String::new(), rd_open }
     }
 }
 
@@ -165,7 +173,7 @@ impl eframe::App for App {
         let st = self.shared.lock().map(|s| s.clone()).unwrap_or_default();
         let v = crate::tray::View::of(&st);
         if let Some(t) = self.tray.local.as_mut() {
-            t.show(v);
+            t.show(v, &st.cfg.remote.iter().map(|c| c.name.clone()).collect::<Vec<_>>());
         }
         // a downloaded profile or "is this home?" waits for an answer: bring the window up once
         if v.attention && !self.attention {
@@ -304,6 +312,7 @@ impl App {
                 }
             });
         });
+        self.remote_desktop(ui, st);
         egui::CollapsingHeader::new(RichText::new("This computer").strong()).id_salt("computer").show(ui, |ui| {
             match &st.link.wifi {
                 Some(w) => {
@@ -352,6 +361,74 @@ impl App {
     }
 }
 
+impl App {
+    /// Saved home computers, each opened in the OS's own remote desktop app over the VPN.
+    fn remote_desktop(&mut self, ui: &mut Ui, st: &State) {
+        use crate::remote::{self, Kind, Reach};
+        egui::CollapsingHeader::new(RichText::new("Remote desktop").strong()).id_salt("remote").default_open(self.rd_open).show(ui, |ui| {
+            ui.label(RichText::new("Opens a computer at home in this computer's own remote desktop app, at home or over the VPN. Turn on Remote Desktop (Windows) or Screen Sharing (Mac) on that computer.").small().color(GREY));
+            for (i, c) in st.cfg.remote.iter().enumerate() {
+                let r = remote::reach(st.remote.get(i).copied(), st.away_without_vpn());
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&c.name).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (dot, tc) = match r { Reach::Yes => (GREEN, GREEN_TEXT), Reach::VpnNeeded => (AMBER, AMBER), _ => (GREY, GREY) };
+                        pill(ui, r.text(), dot, tc);
+                    });
+                });
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{} · {}", c.target(), if c.kind == Kind::Rdp { "RDP" } else { "VNC" })).color(GREY));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Remove").on_hover_text(format!("Remove {} from the list", c.name)).clicked() {
+                            let _ = self.tx.send(Cmd::RemoteRemove(c.name.clone()));
+                        }
+                        let open = ui.add_enabled(!st.busy, accent_button("Open")).on_hover_text(if r == Reach::VpnNeeded { "Connects the VPN first" } else { "Opens it in the remote desktop app" });
+                        if open.clicked() {
+                            let _ = self.tx.send(Cmd::RemoteOpen(c.name.clone()));
+                        }
+                    });
+                });
+            }
+            if st.cfg.remote.len() >= remote::MAX {
+                return;
+            }
+            ui.separator();
+            ui.label(RichText::new("Add a computer").strong());
+            egui::Grid::new("rd_form").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+                let l = ui.label("Name");
+                ui.add(egui::TextEdit::singleline(&mut self.rd_name).hint_text("Office PC").desired_width(210.0)).labelled_by(l.id);
+                ui.end_row();
+                let l = ui.label("Address");
+                ui.add(egui::TextEdit::singleline(&mut self.rd_addr).hint_text("192.168.88.20 or office-pc.lan").desired_width(210.0)).labelled_by(l.id);
+                ui.end_row();
+                let l = ui.label("Type");
+                egui::ComboBox::from_id_salt("rd_kind").selected_text(self.rd_kind.label()).show_ui(ui, |ui| {
+                    for k in [Kind::Rdp, Kind::Vnc] {
+                        ui.selectable_value(&mut self.rd_kind, k, k.label());
+                    }
+                }).response.labelled_by(l.id);
+                ui.end_row();
+                let l = ui.label("Port");
+                ui.add(egui::TextEdit::singleline(&mut self.rd_port).hint_text(self.rd_kind.default_port().to_string()).desired_width(70.0)).labelled_by(l.id);
+                ui.end_row();
+            });
+            let checked = remote::check_new(&st.cfg.remote, &self.rd_name, &self.rd_addr, self.rd_kind, &self.rd_port);
+            if ui.add_enabled(checked.is_ok(), egui::Button::new("Add")).clicked() {
+                let _ = self.tx.send(Cmd::RemoteAdd { name: self.rd_name.clone(), address: self.rd_addr.clone(), kind: self.rd_kind, port: self.rd_port.clone() });
+                self.rd_name.clear();
+                self.rd_addr.clear();
+                self.rd_port.clear();
+            }
+            // what's wrong, once something is typed
+            let typed = !self.rd_name.trim().is_empty() || !self.rd_addr.trim().is_empty();
+            if let (true, Err(e)) = (typed, &checked) {
+                ui.label(RichText::new(e.as_str()).color(ERR));
+            }
+        });
+    }
+}
+
 /// What to paste into an issue: versions and states only. No addresses, MACs, network or tunnel names, URLs, keys or
 /// free text, since issues are public.
 pub fn report(st: &State) -> String {
@@ -367,6 +444,7 @@ pub fn report(st: &State) -> String {
         format!("router found: {}; delay: {}", yn(st.link.gateway.is_some()), ms(st.router_ms)),
         format!("wi-fi: {}", yn(st.link.wifi.is_some())),
         format!("tikontrol set: {}; reachable: {}", yn(!st.cfg.tikontrol_url.is_empty()), ms(st.tikontrol_ms)),
+        format!("remote desktop computers: {}; reachable: {}", st.cfg.remote.len(), st.remote.iter().filter(|r| **r).count()),
         // the message itself is left out: errors can carry file paths (a user name) and connection names
         format!("last message: {}", if st.note.is_empty() { "none" } else if st.note_ok { "ok" } else { "error" }),
     ]
