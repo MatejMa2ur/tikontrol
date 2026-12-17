@@ -4,18 +4,22 @@
 use crate::config::Config;
 use crate::net::{self, Link};
 use crate::{profile, vpn};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub enum Cmd {
     Vpn(bool),
-    /// Import a profile file; `remove` deletes it afterwards (a download, so the key isn't left behind).
-    ImportFile { path: std::path::PathBuf, remove: bool },
+    /// Import a profile file. `remove` deletes it afterwards (a download, so the key isn't left behind); `auto` turns on
+    /// connecting by itself away from home (and starting with the computer), as ticked in the offer.
+    ImportFile { path: PathBuf, remove: bool, auto: bool },
     /// Don't offer this download again.
-    Dismiss(std::path::PathBuf),
+    Dismiss(PathBuf),
     /// The network the computer is on now is home.
     SetHome,
+    /// It isn't: stop asking on this network.
+    NotHome,
     Save(Config),
 }
 
@@ -25,38 +29,57 @@ pub struct State {
     pub link: Link,
     /// None: not known (no home set, or no network).
     pub home: Option<bool>,
+    /// No home yet and this network's router announces itself as a MikroTik: ask "is this home?" (never decided alone).
+    pub home_hint: bool,
     pub vpn_up: bool,
     pub router_ms: Option<u128>,
     pub tikontrol_ms: Option<u128>,
     /// The last result or error, shown in the window.
     pub note: String,
-    pub busy: bool,
     /// The note is good news, not an error.
     pub note_ok: bool,
-    /// A profile just downloaded from tikontrol, offered for one-click use.
+    pub busy: bool,
+    /// A VPN profile just downloaded, offered for one-click use.
     pub offer: Option<Offer>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Offer {
     pub name: String,
-    pub path: std::path::PathBuf,
+    pub path: PathBuf,
+    /// Where the VPN would connect, and whether all traffic goes there: shown, because anyone can make a browser
+    /// download a `.conf`.
+    pub endpoint: String,
+    pub full: bool,
+    /// A different home router than the one already set up.
+    pub other_router: bool,
 }
 
-/// A profile from tikontrol downloaded in the last 15 minutes, not offered before. Only small `.conf` files that pass
-/// `profile::check` count.
-pub fn find_download(dir: &std::path::Path, skip: &[std::path::PathBuf]) -> Option<Offer> {
+/// The tunnel name for a file: always `tik-…`, so it can't collide with the user's own VPN or Wi-Fi connections.
+pub fn tunnel_name(stem: &str) -> String {
+    let stem = stem.strip_prefix("tik-").unwrap_or(stem);
+    profile::name_from_file(&format!("tik-{stem}"))
+}
+
+/// A VPN profile downloaded in the last 15 minutes and not offered before. Only small regular `.conf` files that pass
+/// `profile::check` and carry tikontrol's address line count; once a tikontrol address is known, it must match.
+pub fn find_download(dir: &Path, skip: &[PathBuf], cfg: &Config) -> Option<Offer> {
     let now = std::time::SystemTime::now();
     std::fs::read_dir(dir).ok()?.flatten().find_map(|e| {
         let path = e.path();
-        let m = e.metadata().ok()?;
+        let m = e.metadata().ok()?; // not followed: a symlink is skipped
         let fresh = now.duration_since(m.modified().ok()?).ok()? < Duration::from_secs(900);
         if !m.is_file() || m.len() > 4096 || !fresh || skip.contains(&path) || path.extension()? != "conf" {
             return None;
         }
-        let name = profile::name_from_file(path.file_stem()?.to_str()?);
-        profile::check(&name, &std::fs::read_to_string(&path).ok()?).ok()?;
-        Some(Offer { name, path })
+        let name = tunnel_name(path.file_stem()?.to_str()?);
+        let p = profile::check(&name, &profile::read(&path).ok()?).ok()?;
+        let url = p.tikontrol.as_deref()?;
+        if !cfg.tikontrol_url.is_empty() && url != cfg.tikontrol_url {
+            return None;
+        }
+        let other_router = cfg.peer_key.as_ref().is_some_and(|k| *k != p.peer_key);
+        Some(Offer { name, path, endpoint: p.endpoint, full: p.full, other_router })
     })
 }
 
@@ -70,9 +93,13 @@ pub fn spawn(shared: Shared, seen: Arc<Mutex<crate::mndp::Seen>>, wake: impl Fn(
 
 fn run(shared: Shared, seen: Arc<Mutex<crate::mndp::Seen>>, rx: Receiver<Cmd>, wake: impl Fn()) {
     let dir = vpn::dir();
+    if let Some(d) = &dir {
+        vpn::clean_up(d);
+    }
     let downloads = dirs::download_dir().or_else(|| dirs::home_dir().map(|h| h.join("Downloads")));
     let mut cfg = crate::config::load();
-    let (mut last_mac, mut manual, mut skip) = (None::<String>, false, Vec::<std::path::PathBuf>::new());
+    let (mut last_mac, mut manual) = (None::<String>, false);
+    let (mut skip, mut not_home) = (Vec::<PathBuf>::new(), Vec::<String>::new());
     loop {
         let cmd = match rx.recv_timeout(Duration::from_secs(10)) {
             Ok(c) => Some(c),
@@ -91,38 +118,18 @@ fn run(shared: Shared, seen: Arc<Mutex<crate::mndp::Seen>>, rx: Receiver<Cmd>, w
                 });
             }
             Some(Cmd::Dismiss(p)) => skip.push(p),
-            Some(Cmd::ImportFile { path, remove }) => {
+            Some(Cmd::ImportFile { path, remove, auto }) => {
                 skip.push(path.clone());
-                let name = profile::name_from_file(path.file_stem().and_then(|s| s.to_str()).unwrap_or_default());
-                let text = std::fs::metadata(&path).ok().filter(|m| m.len() <= 4096).and_then(|_| std::fs::read_to_string(&path).ok()).unwrap_or_default();
-                done = Some(match (profile::check(&name, &text), &dir) {
-                    (Ok(p), Some(d)) => match vpn::import(&p.name, &text, d) {
-                        Ok(()) => {
-                            if remove {
-                                let _ = std::fs::remove_file(&path);
-                            }
-                            cfg.tunnel = Some(p.name.clone());
-                            cfg.endpoint = Some(p.endpoint);
-                            if let Some(u) = p.tikontrol.filter(|_| cfg.tikontrol_url.is_empty()) {
-                                cfg.tikontrol_url = u;
-                            }
-                            cfg.auto_connect = true; // fewest clicks: away from home it just works
-                            let _ = cfg.save();
-                            Ok(if cfg!(target_os = "macos") { format!("Confirm {} in the WireGuard app.", p.name) } else { format!("{} is ready.", p.name) })
-                        }
-                        Err(e) => Err(e),
-                    },
-                    (Err(e), _) => Err(e),
-                    (_, None) => Err("no folder for the profile".into()),
-                });
+                done = Some(import(&mut cfg, &path, remove, auto, dir.as_deref()));
             }
             Some(Cmd::SetHome) => {
-                let l = net::read();
-                done = Some(match l.gateway_mac {
+                done = Some(match net::read().gateway_mac {
+                    Some(m) if net::shared_mac(&m) => Err("This network's router uses a shared address, so it can't be recognised as home.".into()),
                     Some(m) => { cfg.home_gateway_mac = Some(m); let _ = cfg.save(); Ok("This network is home now.".into()) }
                     None => Err("Can't see this network's router.".into()),
                 });
             }
+            Some(Cmd::NotHome) => not_home.extend(last_mac.clone()),
             Some(Cmd::Save(c)) => {
                 cfg = c;
                 done = Some(cfg.save().map(|_| String::new()));
@@ -130,27 +137,29 @@ fn run(shared: Shared, seen: Arc<Mutex<crate::mndp::Seen>>, rx: Receiver<Cmd>, w
             None => {}
         }
         let link = net::read();
-        // no home yet and the router in front of us announces itself as a MikroTik: that's home
-        if cfg.home_gateway_mac.is_none() {
-            let mikrotik = link.gateway_mac.as_ref().is_some_and(|g| seen.lock().is_ok_and(|s| s.list().iter().any(|n| &n.mac == g)));
-            if mikrotik {
-                cfg.home_gateway_mac.clone_from(&link.gateway_mac);
-                let _ = cfg.save();
-            }
-        }
-        let offer = downloads.as_deref().and_then(|d| find_download(d, &skip));
-        if link.gateway_mac != last_mac {
-            manual = false; // a new network: automatic again
+        // a new network makes it automatic again; a moment without a gateway (a full tunnel coming up or going down)
+        // isn't a new network
+        if link.gateway_mac.is_some() && link.gateway_mac != last_mac {
+            manual = false;
             last_mac.clone_from(&link.gateway_mac);
         }
         let home = match (&cfg.home_gateway_mac, &link.gateway_mac) {
             (Some(h), Some(g)) => Some(h == g),
             _ => None,
         };
+        let home_hint = cfg.home_gateway_mac.is_none() && cfg.tunnel.is_some() && link.gateway_mac.as_ref().is_some_and(|g| {
+            !net::shared_mac(g) && !not_home.contains(g) && seen.lock().is_ok_and(|s| s.list().iter().any(|n| &n.mac == g))
+        });
+        let offer = downloads.as_deref().and_then(|d| find_download(d, &skip, &cfg));
         let mut up = cfg.tunnel.as_deref().is_some_and(vpn::is_up);
         if let (Some(want), Some(t), Some(d)) = (net::auto_vpn(cfg.auto_connect, home, up, manual), &cfg.tunnel, &dir) {
-            if vpn::set(t, want, d).is_ok() {
-                up = want;
+            match vpn::set(t, want, d) {
+                Ok(()) => up = want,
+                Err(e) => {
+                    // no retry every 10 s (on Windows that is an admin prompt each time): wait for the next network
+                    manual = true;
+                    done = Some(Err(format!("Couldn't {} by itself: {e}", if want { "connect" } else { "disconnect" })));
+                }
             }
         }
         let ms = |a: Option<std::net::SocketAddr>, refused_ok| a.and_then(|a| net::latency(a, refused_ok)).map(|d| d.as_millis());
@@ -158,8 +167,68 @@ fn run(shared: Shared, seen: Arc<Mutex<crate::mndp::Seen>>, rx: Receiver<Cmd>, w
         let tikontrol_ms = ms(net::url_addr(&cfg.tikontrol_url), false);
         if let Ok(mut st) = shared.lock() {
             let (note, note_ok) = match done { Some(Ok(n)) => (n, true), Some(Err(e)) => (e, false), None => (st.note.clone(), st.note_ok) };
-            *st = State { cfg: cfg.clone(), link, home, vpn_up: up, router_ms, tikontrol_ms, note, note_ok, busy: false, offer };
+            *st = State { cfg: cfg.clone(), link, home, home_hint, vpn_up: up, router_ms, tikontrol_ms, note, note_ok, busy: false, offer };
         }
         wake();
+    }
+}
+
+fn import(cfg: &mut Config, path: &Path, remove: bool, auto: bool, dir: Option<&Path>) -> Result<String, String> {
+    let dir = dir.ok_or("no folder for the profile")?;
+    let name = tunnel_name(path.file_stem().and_then(|s| s.to_str()).unwrap_or_default());
+    let text = profile::read(path)?;
+    let p = profile::check(&name, &text)?;
+    vpn::import(&p.name, &text, dir, cfg.tunnel.as_deref() == Some(p.name.as_str()))?;
+    if remove {
+        let _ = std::fs::remove_file(path);
+    }
+    cfg.tunnel = Some(p.name.clone());
+    cfg.endpoint = Some(p.endpoint);
+    cfg.peer_key = Some(p.peer_key);
+    if let Some(u) = p.tikontrol.filter(|_| cfg.tikontrol_url.is_empty()) {
+        cfg.tikontrol_url = u;
+    }
+    if auto {
+        cfg.auto_connect = true;
+        let _ = crate::autostart::set(true);
+    }
+    cfg.save()?;
+    Ok(if cfg!(target_os = "macos") { format!("Confirm {} in the WireGuard app.", p.name) } else { format!("{} is ready.", p.name) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const K: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    const K2: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=";
+
+    fn conf(url: &str, key: &str) -> String {
+        format!("{url}[Interface]\nPrivateKey = {K}\nAddress = 10.66.0.20/32\n\n[Peer]\nPublicKey = {key}\nEndpoint = home.example.net:13231\nAllowedIPs = 0.0.0.0/0\n")
+    }
+
+    #[test]
+    fn tunnel_names_always_start_with_tik() {
+        assert_eq!(tunnel_name("Home"), "tik-Home");
+        assert_eq!(tunnel_name("tik-Laptop"), "tik-Laptop");
+        assert_eq!(tunnel_name("eduroam"), "tik-eduroam");
+    }
+
+    #[test]
+    fn only_tikontrol_profiles_are_offered_and_a_new_router_is_flagged() {
+        let d = std::env::temp_dir().join(format!("tik-dl-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let url = "# tikontrol = https://192.168.88.2:8443/\n";
+        std::fs::write(d.join("other-vpn.conf"), conf("", K)).unwrap();
+        let mut cfg = Config::default();
+        assert_eq!(find_download(&d, &[], &cfg), None, "no tikontrol line: not offered");
+        std::fs::write(d.join("Laptop.conf"), conf(url, K)).unwrap();
+        let o = find_download(&d, &[], &cfg).unwrap();
+        assert_eq!((o.name.as_str(), o.endpoint.as_str(), o.full, o.other_router), ("tik-Laptop", "home.example.net", true, false));
+        assert_eq!(find_download(&d, std::slice::from_ref(&o.path), &cfg), None, "offered once");
+        cfg.peer_key = Some(K2.into());
+        assert!(find_download(&d, &[], &cfg).unwrap().other_router);
+        cfg.tikontrol_url = "https://192.0.2.9/".into();
+        assert_eq!(find_download(&d, &[], &cfg), None, "another tikontrol's profile");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

@@ -1,6 +1,6 @@
 # On a release tag vX.Y.Z: checks the tag matches the versions and the changelog, then makes a GitHub Release with the
 # install files, the desktop companion for Windows, macOS and Linux, and their SHA256SUMS. The image workflow (image.yml) publishes :X.Y.Z, :X.Y and :stable for the same tag.
-# Plain gh CLI: no third-party actions. Steps: docs/RELEASING.md.
+# The release itself uses the plain gh CLI; the companion builds use pinned actions. Steps: docs/RELEASING.md.
 name: release
 
 on:
@@ -56,7 +56,10 @@ jobs:
                 '<key>CFBundleIdentifier</key><string>io.github.matejma2ur.tikontrol.companion</string>' \
                 '<key>CFBundleExecutable</key><string>tikontrol-companion</string>' \
                 '<key>CFBundlePackageType</key><string>APPL</string>' \
-                '<key>LSMinimumSystemVersion</key><string>11.0</string>' '</dict></plist>' > "$a/Info.plist"
+                '<key>LSMinimumSystemVersion</key><string>11.0</string>' \
+                '<key>LSUIElement</key><true/>' \
+                '<key>NSLocationUsageDescription</key><string>macOS shows the Wi-Fi name only to apps with location access. It stays on this computer.</string>' \
+                '</dict></plist>' > "$a/Info.plist"
               (cd pkg && zip -qry ../$FILE .) ;;
             *) cp $b/tikontrol-companion pkg/ && tar -C pkg -czf $FILE . ;;
           esac

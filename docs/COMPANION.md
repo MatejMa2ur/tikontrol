@@ -14,18 +14,23 @@ personal project, not by MikroTik.
 About 6 MB, no installer, no account and no telemetry. It talks only to the local network, your router's VPN endpoint
 and your tikontrol.
 
-## Set up (about one click)
+## Set up (two clicks in the app)
 
 1. Install WireGuard if the computer doesn't have it: [WireGuard for Windows](https://www.wireguard.com/install/), the
    WireGuard app from the Mac App Store, or on Linux NetworkManager with WireGuard (most desktops have it).
 2. Download the app for your computer from the [latest release](https://github.com/MatejMa2ur/tikontrol/releases/latest),
    check it against `SHA256SUMS`, unpack it and start it.
 3. In tikontrol, open **Settings → VPN → Connect a device**, name the computer and download its profile.
-4. The app notices the download and asks **Use it?**: click it. That's all.
+4. The app notices the download and shows where it connects and whether it sends all traffic. Click **Use it**.
+5. At home, the app asks **Is this your home network?** once (when your router announces itself as a MikroTik;
+   otherwise click **This network is my home**). Click **Yes**.
 
-The app then knows the VPN, your tikontrol's address (tikontrol writes it into the profile) and, once it sees your
-router announce itself, which network is home. Auto-connect is on. If the router doesn't announce itself, click **This
-network is my home** once while at home.
+The app then knows the VPN and your tikontrol's address (tikontrol writes it into the profile), connects by itself
+away from home and starts with the computer, unless you untick that box in step 4.
+
+Only profiles that carry tikontrol's address line are offered, and once the app knows your tikontrol, only profiles
+from it. A profile for a different home router gets a warning. Home is never decided from the network alone: anyone on
+a network can announce a MikroTik, so you confirm it once.
 
 You can also drop a `.conf` file on the window, or paste its path.
 
@@ -37,7 +42,7 @@ could run commands, like `PostUp`, is refused) and hands it to the computer's Wi
 | | Where the key ends up | Admin rights |
 |---|---|---|
 | Linux | NetworkManager's store (`nmcli connection import`). The app's temporary copy is deleted at once. | No (the desktop session may connect) |
-| Windows | A tunnel service of WireGuard for Windows, which reads the profile from the app's private folder (`%LOCALAPPDATA%\tikontrol\tunnels`). | Yes: connecting and disconnecting show the admin prompt |
+| Windows | A tunnel service of WireGuard for Windows, which reads the profile from the app's private folder (`%LOCALAPPDATA%\tikontrol\tunnels`, which only you, SYSTEM and administrators can read). | Yes: connecting and disconnecting show the admin prompt. If you cancel it, the app doesn't ask again until the computer changes network. |
 | macOS | The WireGuard app, which keeps it in the keychain. You confirm the import there once; the app's copy is deleted after two minutes. | No |
 
 The downloaded file is deleted from Downloads after **Use it**, so the key isn't left there. The app's own settings
@@ -48,10 +53,14 @@ The downloaded file is deleted from Downloads after **Use it**, so the key isn't
 The builds aren't signed (that needs paid certificates, and this is a free personal project):
 
 - **Windows** shows SmartScreen: click **More info → Run anyway**.
-- **macOS**: right-click the app, choose **Open**, then **Open** again.
+- **macOS 15 and later**: open the app once (it is blocked), then **System Settings → Privacy & Security → Open
+  Anyway**, and confirm with your password. On older macOS, right-click the app and choose **Open**.
 
 ## Limits
 
+- Windows asks for admin rights on every connect and disconnect (WireGuard's tunnel service needs them). Planned: one
+  prompt at import that lets you start and stop the tunnel afterwards.
+- The app's tunnels are always named `tik-…`, so it never replaces one of your own connections.
 - Wi-Fi details on Windows are read from `netsh`, which only answers in English on English Windows; other languages
   show no details rather than wrong ones. Newer macOS hides the network name unless the app has location access.
 - The delay to the router is a TCP connection attempt (no ping, which needs admin rights).

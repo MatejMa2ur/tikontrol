@@ -6,6 +6,7 @@
 //! Each feature is its own module and window card (`ui.rs`), so new ones (remote desktop is planned) slot in.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod autostart;
 mod config;
 mod mndp;
 mod net;
@@ -17,7 +18,21 @@ mod worker;
 
 use std::sync::{Arc, Mutex};
 
+/// One copy at a time (two would fight over the VPN): the first holds a local port; a second launch asks it to show its
+/// window and quits. The port answers only on 127.0.0.1, and the only message is "show".
+const INSTANCE_PORT: u16 = 47851;
+
 fn main() -> eframe::Result {
+    let instance = match std::net::TcpListener::bind(("127.0.0.1", INSTANCE_PORT)) {
+        Ok(l) => l,
+        Err(_) => {
+            if let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", INSTANCE_PORT)) {
+                use std::io::Write;
+                let _ = s.write_all(b"show");
+            }
+            return Ok(());
+        }
+    };
     let shared: worker::Shared = Arc::default();
     let seen: Arc<Mutex<mndp::Seen>> = Arc::default();
     let nearby = mndp::listen(seen.clone()).err();
@@ -49,6 +64,20 @@ fn main() -> eframe::Result {
                     _ => {}
                 }
                 menu_ctx.request_repaint();
+            });
+            let show_ctx = ctx.clone();
+            std::thread::spawn(move || {
+                for s in instance.incoming().flatten() {
+                    use std::io::Read;
+                    let mut b = [0u8; 4];
+                    let mut s = s;
+                    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(1)));
+                    if s.read_exact(&mut b).is_ok() && &b == b"show" {
+                        show_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
+                        show_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
+                        show_ctx.request_repaint();
+                    }
+                }
             });
             let tray = start_tray(shared.clone());
             Ok(Box::new(ui::App::new(shared, seen, tx, tray, nearby)))

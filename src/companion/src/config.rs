@@ -16,6 +16,8 @@ pub struct Config {
     pub home_gateway_mac: Option<String>,
     /// Connect away from home and disconnect at home.
     pub auto_connect: bool,
+    /// The home router's WireGuard public key, from the first profile: a profile for another router gets a warning.
+    pub peer_key: Option<String>,
 }
 
 fn path() -> Option<PathBuf> {
@@ -31,7 +33,7 @@ impl Config {
     fn clean(mut self) -> Self {
         self.tunnel = self.tunnel.filter(|t| crate::profile::valid_name(t));
         self.home_gateway_mac = self.home_gateway_mac.and_then(|m| crate::net::norm_mac(&m));
-        if crate::net::url_addr(&self.tikontrol_url).is_none() && !self.tikontrol_url.is_empty() {
+        if crate::net::url_parts(&self.tikontrol_url).is_none() && !self.tikontrol_url.is_empty() {
             self.tikontrol_url.clear();
         }
         self
@@ -40,7 +42,8 @@ impl Config {
     pub fn save(&self) -> Result<(), String> {
         let p = path().ok_or("no config folder")?;
         std::fs::create_dir_all(p.parent().ok_or("no config folder")?).map_err(|e| e.to_string())?;
-        std::fs::write(&p, serde_json::to_string_pretty(self).map_err(|e| e.to_string())?).map_err(|e| format!("can't save settings: {e}"))
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        crate::vpn::write_private(&p, &text).map_err(|e| format!("can't save settings: {e}"))
     }
 }
 
@@ -52,6 +55,6 @@ mod tests {
     fn hand_edited_settings_are_checked() {
         let c: Config = serde_json::from_str(r#"{"tunnel":"a b; rm","home_gateway_mac":"2:0:0:aa:bb:1","tikontrol_url":"javascript:x","auto_connect":true,"unknown":1}"#).unwrap();
         let c = c.clean();
-        assert_eq!(c, Config { tikontrol_url: "".into(), tunnel: None, endpoint: None, home_gateway_mac: Some("02:00:00:AA:BB:01".into()), auto_connect: true });
+        assert_eq!(c, Config { tikontrol_url: "".into(), tunnel: None, endpoint: None, home_gateway_mac: Some("02:00:00:AA:BB:01".into()), auto_connect: true, peer_key: None });
     }
 }
