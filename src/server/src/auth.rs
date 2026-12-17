@@ -224,6 +224,22 @@ impl Limiter {
         }
     }
 
+    /// Checks and counts one attempt in one step, so parallel requests can't all pass the check
+    /// before any is counted. Give it back with `refund` when the attempt turns out to be right.
+    pub fn take(&mut self, ip: IpAddr) -> Result<(), u64> {
+        self.check(ip)?;
+        self.fail(ip);
+        Ok(())
+    }
+
+    /// Undoes the last `take`/`fail` of this address (a correct code is no failure).
+    pub fn refund(&mut self, ip: IpAddr) {
+        if let Some(q) = self.per_ip.get_mut(&ip) {
+            q.pop_back();
+        }
+        self.global.pop_back();
+    }
+
     pub fn success(&mut self, ip: IpAddr) {
         self.per_ip.remove(&ip);
     }
@@ -280,6 +296,19 @@ mod tests {
         assert!(!same_origin(Some("https://tik.lan:8443"), Some("tik.lan:8443"), Some("cross-site")));
         assert!(!same_origin(Some("https://tik.lan:8443.evil"), Some("tik.lan:8443"), None));
         assert!(same_origin(None, Some("tik.lan"), None)); // non-browser client; still needs the CSRF token
+    }
+
+    #[test]
+    fn take_counts_before_the_check_and_refund_gives_it_back() {
+        let mut l = Limiter::default();
+        let ip: IpAddr = "192.0.2.12".parse().unwrap();
+        for _ in 0..PER_IP_FAILS {
+            assert!(l.take(ip).is_ok());
+        }
+        assert!(l.take(ip).is_err(), "the sixth parallel attempt is refused");
+        l.refund(ip);
+        assert!(l.take(ip).is_ok());
+        assert_eq!(l.global.len(), PER_IP_FAILS);
     }
 
     #[test]

@@ -8,7 +8,8 @@
   let error = $state('')
   let busy = $state(false)
   // second step for a tikontrol account with MFA: the server holds the sign-in in an HttpOnly cookie
-  let step = $state<'password' | 'code'>('password')
+  let step = $state<'password' | 'code' | 'done'>('password')
+  let notice = $state('')
   let code = $state('')
   let codeInput = $state<HTMLInputElement | null>(null)
   $effect(() => { if (step === 'code') codeInput?.focus() })
@@ -23,7 +24,13 @@
         if (r?.mfa) { step = 'code'; return }
       } else {
         const r = await api<{ recoveryLeft?: number | null }>('/login/mfa', { method: 'POST', body: { code: code.trim() } })
-        if (typeof r?.recoveryLeft === 'number') alert(`You signed in with a recovery code. ${r.recoveryLeft} left: set up MFA again in Settings → System if your authenticator is lost.`)
+        if (typeof r?.recoveryLeft === 'number') {
+          // signed in: say so before the app loads, so the warning isn't missed
+          localStorage.setItem('tik.remember', String(remember))
+          notice = `You signed in with a recovery code. ${r.recoveryLeft} left. If your authenticator app is lost, turn MFA off and set it up again in Settings → Control Plane.`
+          step = 'done'
+          return
+        }
       }
       localStorage.setItem('tik.remember', String(remember))
       location.reload()
@@ -45,7 +52,10 @@
     <div class="logo" aria-hidden="true">tik</div>
     <h1>Sign in to tikontrol</h1>
     {#if step === 'password'}<p class="muted small">Sign in with your <b>MikroTik username and password</b>, the same as in WinBox. Your router group decides what you can do. If the router is unreachable, use tikontrol's local account instead.</p>{/if}
-    {#if step === 'password'}
+    <div role="status">{#if step === 'done'}<p class="small">{notice}</p>{/if}</div>
+    {#if step === 'done'}
+      <button type="button" class="btn primary" onclick={() => location.reload()}>Continue</button>
+    {:else if step === 'password'}
       <label>Username<input type="text" autocomplete="username" bind:value={name} required maxlength="64" /></label>
       <label>Password<input type="password" autocomplete="current-password" bind:value={password} required maxlength="256" /></label>
     {:else}
@@ -54,7 +64,7 @@
     {/if}
     <div aria-live="assertive" aria-atomic="true">{#if error}<p class="err" id="login-err">{error}</p>{/if}</div>
     {#if step === 'password'}<label class="keep"><input type="checkbox" bind:checked={remember} /> Keep me signed in on this browser for 30 days <span class="muted small">(also across updates; Sign out ends it)</span></label>{/if}
-    <button class="btn primary" disabled={busy}>{busy ? 'Signing in…' : step === 'code' ? 'Verify' : 'Sign in'}</button>
+    {#if step !== 'done'}<button class="btn primary" disabled={busy}>{busy ? 'Signing in…' : step === 'code' ? 'Verify' : 'Sign in'}</button>{/if}
     {#if step === 'code'}<button type="button" class="btn" onclick={back}>Back</button>{/if}
     <details class="small">
       <summary>Certificate warning? Trust this tikontrol</summary>
