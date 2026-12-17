@@ -1,6 +1,9 @@
 <script lang="ts">
   import { atLeast } from '../../lib/roles'
   import { NOTICE } from '../../lib/legal'
+  import { VERSION } from '../../lib/version'
+  import { whatsNew, currentCard } from '../../lib/ui/WhatsNew.svelte'
+  const card = currentCard()
   import { raw, router, isBackend, bytes } from '../../lib/data'
   import { site as siteId } from '../../lib/backend'
   import { canPush, cleanPolicy, compliance, score, type SitePolicy, type State } from '../../lib/policy'
@@ -340,6 +343,7 @@
 
 <Section title="About" desc="What tikontrol is, and what it is not.">
   <p class="muted small about">{NOTICE}</p>
+  <p class="small about">tikontrol {VERSION}{#if card} · <button class="link" onclick={() => (whatsNew.open = card)}>What’s new</button>{/if}</p>
 </Section>
 
 <style>
@@ -365,6 +369,9 @@
   .cmd { margin: 10px 0 4px; }
   .scroll { overflow-x: auto; }
   .about { margin: 0; max-width: 70ch; line-height: 1.5; }
+  .about + .about { margin-top: 8px; }
+  .link { border: 0; background: none; padding: 0; font: inherit; color: var(--accent); cursor: pointer; }
+  .link:hover { text-decoration: underline; }
   .warnbox { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--warn) 14%, transparent); color: var(--warn); margin: 8px 0; }
   .ack { display: inline-flex; gap: 6px; align-items: center; }
   .bad { color: var(--bad); }

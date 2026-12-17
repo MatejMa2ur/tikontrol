@@ -7,6 +7,10 @@ still waiting for a test on real hardware.
 
 ## [Unreleased]
 
+- **What's new card:** after an upgrade to a new major release (a new minor version before 1.0), the web UI shows a
+  short card with the highlights once, and Settings → System → About shows tikontrol's version and opens the card
+  again. The browser remembers the last version it showed (`tik.whatsNewSeen`); a fresh install shows nothing.
+  docs/RELEASING.md now asks for a Highlights list and a card for every major release.
 - **DHCP Guarding** (Ports page): the bridge drops DHCP offers from untrusted ports (`dhcp-snooping`, High risk).
   Trusted ports are picked on the port drawing; tikontrol suggests the port toward the DHCP server (an AP's gateway,
   followed through ARP and the bridge host table) and WAN/uplink ports, and refuses a setup that would leave every

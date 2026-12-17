@@ -15,7 +15,12 @@ Who follows what:
 ## Steps
 
 1. On a branch, move the `[Unreleased]` notes in `CHANGELOG.md` to a new `## [X.Y.Z] - <date>` section and update the
-   links at the bottom.
+   links at the bottom. That section becomes the GitHub Release notes (`release.yml`). A **major release** (`0.Y.0`
+   before 1.0, `X.0.0` after it; patch releases never) also gets:
+   - a short `### Highlights` list (3–6 plain one-line items) at the top of its section, above the detailed notes;
+   - an entry in `src/ui/src/lib/whatsnew.ts` with the same version and date, whose items match the highlights. The
+     web UI shows it once as a "What's new" card after the upgrade, and from Settings → System → About.
+     `tests/release.test.ts` fails when a major version has a changelog section but no card.
 2. Set the version in `src/server/Cargo.toml` and `src/companion/Cargo.toml` (then `cargo check` in each to update its `Cargo.lock`) and in `src/ui` with
    `npm version X.Y.Z --no-git-tag-version`. The install links in `site/tikontrol.html` follow in step 3.
 3. Point the install links at the new tag: replace the old `vX.Y.Z` in `README.md`, `docs/INSTALL.md`, `docs/DEPLOY.md`,
