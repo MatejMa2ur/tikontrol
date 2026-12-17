@@ -774,7 +774,12 @@ fn grants_access(v: &Value) -> bool {
                 || (m.get("kind").and_then(Value::as_str) == Some("vpn-kill-switch") && m.get("enabled").and_then(Value::as_bool) != Some(true))
                 || (m.get("kind").and_then(Value::as_str) == Some("safe-search") && m.get("youtube").and_then(Value::as_str) != Some("strict"))
                 // and so does turning rogue DHCP detection off: a rogue server would then go unnoticed
-                || (m.get("kind").and_then(Value::as_str) == Some("dhcp-alert") && m.get("enabled").and_then(Value::as_bool) != Some(true));
+                || (m.get("kind").and_then(Value::as_str) == Some("dhcp-alert") && m.get("enabled").and_then(Value::as_bool) != Some(true))
+                // DHCP Guarding off lets a rogue DHCP server answer again, and choosing which port is trusted decides
+                // whose offers get through: both stay with the person
+                || (m.get("kind").and_then(Value::as_str) == Some("dhcp-snooping") && (m.get("enabled").and_then(Value::as_bool) != Some(true) || m.get("trusted").and_then(Value::as_array).is_none_or(|t| !t.is_empty())))
+                // and traffic logging off hides a rule's matches from Events and the SIEM
+                || (m.get("kind").and_then(Value::as_str) == Some("firewall-log") && m.get("enabled").and_then(Value::as_bool) != Some(true));
             // a pinned SLA probe routes a host through a WAN of the caller's choosing
             let pinned = m.get("kind").and_then(Value::as_str) == Some("wan-probe") && m.get("gateway").and_then(Value::as_str).is_some_and(|g| !g.trim().is_empty());
             // isolation taken away from a network, or a Wi-Fi that puts clients on a VLAN or lets them see each other
@@ -1088,6 +1093,11 @@ mod tests {
         assert!(!grants_access(&json!({ "kind": "vpn-kill-switch", "name": "vpn1", "enabled": true })));
         assert!(grants_access(&json!({ "kind": "dhcp-alert", "interface": "bridge", "enabled": false })));
         assert!(!grants_access(&json!({ "kind": "dhcp-alert", "interface": "bridge", "enabled": true })));
+        assert!(grants_access(&json!({ "kind": "dhcp-snooping", "bridge": "bridge", "enabled": false })));
+        assert!(grants_access(&json!({ "kind": "batch", "title": "t", "intents": [{ "kind": "dhcp-snooping", "bridge": "bridge", "enabled": true, "trusted": ["ether5"] }] })), "picking the trusted port stays with the person");
+        assert!(!grants_access(&json!({ "kind": "dhcp-snooping", "bridge": "bridge", "enabled": true, "trusted": [] })));
+        assert!(grants_access(&json!({ "kind": "firewall-log", "id": "*A", "enabled": false })));
+        assert!(!grants_access(&json!({ "kind": "firewall-log", "id": "*A", "enabled": true, "name": "iot" })));
         assert!(!grants_access(&json!({ "kind": "force-local-dns" })));
         assert!(!grants_access(&json!({ "kind": "safe-search", "youtube": "strict" })));
         assert!(grants_access(&json!({ "kind": "safe-search", "youtube": "off" })));

@@ -61,6 +61,7 @@ fn main() {
         println!("tikontrol: demo mode, serving {f} instead of a router");
         a.demo = Some(Arc::new(snap));
     }
+    tikontrol::siem::configure(&app::lock(&a.store).state.siem); // off unless an admin turned it on
     let app = Arc::new(a);
     if let Some(t) = app::lock(&app.setup_token).as_ref() {
         println!("tikontrol: first start. Create the admin account in the browser with setup token {t}");

@@ -556,6 +556,8 @@ pub const AREAS: &[Area] = &[
     crate::intents::cmr::compile,
     crate::intents::switchmode::compile,
     crate::intents::webfig::compile,
+    crate::intents::guard::compile,
+    crate::intents::fwlog::compile,
 ];
 
 /// Entry point for the API: a batch, the areas, then the core intents. Unknown kinds are rejected.

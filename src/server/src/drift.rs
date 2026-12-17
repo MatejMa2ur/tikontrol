@@ -21,7 +21,7 @@ const MENUS: &[&str] = &[
     "vlans", "walledGarden", "walledGardenIp", "wgPeers", "wifi", "wifiNew", "wireguard",
 ];
 /// Fields that change without anyone changing the configuration.
-const VOLATILE: &[&str] = &["last-logged-in", "next-run", "running", "last-handshake", "rx", "tx", "name-count", "match-count", "status", "active", "last-seen", "bytes", "packets", "uptime", "current-tagged", "current-untagged"];
+const VOLATILE: &[&str] = &["last-logged-in", "next-run", "running", "last-handshake", "rx", "tx", "name-count", "match-count", "status", "active", "last-seen", "bytes", "packets", "uptime", "current-tagged", "current-untagged", ".id"];
 
 /// The configuration part of a snapshot: per menu, rows without volatile fields; dynamic rows dropped.
 pub fn blueprint(snap: &Value) -> BTreeMap<String, Vec<Value>> {

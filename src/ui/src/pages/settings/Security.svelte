@@ -8,6 +8,7 @@
   import { review, type Intent } from '../../lib/apply.svelte'
   import { prefs, displayName } from '../../lib/live.svelte'
   import { securityAudit, zoneCell, zonesOf } from '../../lib/security'
+  import { loggedAs, logName } from '../../lib/fwlog'
   import Icon from '../../lib/Icon.svelte'
   import Section from '../../lib/ui/Section.svelte'
   import Field from '../../lib/ui/Field.svelte'
@@ -16,6 +17,13 @@
   const rules: any[] = raw.filter ?? []
   const lists: any[] = (raw.addressLists ?? []).filter((l: any) => !l.dynamic)
   const sched: any[] = raw.scheduler ?? []
+  // traffic logging: log=yes + log-prefix=tik-<name> on one rule (firewall-log); needs the rule's .id from the snapshot
+  function logRule(r: any, on: boolean) {
+    const id = String(r['.id'] ?? '')
+    if (!on) return review(`Stop logging rule ${loggedAs(r)}`, `/ip/firewall/filter/set [find .id="${id}"] log=no log-prefix=""`, { kind: 'firewall-log', id, enabled: false })
+    const name = logName(r, rules)
+    review(`Log rule as tik-${name}`, `/ip/firewall/filter/set [find .id="${id}"] log=yes log-prefix=tik-${name}`, { kind: 'firewall-log', id, enabled: true, name })
+  }
   /** the part after a tikontrol tag prefix, '' when the row is not ours */
   const tagOf = (r: any, p: string) => (typeof r?.comment === 'string' && r.comment.startsWith(p) ? r.comment.slice(p.length) : '')
   const count = (list: string) => lists.filter((l) => l.list === list).length
@@ -193,11 +201,12 @@
   {/if}
 </Section>
 
-<Section title="Firewall rules" desc="{rules.length} rules, in order. tikontrol's own rules (tagged tik:fw: and tik:input:) can be removed here." ros="/ip/firewall/filter/print">
+<Section title="Firewall rules" desc="{rules.length} rules, in order. tikontrol's own rules (tagged tik:fw: and tik:input:) can be removed here. Log turns on traffic logging for one rule (zone rules included): its matches show in Logs & Alarms → Events, and a remote syslog action (System → Remote logging, topic firewall or info) sends them to your SIEM." ros="/ip/firewall/filter/print">
   <div class="scroll"><table>
     <thead><tr><th>#</th><th>Chain</th><th>Action</th><th>Match</th><th>Comment</th><th class="r" title="Packets this rule matched">Hits</th><th><span class="sr">Actions</span></th></tr></thead>
     <tbody>{#each rules as r, i}<tr class="nohover" class:off={r.disabled}><td>{i}</td><td>{r.chain}</td><td><span class="pill" class:bad={r.action === 'drop' || r.action === 'reject'} class:ok={r.action === 'accept'}>{r.action}</span></td><td class="small">{desc(r)}</td><td class="muted small">{r.comment ?? ''}</td><td class="r mono small">{#if r.packets != null}<span title="{Number(r.packets).toLocaleString()} packets, {bytes(Number(r.bytes ?? 0))} since the counters were last reset">{Number(r.packets) ? Number(r.packets).toLocaleString(undefined, { notation: 'compact' }) : '0'}</span>{:else}—{/if}</td>
-      <td class="r0">{#if tagOf(r, 'tik:fw:') || tagOf(r, 'tik:input:')}<button class="btn small" onclick={() => removeRule(r)}>Remove</button>{/if}</td></tr>{/each}</tbody>
+      <td class="r0">{#if loggedAs(r)}<span class="pill" title="Matches are logged as {loggedAs(r)}">logs</span> <button class="btn small" onclick={() => logRule(r, false)}>Stop log</button>{:else if r['.id'] && !r.dynamic}<button class="btn small" title="Log the packets this rule matches" onclick={() => logRule(r, true)}>Log</button>{/if}
+        {#if tagOf(r, 'tik:fw:') || tagOf(r, 'tik:input:')}<button class="btn small" onclick={() => removeRule(r)}>Remove</button>{/if}</td></tr>{/each}</tbody>
   </table></div>
   <h4>Add a forward rule</h4>
   <div class="add">

@@ -13,6 +13,7 @@ import { ipv6Status } from './ipv6'
 import { resilience as resilienceOf } from './resilience'
 import { wifiDoctor } from './wifidoctor'
 import { mergeSelf } from './selfclient'
+import { fwLogEvents } from './fwlog'
 export type { Kind, Insight }
 
 const files = import.meta.glob('./*.json', { eager: true, import: 'default' }) as Record<string, any>
@@ -246,6 +247,8 @@ const events: Event[] = log
       .replace(/assigned ([\d.]+) for ([0-9A-F:]{17})/, (_: string, ip: string, mac: string) => `gave ${ip} to ${nameFor(mac)}`),
   }) as Event)
   .reverse()
+  // traffic logging (lib/fwlog.ts): lines of firewall rules set to log, kept apart by the server so they can't flood the log above
+  .concat(fwLogEvents(raw.fwLog))
 
 // ---------- insights: "status first" (PLAN §0.6 rule 4) ----------
 // security audit: services, open DNS, admin user, UPnP, RouterOS updates (src/ui/src/lib/security.ts)

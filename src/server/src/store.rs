@@ -269,6 +269,8 @@ pub struct State {
     pub remembered: Vec<Remembered>,
     /// more routers (sites.rs). The first router stays in `router`, so a single-router state file loads unchanged.
     pub sites: Vec<Site>,
+    /// sending tikontrol's own admin log to a syslog server / SIEM (siem.rs); off by default
+    pub siem: crate::siem::SiemCfg,
 }
 
 /// An extra router. Its passwords are sealed with labels that include the id, so they can't be swapped between routers.

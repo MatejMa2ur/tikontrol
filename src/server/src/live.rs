@@ -158,6 +158,7 @@ impl History {
     /// Adds an event. When the ring is full the oldest non-Admin event goes first, so a flood of device
     /// events can't push the admin audit trail out.
     pub fn event(&mut self, e: Ev) {
+        crate::siem::emit(&e); // Admin events only, and only when an admin turned it on
         self.events.push_back(e);
         while self.events.len() > MAX_EVENTS {
             match self.events.iter().position(|x| x.cat != "Admin") {

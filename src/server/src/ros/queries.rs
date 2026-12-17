@@ -68,7 +68,7 @@ const QUERIES: &[Q] = &[
     q("bridgeHosts", "/interface/bridge/host/print", &["mac-address", "interface", "on-interface", "local"]),
     one("dns", "/ip/dns/print", &["cache-size", "cache-used"]),
     q("adlist", "/ip/dns/adlist/print", &["url", "name-count", "match-count", "disabled"]),
-    q("filter", "/ip/firewall/filter/print", &["chain", "action", "comment", "disabled", "in-interface-list", "connection-state", "src-mac-address", "src-address", "src-address-list", "protocol", "tls-host", "time", "out-interface-list", "dst-address", "dst-address-list", "dst-port", "bytes", "packets"]).arrays(&["connection-state"]),
+    q("filter", "/ip/firewall/filter/print", &[".id", "log", "log-prefix", "chain", "action", "comment", "disabled", "in-interface-list", "connection-state", "src-mac-address", "src-address", "src-address-list", "protocol", "tls-host", "time", "out-interface-list", "dst-address", "dst-address-list", "dst-port", "bytes", "packets"]).arrays(&["connection-state"]),
     q("nat", "/ip/firewall/nat/print", &["chain", "action", "protocol", "src-address", "dst-address", "dst-address-type", "dst-port", "in-interface", "in-interface-list", "out-interface", "out-interface-list", "to-addresses", "to-ports", "comment", "disabled", "bytes", "packets"]),
     q("addresses", "/ip/address/print", &["address", "interface", "comment"]),
     q("linkQuality", "/interface/wireless/registration-table/print", &["mac-address", "tx-ccq", "p-throughput"]),
@@ -128,10 +128,13 @@ const QUERIES: &[Q] = &[
     q("dhcpNetworks", "/ip/dhcp-server/network/print", &["address", "gateway", "dns-server", "domain", "dhcp-option", "ntp-server", "comment"]).arrays(&["gateway", "dhcp-option", "ntp-server"]),
     q("dhcpOptions", "/ip/dhcp-server/option/print", &["name", "code", "value", "comment"]),
     q("vlans", "/interface/vlan/print", &["name", "vlan-id", "interface", "comment"]),
-    q("bridges", "/interface/bridge/print", &["name", "vlan-filtering", "protocol-mode", "igmp-snooping", "comment"]),
+    q("bridges", "/interface/bridge/print", &["name", "vlan-filtering", "protocol-mode", "igmp-snooping", "dhcp-snooping", "comment"]),
     // device isolation (tik:isolate:<mac>) lives here
     q("bridgeFilter", "/interface/bridge/filter/print", &["chain", "action", "src-mac-address", "dst-mac-address", "disabled", "comment"]),
-    q("bridgePorts", "/interface/bridge/port/print", &["interface", "bridge", "pvid", "frame-types", "hw", "disabled", "comment", "edge", "bpdu-guard"]),
+    q("bridgePorts", "/interface/bridge/port/print", &["interface", "bridge", "pvid", "frame-types", "hw", "disabled", "comment", "edge", "bpdu-guard", "trusted"]),
+    // STP state, not config (drift.rs ignores it): the topology change alarm compares port roles between polls
+    // ponytail: `role` on a bridge port print is unverified over the API; without it the alarm is not evaluated
+    q("stp", "/interface/bridge/port/print", &["interface", "bridge", "role"]),
     // Ports advanced: each menu only answers when the router / switch chip has it (feature detection)
     q("bonds", "/interface/bonding/print", &["name", "slaves", "mode", "running", "disabled", "comment"]).arrays(&["slaves"]),
     q("switches", "/interface/ethernet/switch/print", &["name", "type", "mirror-source", "mirror-target"]),
@@ -407,14 +410,29 @@ pub fn is_cage(default_name: &str) -> bool {
     default_name.to_ascii_lowercase().contains("sfp")
 }
 
+const MAX_FW_LOG: usize = 100;
+
+/// A firewall log line written by a rule tikontrol set to log (`log-prefix=tik-…`).
+fn is_fw_line(l: &Value) -> bool {
+    l["topics"].as_array().is_some_and(|t| t.iter().any(|x| x == "firewall")) && l["message"].as_str().is_some_and(|m| m.starts_with(crate::intents::fwlog::PREFIX))
+}
+
 /// Same trimming as snapshot.py: keep the UI payload small.
 fn trim(out: &mut Map<String, Value>) {
     if let Some(Value::Array(log)) = out.get_mut("log") {
         // drop the API session noise (tikontrol's own polling logs in and out every few seconds), keep every login
         // failure and other logins: they are admin activity and security events
         log.retain(|l| l["message"].as_str().is_some_and(|m| !m.contains("publickey accepted") && !(m.contains("via api") && (m.contains(" logged in ") || m.contains(" logged out ")))));
-        let n = log.len().saturating_sub(40);
-        log.drain(..n);
+        // traffic logging (intents/fwlog.rs): `tik-` firewall lines get their own list, so a busy rule can't push
+        // the admin and security events out of the 40 kept here
+        let fw: Vec<Value> = log.iter().filter(|l| is_fw_line(l)).cloned().collect();
+        log.retain(|l| !is_fw_line(l));
+        let skip = fw.len().saturating_sub(MAX_FW_LOG);
+        out.insert("fwLog".into(), Value::Array(fw.into_iter().skip(skip).collect()));
+        if let Some(Value::Array(log)) = out.get_mut("log") {
+            let n = log.len().saturating_sub(40);
+            log.drain(..n);
+        }
     }
     if let Some(Value::Array(f)) = out.get_mut("npk") {
         f.retain(|x| x["name"].as_str().is_some_and(|n| n.ends_with(".npk")));
@@ -604,7 +622,7 @@ pub mod tests {
         f.answers.insert("/system/identity/print".into(), Ok(vec![row(&[("name", "Router")])]));
         f.answers.insert("/system/resource/print".into(), Ok(vec![row(&[("cpu-load", "3"), ("board-name", "hAP ac^2")])]));
         f.answers.insert("/ip/dhcp-client/print".into(), Ok(vec![row(&[("interface", "ether1"), ("address", "10.0.0.2/24")])]));
-        f.answers.insert("/log/print".into(), Ok(vec![row(&[("message", "user tikontrol-read logged in from 10.0.0.9 via api"), ("topics", "system,info,account")]), row(&[("message", "login failure for user admin from 10.0.0.9 via api"), ("topics", "system,error,critical")]), row(&[("message", "x"), ("topics", "dhcp,info")])]));
+        f.answers.insert("/log/print".into(), Ok(vec![row(&[("message", "user tikontrol-read logged in from 10.0.0.9 via api"), ("topics", "system,info,account")]), row(&[("message", "login failure for user admin from 10.0.0.9 via api"), ("topics", "system,error,critical")]), row(&[("message", "x"), ("topics", "dhcp,info")]), row(&[("message", "tik-iot forward: in:bridge out:ether1, proto TCP, 10.0.0.5:5000->192.0.2.1:443"), ("topics", "firewall,info")])]));
         f.answers.insert("/interface/wireless/print".into(), Err("no such command prefix".into()));
         f.answers.insert("/ping".into(), Ok(vec![row(&[("avg-rtt", "9ms"), ("packet-loss", "0")])]));
         let s = snapshot(&mut f, true);
@@ -613,6 +631,8 @@ pub mod tests {
         assert_eq!(s["wan"][0]["interface"], "ether1");
         assert_eq!(s["log"].as_array().unwrap().len(), 2);
         assert_eq!(s["log"][1]["topics"], json!(["dhcp", "info"]));
+        assert_eq!(s["fwLog"].as_array().unwrap().len(), 1, "tik- firewall lines get their own list");
+        assert!(s["fwLog"][0]["message"].as_str().unwrap().starts_with("tik-iot "));
         assert_eq!(s["latency"]["Quad9"]["ms"], 9.0);
         assert!(s.get("wifi").is_none());
         assert_eq!(s["_errors"][0]["key"], "wifi");
