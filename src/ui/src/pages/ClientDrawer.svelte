@@ -3,13 +3,13 @@
   import { untrack, onMount } from 'svelte'
   import { subtitle, signalQuality, bps, bytes, dur, events, clients, isBackend, whyBand, raw, type Client } from '../lib/data'
   import type { Intent } from '../lib/apply.svelte'
-  import { api } from '../lib/backend'
+  import { api, session } from '../lib/backend'
   import { live, prefs, prefsSave, displayName, iconOf, tagsOf, sharedSize, PREFS_MAX } from '../lib/live.svelte'
   import { timeline, only, FILTERS, type Filter, type Kind } from '../lib/timeline'
   import ClientIcon from '../lib/ClientIcon.svelte'
   import { review } from '../lib/apply.svelte'
   import { trafficDraft } from './settings/Security.svelte'
-  import { heardFrom, identity, saidBy, SOURCES } from '../lib/discovery.svelte'
+  import { heardFrom, identity, loadDiscovery, saidBy, SOURCES } from '../lib/discovery.svelte'
   import Icon from '../lib/Icon.svelte'
   import Ros from '../lib/Ros.svelte'
   import Field from '../lib/ui/Field.svelte'
@@ -46,6 +46,16 @@
     } catch (e) { ping = { busy: false, ok: false, text: (e as Error).message } }
   }
   const said = $derived(saidBy(c))
+  // Forget and identify again (server discovery.rs): drops what this device said and its DHCP fingerprint
+  let forgot = $state({ busy: false, text: '' })
+  async function forget() {
+    forgot = { busy: true, text: '' }
+    try {
+      await api('/discovery/forget', { method: 'POST', body: { mac: c.mac, ...(c.ip && c.ip !== '—' ? { ip: c.ip } : {}) } })
+      await loadDiscovery()
+      forgot = { busy: false, text: 'Forgotten. tikontrol identifies this device again from what it sends next.' }
+    } catch (e) { forgot = { busy: false, text: (e as Error).message } }
+  }
   const heard = $derived(heardFrom(c))
   const history = $derived(events.filter((e) => e.text.includes(displayName(c)) || e.text.includes(c.name)).slice(0, 12))
   const save = () => { prefs.aliases[c.mac] = draft.trim(); if (!draft.trim()) delete prefs.aliases[c.mac]; editing = false }
@@ -261,6 +271,7 @@
       {#if c.ccq != null}<dt>Link quality</dt><dd>{c.ccq}% CCQ</dd>{/if}
       <dt>IP address</dt><dd class="mono">{c.ip} {c.fixedIp ? '(fixed)' : '(DHCP)'}</dd>
       <dt>MAC address</dt><dd class="mono">{c.mac}</dd>
+      {#if c.self}<dt>tikontrol</dt><dd>This is tikontrol itself.{#if c.aliases?.length} Also seen as <span class="mono">{c.aliases.join(', ')}</span>, for example an old fixed lease on the same address.{/if}</dd>{/if}
       <dt>Maker</dt><dd>{me.vendor ?? (c.privateMac ? (c.wired ? 'Private address' : 'Private Wi-Fi address') : 'Unknown')}{#if c.privateMac && !me.vendor}<div class="tiny muted">The device made up this address for privacy, so it can't name its maker.</div>{/if}</dd>
       {#if me.product || me.model}<dt>Model</dt><dd>{me.product ?? me.model}{#if me.product && me.model && me.product !== me.model} <span class="muted small mono">{me.model}</span>{/if}</dd>{/if}
       {#if me.type || me.os}<dt>Type</dt><dd>{[me.type, me.os].filter(Boolean).join(' · ')}{#if me.source}<div class="tiny muted">{SOURCES[me.source].label}{me.from ? ` for ${me.from}` : ''} · {SOURCES[me.source].confidence} confidence</div>{/if}</dd>{/if}
@@ -279,6 +290,8 @@
         {#each said?.kv ?? [] as [src, k, v]}<div class="row small ev"><span class="pill tiny">{src === 'mdns' ? 'mDNS' : 'SSDP'}</span> <span class="muted">{k}:</span> <span class="said">{v}</span></div>{/each}
         {#if heard}{#each [['asks for (55)', heard.prl], ['vendor class (60)', heard.class], ['host name (12)', heard.host], ['FQDN (81)', heard.fqdn]].filter(([, v]) => v) as [k, v]}<div class="row small ev"><span class="pill tiny">DHCP</span> <span class="muted">{k}:</span> <span class="said mono">{v}</span></div>{/each}{/if}
         <p class="tiny muted">{#if said}Asked {new Date(said.t * 1000).toLocaleString()} at {said.ip}. {/if}{#if heard}DHCP request heard {new Date(heard.t * 1000).toLocaleString()}. {/if}Devices describe themselves; treat it as a hint.</p>
+        {#if isBackend && session.me?.role === 'admin'}<button class="btn small" disabled={forgot.busy} onclick={forget}>{forgot.busy ? 'Forgetting…' : 'Forget and identify again'}</button>{/if}
+        {#if forgot.text}<p class="small" role="status">{forgot.text}</p>{/if}
       </section>
     {/if}
     {#if why}

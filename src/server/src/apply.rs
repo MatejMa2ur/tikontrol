@@ -543,6 +543,7 @@ pub const AREAS: &[Area] = &[
     crate::intents::security::compile,
     crate::intents::traffic::compile,
     crate::intents::internet::compile,
+    crate::intents::multiwan::compile,
     crate::intents::profiles::compile,
     crate::intents::hotspot::compile,
     crate::intents::wifi::compile,

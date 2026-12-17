@@ -21,6 +21,8 @@ else {
     preload.snapshot = b.snapshot
     // device identification on/off decides how data.ts builds the client list
     preload.disc = await api('/discovery').catch(() => null)
+    // tikontrol's own address toward the router: its container and an old lease show as one client (lib/selfclient.ts)
+    preload.self = (await api<{ selfAddress?: string | null }>('/router').catch(() => null))?.selfAddress ?? null
   }
   mount((await import('./App.svelte')).default, { target })
 }

@@ -54,7 +54,7 @@ const QUERIES: &[Q] = &[
     q("wan", "/ip/dhcp-client/print", &["interface", "address", "gateway", "status", "dhcp-options"]).arrays(&["dhcp-options"]),
     q("dhcpClientOptions", "/ip/dhcp-client/option/print", &["name", "code", "value", "comment"]),
     q("pppoe", "/interface/pppoe-client/print", &["name", "interface", "max-mtu", "max-mru", "running", "disabled"]),
-    q("mangle", "/ip/firewall/mangle/print", &["chain", "action", "protocol", "out-interface", "new-mss", "disabled", "dynamic", "comment"]),
+    q("mangle", "/ip/firewall/mangle/print", &["chain", "action", "protocol", "out-interface", "new-mss", "per-connection-classifier", "new-connection-mark", "disabled", "dynamic", "comment"]),
     q("igmpProxy", "/routing/igmp-proxy/interface/print", &["interface", "upstream", "comment"]),
     // never without a proplist: /ip/cloud also holds the Back To Home private key
     one("cloud", "/ip/cloud/print", &["public-address", "dns-name", "back-to-home-vpn", "ddns-enabled"]),
@@ -144,7 +144,7 @@ const QUERIES: &[Q] = &[
     one("discovery", "/ip/neighbor/discovery-settings/print", &["discover-interface-list", "protocol", "lldp-med-net-policy-vlan"]).arrays(&["protocol"]),
     q("bridgeVlans", "/interface/bridge/vlan/print", &["bridge", "vlan-ids", "tagged", "untagged"]).arrays(&["vlan-ids", "tagged", "untagged"]),
     q("listMembers", "/interface/list/member/print", &["list", "interface", "comment"]),
-    q("netwatch", "/tool/netwatch/print", &["host", "status", "interval", "type", "comment"]),
+    q("netwatch", "/tool/netwatch/print", &["host", "status", "since", "interval", "type", "port", "loss-percent", "rtt-avg", "tcp-conn-time", "thr-loss-percent", "thr-avg", "thr-tcp-conn-time", "disabled", "comment"]),
     q("loggingRules", "/system/logging/print", &["topics", "action", "disabled"]).arrays(&["topics"]),
     q("neighbors", "/ip/neighbor/print", &["interface", "address", "mac-address", "identity", "platform", "board", "version", "uptime", "interface-name"]),
     // no wpa/wpa2 pre-shared keys

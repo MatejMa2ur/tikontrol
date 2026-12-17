@@ -12,6 +12,7 @@ import { uplinkOf } from './topology'
 import { ipv6Status } from './ipv6'
 import { resilience as resilienceOf } from './resilience'
 import { wifiDoctor } from './wifidoctor'
+import { mergeSelf } from './selfclient'
 export type { Kind, Insight }
 
 const files = import.meta.glob('./*.json', { eager: true, import: 'default' }) as Record<string, any>
@@ -46,6 +47,8 @@ export type Client = {
   bandLog: { time: string; iface: string; band?: string; joined: boolean; signal: number }[] // joins/leaves from the log, oldest first
   ccq?: number // link quality %, legacy wireless only
   standard?: string // 'WiFi 4' | 'WiFi 5' (heuristic)
+  self?: true // tikontrol itself (lib/selfclient.ts)
+  aliases?: string[] // other MACs merged into this entry (tikontrol's old lease)
 }
 export type Port = { name: string; up: boolean; wan: boolean; clients: string[] }
 export type Event = { time: string; cat: 'Clients' | 'WiFi' | 'Ports' | 'Topology' | 'System' | 'Security' | 'Admin'; level: 'info' | 'warning' | 'error'; text: string; mac?: string }
@@ -129,7 +132,7 @@ for (const a of arp) if (a.status === 'reachable' && bridgeNames.has(a.interface
 if (behind) for (const h of hosts) if (h['on-interface'] !== upPort) macs.add(h['mac-address'])
 
 const isGuest = guestTest(raw)
-const clients: Client[] = [...macs].filter(Boolean).map((mac) => {
+const all: Client[] = [...macs].filter(Boolean).map((mac) => {
   const lease = leases.find((l) => l['mac-address'] === mac)
   const st = stations.find((s) => s['mac-address'] === mac)
   const host = hosts.find((h) => h['mac-address'] === mac)
@@ -173,11 +176,13 @@ const clients: Client[] = [...macs].filter(Boolean).map((mac) => {
   }
 }).map((c) => ({ ...c, guest: isGuest(c) }))
 
-const offline = [
+const offlineAll = [
   // ARP entries on the WAN side (the ISP's gateway) and failed ones without a MAC are not clients
   ...arp.filter((a) => a.status !== 'reachable' && a['mac-address'] && a.interface !== raw.wan?.[0]?.interface && !macs.has(a['mac-address'])).map((a) => ({ mac: a['mac-address'] as string, ip: a.address as string, seen: a.status as string })),
   ...leases.filter((l) => l.status !== 'bound').map((l) => ({ mac: l['mac-address'] as string, ip: l.address as string, seen: l['last-seen'] as string })),
 ].filter((o, i, all) => all.findIndex((x) => x.mac === o.mac) === i)
+// tikontrol itself: its container MAC and an old fixed lease on the same address are one entry
+const { clients, offline } = mergeSelf(all, offlineAll, preload.self)
 
 const ports: Port[] = (raw.ethernet ?? []).map((e: any) => ({
   name: e.name,

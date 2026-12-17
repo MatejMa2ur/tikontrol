@@ -60,6 +60,12 @@
       if (body.dhcp) setTimeout(loadDiscovery, 6000) // the listener binds within 5 s
     } catch (e) { idMsg = (e as Error).message }
   }
+  // Forget and identify again, for every client: drops saved DHCP fingerprints and what devices said
+  let forgetMsg = $state('')
+  async function forgetAll() {
+    if (!confirm('Forget what tikontrol learned about every device? Your own icon choices stay.')) return
+    try { const r = await api<{ forgotten: number }>('/discovery/forget', { method: 'POST', body: { all: true } }); await loadDiscovery(); forgetMsg = `Forgotten (${r.forgotten} entries). Devices are identified again from what they send next.` } catch (e) { forgetMsg = (e as Error).message }
+  }
   const serverOnly = isBackend ? (isAdmin ? undefined : 'Only an admin can change this') : 'Available with the tikontrol server'
   let diag = $state({ tool: 'ping', host: '1.1.1.1', count: 4 })
   let out = $state<{ command: string; rows: Record<string, string>[]; note?: string | null } | null>(null)
@@ -253,6 +259,9 @@
   {#if isBackend && disc.ident && disc.dhcp}
     <div class="small" class:muted={disc.listening} class:err={!disc.listening && disc.dhcpError} role="status">{disc.listening ? `Listening on UDP 67. Heard from ${disc.fingerprints.length} device${disc.fingerprints.length === 1 ? '' : 's'} so far; devices show up when they next join.` : disc.dhcpError ? `Not listening: ${disc.dhcpError}. Port 67 needs a network that lets tikontrol bind it (see docs/DEPLOY.md).` : 'Starting…'}</div>
   {/if}
+  <Field label="Forget and identify again" help="Drops the DHCP fingerprints heard and what devices said about themselves, for every client, so identification starts over. Your own icon choices stay. One client: open it under Clients." na={serverOnly}>
+    <button class="btn" disabled={!!serverOnly} onclick={forgetAll}>Forget all</button></Field>
+  {#if forgetMsg}<div class="small" role="status">{forgetMsg}</div>{/if}
   {#if idMsg}<div class="err small" role="alert">{idMsg}</div>{/if}
 </Section>
 

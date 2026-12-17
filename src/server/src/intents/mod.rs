@@ -6,6 +6,7 @@ pub mod dns;
 pub mod hotspot;
 pub mod nat;
 pub mod internet;
+pub mod multiwan;
 pub mod networks;
 pub mod ports;
 pub mod profiles;

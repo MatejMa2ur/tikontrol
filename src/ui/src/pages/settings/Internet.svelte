@@ -1,6 +1,7 @@
 <script lang="ts">
   import { internet, raw, bps, ports, dur, hw, router } from '../../lib/data'
   import { freeRadios, wifiWan } from '../../lib/wifiplus'
+  import { probesOf, probeIntent, probeProblem, weightsOf, type ProbeForm } from '../../lib/multiwan'
   import { review } from '../../lib/apply.svelte'
   import { isp } from '../../lib/live.svelte'
   import Icon from '../../lib/Icon.svelte'
@@ -65,6 +66,19 @@
   // as the server checks: plain printable ASCII without quotes, backslashes or $, or 0x and hex bytes
   const optOk = (v: string) => !v.trim() || (/^0x([0-9a-f]{2}){1,64}$/i.test(v.trim()) || (v.trim().length <= 64 && /^[\x20-\x7e]+$/.test(v.trim()) && !/['"\\$]/.test(v)))
   const optProblem = $derived([x.vendor, x.client, x.user].every(optOk) ? '' : 'Options: up to 64 plain characters (no quotes, backslashes or $), or 0x and hex bytes.')
+
+  // SLA probes and weighted load balancing (intents/multiwan.rs): the WANs are the WAN interface list's members
+  const wanList: string[] = [...new Set<string>((raw.listMembers ?? []).filter((m: any) => m.list === 'WAN').map((m: any) => String(m.interface)))]
+  const probes = probesOf(raw)
+  let pf = $state<ProbeForm>({ iface: wanList[0] ?? internet.wanIf, host: '', gateway: '', type: 'icmp', port: '', interval: '10s', loss: 20, latency: 150 })
+  const pfProblem = $derived(probeProblem(pf))
+  const weightsNow = weightsOf(raw)
+  const weighted = Object.keys(weightsNow).length > 0
+  const gwOf = (ifn: string) => String((raw.wan ?? []).find((w: any) => w.interface === ifn)?.gateway ?? (routes.find((r) => String(r.comment ?? '') === `tik:failover:${ifn}`)?.gateway ?? ''))
+  let lb = $state(wanList.map((ifn) => ({ ifn, on: weighted ? ifn in weightsNow : true, gw: gwOf(ifn), weight: weightsNow[ifn] ?? 1 })))
+  const lbUsed = $derived(lb.filter((w) => w.on))
+  const lbProblem = $derived(lbUsed.length < 2 || lbUsed.length > 4 ? 'Pick 2 to 4 WANs.' : lbUsed.find((w) => !w.gw.trim()) ? `Gateway of ${lbUsed.find((w) => !w.gw.trim())!.ifn}: an IPv4 address, or the interface for PPPoE/LTE.` : lbUsed.find((w) => !(Number.isInteger(+w.weight) && +w.weight >= 1 && +w.weight <= 10)) ? 'Weights: 1 to 10.' : '')
+  const pct = (w: number) => Math.round((w / Math.max(1, lbUsed.reduce((a, x) => a + +x.weight, 0))) * 100)
 </script>
 
 <Section title="Primary WAN · Port {internet.wanPort}" desc="How this router reaches the internet." ros="/ip/dhcp-client/print; /ip/route/print where dst-address=0.0.0.0/0; /ip/cloud/print proplist=public-address; /interface/vlan/print where comment~&quot;tik:wanvlan:&quot;">
@@ -147,6 +161,60 @@
         <button class="btn primary" disabled={!wan2.gw || !!second} onclick={() => review('Load balancing', [`/interface/list/member/add list=WAN interface=${wan2.port}`, `/ip/route/add dst-address=0.0.0.0/0 gateway=${wan2.gw} distance=${primaryDist === 99 ? 1 : primaryDist} check-gateway=ping`], { kind: 'wan-balance', interface: wan2.port, gateway: wan2.gw })}>Review & apply</button>
       {/if}
     </div>
+  {/if}
+</Section>
+
+<Section title="SLA probes" desc="Measure each WAN: a target is checked every interval, and the check fails above the loss or latency you set. Probes only measure; failover still switches on check-gateway." ros="/tool/netwatch/print where comment~&quot;tik:probe:&quot;">
+  {#if probes.length}
+    <table class="small" aria-label="tikontrol's SLA probes">
+      <thead><tr><th scope="col">WAN</th><th scope="col">Target</th><th scope="col">Status</th><th scope="col">Loss / latency now</th><th scope="col">Fails at</th><th scope="col" aria-label="Actions"></th></tr></thead>
+      <tbody>
+        {#each probes as p (p.iface + p.host)}
+          <tr>
+            <td class="mono">{p.iface}</td>
+            <td class="mono">{p.type === 'tcp-conn' ? `tcp ${p.host}:${p.port}` : p.host}</td>
+            <td>{#if p.status === 'up'}<span class="pill ok"><span class="dot ok"></span>Up</span>{:else if p.status === 'down'}<span class="pill bad"><span class="dot bad"></span>Down</span>{:else}<span class="pill">{p.status}</span>{/if}{#if p.since} <span class="muted tiny">since {p.since}</span>{/if}</td>
+            <td class="mono">{[p.loss && `${String(p.loss).replace(/%$/, '')}%`, p.rtt].filter(Boolean).join(' · ') || '—'}</td>
+            <td>{p.limit || 'no reply'}</td>
+            <td><button class="btn small" onclick={() => review(`Remove SLA probe ${p.host} on ${p.iface}`, [`/tool/netwatch/remove [find comment="tik:probe:${p.iface}:${p.host}"]`, `/ip/route/remove [find comment="tik:probe:${p.iface}:${p.host}"]`], { kind: 'remove-wan-probe', interface: p.iface, host: p.host })}>Remove</button></td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  {:else}
+    <p class="muted small">No probes from tikontrol yet.</p>
+  {/if}
+  <Field label="WAN"><select bind:value={pf.iface}>{#each wanList.length ? wanList : [internet.wanIf] as w}<option>{w}</option>{/each}</select></Field>
+  <Field label="Target" help="An IPv4 address on the internet that answers, and that nobody on your network depends on"><input type="text" bind:value={pf.host} placeholder="192.0.2.1" spellcheck="false" /></Field>
+  <Field label="Through gateway" help="Optional: pins the target to this WAN with a /32 route, so the probe measures this WAN and not whichever is active"><input type="text" bind:value={pf.gateway} placeholder={gwOf(pf.iface) || '198.51.100.1'} spellcheck="false" /></Field>
+  <Field label="Check"><div class="seg" role="group" aria-label="Check type"><button aria-pressed={pf.type === 'icmp'} class:on={pf.type === 'icmp'} onclick={() => (pf.type = 'icmp')}>Ping</button><button aria-pressed={pf.type === 'tcp-conn'} class:on={pf.type === 'tcp-conn'} onclick={() => (pf.type = 'tcp-conn')}>TCP connect</button></div></Field>
+  {#if pf.type === 'tcp-conn'}<Field label="Port"><input type="number" min="1" max="65535" bind:value={pf.port} placeholder="443" /></Field>{/if}
+  <Field label="Interval" help="5s to 1h, e.g. 10s or 1m"><input type="text" bind:value={pf.interval} spellcheck="false" /></Field>
+  {#if pf.type === 'icmp'}<Field label="Fail above loss (%)" help="Empty: RouterOS default"><input type="number" min="1" max="100" bind:value={pf.loss} /></Field>{/if}
+  <Field label={pf.type === 'icmp' ? 'Fail above average latency (ms)' : 'Fail above connect time (ms)'} help="Empty: RouterOS default"><input type="number" min="1" max="5000" bind:value={pf.latency} /></Field>
+  {#if pfProblem && pf.host}<p class="bad small" role="alert">{pfProblem}</p>{/if}
+  <div class="r"><button class="btn primary" disabled={!!pfProblem} onclick={() => review(`SLA probe on ${pf.iface}`, [...(pf.gateway.trim() ? [`/ip/route/add dst-address=${pf.host.trim()}/32 gateway=${pf.gateway.trim()}`] : []), `/tool/netwatch/add host=${pf.host.trim()} type=${pf.type} interval=${pf.interval.trim()}${pf.type === 'tcp-conn' ? ` port=${pf.port}` : ''} …`], probeIntent(pf))}>Review & apply</button></div>
+</Section>
+
+<Section title="Load-balancing weights" desc="Share new connections over several WANs by weight. Each connection stays on one WAN, so logins and downloads don't jump between public IPs." ros="/ip/firewall/mangle/print where comment=tik:pcc; /routing/table/print where comment=tik:pcc">
+  {#if weighted}
+    <div class="muted small" role="status">Active: {Object.entries(weightsNow).map(([w, n]) => `${w} ${n}`).join(' : ')}. <button class="btn small" onclick={() => review('Turn off weighted load balancing', ['/ip/firewall/mangle/remove [find comment="tik:pcc"]', '/ip/firewall/filter/remove [find comment="tik:pcc"]', '/ip/firewall/address-list/remove [find comment="tik:pcc"]', '/ip/route/remove [find comment="tik:pcc"]', '/routing/table/remove [find comment="tik:pcc"]'], { kind: 'remove-wan-weights' })}>Turn off</button></div>
+  {:else if wanList.length < 2}
+    <p class="muted small">Needs at least two WANs in the WAN interface list. Add a second WAN above first.</p>
+  {:else}
+    <div class="warnbox small"><Icon name="alert" size={14} /> High risk: this adds mangle rules, routing marks and a routing table per WAN. tikontrol refuses when other mangle rules already mark connections or routing.</div>
+    {#each lb as w (w.ifn)}
+      <Field label={w.ifn}>
+        <Toggle bind:checked={w.on} label={`Use ${w.ifn}`} />
+        {#if w.on}
+          <input type="text" bind:value={w.gw} aria-label={`Gateway of ${w.ifn}`} placeholder="gateway" spellcheck="false" />
+          <input type="number" min="1" max="10" bind:value={w.weight} aria-label={`Weight of ${w.ifn}`} />
+          <span class="muted small">{pct(+w.weight)}%</span>
+        {/if}
+      </Field>
+    {/each}
+    {#if lbProblem}<p class="bad small" role="alert">{lbProblem}</p>{/if}
+    <div class="r"><button class="btn primary" disabled={!!lbProblem} onclick={() => review('Weighted load balancing', [`# wan-weights: ${lbUsed.map((w) => `${w.ifn} ${w.weight}`).join(' : ')}. A routing table per WAN, per-connection-classifier mangle rules, routing marks, all tagged tik:pcc`], { kind: 'wan-weights', wans: lbUsed.map((w) => ({ interface: w.ifn, gateway: w.gw.trim(), weight: +w.weight })) })}>Review & apply</button></div>
   {/if}
 </Section>
 
