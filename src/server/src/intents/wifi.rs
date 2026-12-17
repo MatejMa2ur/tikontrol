@@ -561,8 +561,11 @@ fn build(w: W, r: &mut dyn Router) -> Result<Plan, String> {
         }
         W::WifiGuest { package: pkg, master, ssid: name, passphrase: pass, vlan, isolated, wpa2_only } => {
             let (m, name, pass) = (ifname(&master)?, ssid(&name)?, passphrase(&pass)?);
-            if vlan.is_some_and(|v| !(1..=4094).contains(&v)) {
-                return Err("VLAN must be 1-4094".into());
+            if vlan.is_some_and(|v| !(2..=4094).contains(&v)) {
+                return Err("VLAN must be 2-4094 (1 is the default network: leave it out)".into());
+            }
+            if wpa2_only && pkg == Pkg::Wireless {
+                return Err("wpa2_only is for the wifi package: legacy wireless guest networks are WPA2 already".into());
             }
             let iso = isolated.unwrap_or(true);
             let c = format!("tik:guest:{}:{m}", slug(&name));
@@ -571,11 +574,22 @@ fn build(w: W, r: &mut dyn Router) -> Result<Plan, String> {
             let bridge = match vlan {
                 None => None,
                 Some(_) => Some(
-                    r.run(&Cmd::new("/interface/bridge/port/print").proplist(&["interface", "bridge"]).query("interface", &m))?
+                    r.run(&Cmd::new("/interface/bridge/port/print").proplist(&["interface", "bridge"]).query("interface", &m))
+                        .unwrap_or_default()
                         .into_iter()
                         .find(|x| x.get("interface") == Some(&m))
                         .and_then(|x| x.get("bridge").cloned())
-                        .ok_or_else(|| format!("{m} is not a bridge port: the Wi-Fi network can't join a VLAN"))?,
+                        .or_else(|| match pkg {
+                            // wifi package: the master may join its bridge through datapath.bridge only
+                            Pkg::Wifi => r
+                                .run(&Cmd::new("/interface/wifi/print").proplist(&["name", "datapath.bridge"]).query("name", &m))
+                                .unwrap_or_default()
+                                .into_iter()
+                                .find(|x| x.get("name") == Some(&m))
+                                .and_then(|x| x.get("datapath.bridge").filter(|b| !b.is_empty()).cloned()),
+                            Pkg::Wireless => None,
+                        })
+                        .ok_or_else(|| format!("{m} is not in a bridge: the Wi-Fi network can't join a VLAN"))?,
                 ),
             };
             let mut ops = vec![];
@@ -589,10 +603,17 @@ fn build(w: W, r: &mut dyn Router) -> Result<Plan, String> {
                 }
                 Pkg::Wifi => {
                     let auth = if wpa2_only { "wpa2-psk" } else { "wpa2-psk,wpa3-psk" };
-                    ops.push(Op::add(pkg.path(), vec![("master-interface", m.clone()), ("name", obj.clone()), ("configuration.ssid", name.clone()), ("security.authentication-types", auth.into()), ("security.passphrase", pass), ("datapath.client-isolation", yn(iso)), ("disabled", "no".into()), ("comment", c.clone())]))
+                    let mut a = vec![("master-interface", m.clone()), ("name", obj.clone()), ("configuration.ssid", name.clone()), ("security.authentication-types", auth.into()), ("security.passphrase", pass), ("datapath.client-isolation", yn(iso))];
+                    // the wifi package bridges an interface through its datapath (a dynamic bridge port with that PVID);
+                    // a static bridge port next to it would fight over the same interface
+                    if let (Some(v), Some(b)) = (vlan, &bridge) {
+                        a.extend([("datapath.bridge", b.clone()), ("datapath.vlan-id", v.to_string())]);
+                    }
+                    a.extend([("disabled", "no".into()), ("comment", c.clone())]);
+                    ops.push(Op::add(pkg.path(), a))
                 }
             }
-            if let (Some(v), Some(b)) = (vlan, &bridge) {
+            if let (Some(v), Some(b), Pkg::Wireless) = (vlan, &bridge, pkg) {
                 ops.push(Op::add("/interface/bridge/port", vec![("bridge", b.clone()), ("interface", obj.clone()), ("pvid", v.to_string()), ("comment", c.clone())]));
                 undo.insert(0, Op::on("/interface/bridge/port", "remove", "comment", &c, vec![]));
             }
@@ -611,7 +632,7 @@ fn build(w: W, r: &mut dyn Router) -> Result<Plan, String> {
         W::RemoveWifiGuest { package: pkg, master, ssid: name } => {
             let (m, name) = (ifname(&master)?, ssid(&name)?);
             let c = format!("tik:guest:{}:{m}", slug(&name));
-            if r.run(&Cmd::new(&format!("{}/print", pkg.path())).proplist(&["name"]).query("comment", &c))?.is_empty() {
+            if !r.run(&Cmd::new(&format!("{}/print", pkg.path())).proplist(&["name", "comment"]).query("comment", &c))?.iter().any(|x| x.get("comment") == Some(&c)) {
                 return Err("only guest networks created by tikontrol can be removed here".into());
             }
             let mut ops = vec![];
@@ -1590,24 +1611,33 @@ mod tests {
     }
 
     #[test]
-    fn iot_wifi_joins_the_vlan_as_a_bridge_port_and_leaves_it_first() {
+    fn iot_wifi_joins_the_vlan_through_datapath_or_a_bridge_port() {
         let mut f = Fake::default();
-        f.answers.insert("/interface/bridge/port/print".into(), Ok(vec![row(&[("interface", "wifi1"), ("bridge", "bridge")]), row(&[("interface", "wifi2"), ("bridge", "br2")])]));
+        f.answers.insert("/interface/bridge/port/print".into(), Ok(vec![row(&[("interface", "wifi1"), ("bridge", "bridge")]), row(&[("interface", "wlan2"), ("bridge", "br2")])]));
+        f.answers.insert("/interface/wifi/print".into(), Ok(vec![row(&[("name", "wifi1")]), row(&[("name", "wifi2"), ("datapath.bridge", "br2")])]));
+        // wifi package: datapath.bridge + datapath.vlan-id on the virtual AP (the master's bridge from its datapath), no static port
         let v = json!({"kind": "wifi-guest", "package": "wifi", "master": "wifi2", "ssid": "Things", "passphrase": "iotpass123", "vlan": 30, "isolated": false, "wpa2_only": true});
         let p = go(v, &mut f).unwrap();
         let cli = p.cli();
-        assert!(cli[0].contains("security.authentication-types=wpa2-psk ") && cli[0].contains("datapath.client-isolation=no"), "{cli:?}");
-        assert_eq!(cli[1], "/interface/bridge/port/add bridge=br2 interface=tik-guest-things-wifi2 pvid=30 comment=tik:guest:things:wifi2");
-        assert_eq!(p.undo_cli()[0], r#"/interface/bridge/port/remove [find comment="tik:guest:things:wifi2"]"#);
+        assert_eq!(cli.len(), 1, "{cli:?}");
+        assert!(cli[0].contains("security.authentication-types=wpa2-psk ") && cli[0].contains("datapath.client-isolation=no datapath.bridge=br2 datapath.vlan-id=30"), "{cli:?}");
+        assert_eq!(p.undo_cli(), [r#"/interface/wifi/remove [find comment="tik:guest:things:wifi2"]"#]);
         assert!(p.title.contains("VLAN 30") && p.warnings[0].contains("VLAN 30"));
-        // the master must be on a bridge, and the VLAN must be valid
-        assert!(go(json!({"kind": "wifi-guest", "package": "wifi", "master": "wifi3", "ssid": "T", "passphrase": "iotpass123", "vlan": 30}), &mut f).unwrap_err().contains("not a bridge port"));
-        assert!(go(json!({"kind": "wifi-guest", "package": "wifi", "master": "wifi2", "ssid": "T", "passphrase": "iotpass123", "vlan": 5000}), &mut f).is_err());
-        // removing it takes the bridge port off first
-        f.answers.insert("/interface/bridge/port/print".into(), Ok(vec![row(&[("comment", "tik:guest:things:wifi2")])]));
-        f.answers.insert("/interface/wifi/print".into(), Ok(vec![row(&[("name", "tik-guest-things-wifi2")])]));
-        let rm = go(json!({"kind": "remove-wifi-guest", "package": "wifi", "master": "wifi2", "ssid": "Things"}), &mut f).unwrap();
-        assert_eq!(rm.cli(), [r#"/interface/bridge/port/remove [find comment="tik:guest:things:wifi2"]"#, r#"/interface/wifi/remove [find comment="tik:guest:things:wifi2"]"#]);
+        // legacy wireless: a static bridge port with that PVID, removed first on undo
+        let p = go(json!({"kind": "wifi-guest", "master": "wlan2", "ssid": "Things", "passphrase": "iotpass123", "vlan": 30}), &mut f).unwrap();
+        assert_eq!(p.cli()[2], "/interface/bridge/port/add bridge=br2 interface=tik-guest-things-wlan2 pvid=30 comment=tik:guest:things:wlan2");
+        assert_eq!(p.undo_cli()[0], r#"/interface/bridge/port/remove [find comment="tik:guest:things:wlan2"]"#);
+        // the master must be in a bridge; VLAN 2-4094; WPA2-only is a wifi-package switch
+        assert!(go(json!({"kind": "wifi-guest", "package": "wifi", "master": "wifi3", "ssid": "T", "passphrase": "iotpass123", "vlan": 30}), &mut f).unwrap_err().contains("not in a bridge"));
+        for bad in [json!({"kind": "wifi-guest", "package": "wifi", "master": "wifi2", "ssid": "T", "passphrase": "iotpass123", "vlan": 5000}), json!({"kind": "wifi-guest", "package": "wifi", "master": "wifi2", "ssid": "T", "passphrase": "iotpass123", "vlan": 1}), json!({"kind": "wifi-guest", "master": "wlan2", "ssid": "T", "passphrase": "iotpass123", "wpa2_only": true})] {
+            assert!(go(bad.clone(), &mut f).is_err(), "{bad}");
+        }
+        // removing: the bridge port first, only when it is ours; someone else's guest network is refused
+        f.answers.insert("/interface/bridge/port/print".into(), Ok(vec![row(&[("comment", "tik:guest:things:wlan2")]), row(&[("comment", "other")])]));
+        f.answers.insert("/interface/wireless/print".into(), Ok(vec![row(&[("name", "tik-guest-things-wlan2"), ("comment", "tik:guest:things:wlan2")])]));
+        let rm = go(json!({"kind": "remove-wifi-guest", "master": "wlan2", "ssid": "Things"}), &mut f).unwrap();
+        assert_eq!(rm.cli()[..2], [r#"/interface/bridge/port/remove [find comment="tik:guest:things:wlan2"]"#, r#"/interface/wireless/remove [find comment="tik:guest:things:wlan2"]"#]);
+        assert!(go(json!({"kind": "remove-wifi-guest", "master": "wlan2", "ssid": "Else"}), &mut f).unwrap_err().contains("only guest networks"));
     }
 
     #[test]

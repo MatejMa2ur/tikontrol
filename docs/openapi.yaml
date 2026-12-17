@@ -29,6 +29,7 @@ components:
         user: { type: string }
         role: { enum: [admin, viewer] }
         csrf: { type: string }
+        you: { type: [string, 'null'], description: "The address this browser connects from as tikontrol sees it (a proxy's address behind a reverse proxy); the UI warns before moving that device" }
         router: { type: [object, 'null'], properties: { host: { type: string }, mode: { enum: [read-only, read-write] } } }
         readOnly: { type: boolean }
         policies: { type: [object, 'null'], properties: { user: { type: string }, group: { type: string }, policy: { type: array, items: { type: string } } } }

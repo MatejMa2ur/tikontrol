@@ -777,7 +777,11 @@ fn grants_access(v: &Value) -> bool {
                 || (m.get("kind").and_then(Value::as_str) == Some("dhcp-alert") && m.get("enabled").and_then(Value::as_bool) != Some(true));
             // a pinned SLA probe routes a host through a WAN of the caller's choosing
             let pinned = m.get("kind").and_then(Value::as_str) == Some("wan-probe") && m.get("gateway").and_then(Value::as_str).is_some_and(|g| !g.trim().is_empty());
-            fwd || widen || weaken || pinned || m.get("kind").and_then(Value::as_str).is_some_and(|k| ACCESS_KINDS.contains(&k)) || m.values().any(grants_access)
+            // isolation taken away from a network, or a Wi-Fi that puts clients on a VLAN or lets them see each other
+            let kind = m.get("kind").and_then(Value::as_str);
+            let opens = (kind == Some("set-network-isolation") && m.get("isolation").and_then(Value::as_str) != Some("both"))
+                || (kind == Some("wifi-guest") && (m.get("vlan").is_some_and(|v| !v.is_null()) || m.get("isolated").and_then(Value::as_bool) == Some(false)));
+            fwd || widen || weaken || pinned || opens || m.get("kind").and_then(Value::as_str).is_some_and(|k| ACCESS_KINDS.contains(&k)) || m.values().any(grants_access)
         }
         Value::Array(a) => a.iter().any(grants_access),
         _ => false,
@@ -1072,6 +1076,12 @@ mod tests {
         assert!(grants_access(&json!({ "kind": "batch", "title": "t", "intents": [{ "kind": "dns-policy", "name": "com", "type": "fwd", "value": "10.0.0.9" }] })));
         assert!(!grants_access(&json!({ "kind": "dns-policy", "name": "nas.lan", "type": "CNAME", "value": "files.lan" })));
         assert!(grants_access(&json!({ "kind": "remove-force-local-dns" })));
+        assert!(grants_access(&json!({ "kind": "set-network-isolation", "name": "IoT", "isolation": "one-way" })));
+        assert!(grants_access(&json!({ "kind": "set-network-isolation", "name": "IoT", "isolation": "none" })));
+        assert!(!grants_access(&json!({ "kind": "set-network-isolation", "name": "IoT", "isolation": "both" })), "isolating more stays allowed");
+        assert!(grants_access(&json!({ "kind": "batch", "title": "t", "intents": [{ "kind": "wifi-guest", "master": "wlan1", "ssid": "x", "vlan": 30 }] })));
+        assert!(grants_access(&json!({ "kind": "wifi-guest", "master": "wlan1", "ssid": "x", "isolated": false })));
+        assert!(!grants_access(&json!({ "kind": "wifi-guest", "master": "wlan1", "ssid": "x" })));
         assert!(grants_access(&json!({ "kind": "batch", "title": "t", "intents": [{ "kind": "remove-safe-search" }] })));
         assert!(grants_access(&json!({ "kind": "vpn-kill-switch", "name": "vpn1", "enabled": false })));
         assert!(grants_access(&json!({ "kind": "vpn-kill-switch", "name": "vpn1" })));

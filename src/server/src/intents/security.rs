@@ -897,7 +897,7 @@ mod tests {
     fn zone_policy_replaces_and_restores() {
         let mut f = Fake::default();
         f.answers.insert("/interface/list/print".into(), Ok(vec![row(&[("name", "x")])]));
-        f.answers.insert("/ip/firewall/filter/print".into(), Ok(vec![row(&[(".id", "*4"), ("chain", "forward"), ("in-interface-list", "IoT"), ("out-interface-list", "LAN"), ("action", "accept")])]));
+        f.answers.insert("/ip/firewall/filter/print".into(), Ok(vec![row(&[(".id", "*4"), ("chain", "forward"), ("in-interface-list", "IoT"), ("out-interface-list", "LAN"), ("action", "accept"), ("comment", "tik:zone:IoT:LAN")]), row(&[(".id", "*5"), ("chain", "forward"), ("action", "accept")])]));
         let p = go(json!({"kind":"zone-policy","from":"IoT","to":"LAN","policy":"block"}), &mut f).unwrap();
         assert_eq!(p.cli()[0], r#"/ip/firewall/filter/remove [find comment="tik:zone:IoT:LAN"]"#);
         assert!(p.cli()[1].contains("connection-state=new action=drop place-before=*4 comment=tik:zone:IoT:LAN"), "{}", p.cli()[1]);

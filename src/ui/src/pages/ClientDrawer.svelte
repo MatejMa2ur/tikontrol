@@ -10,7 +10,7 @@
   import { review } from '../lib/apply.svelte'
   import { trafficDraft } from './settings/Security.svelte'
   import { heardFrom, identity, loadDiscovery, saidBy, SOURCES } from '../lib/discovery.svelte'
-  import { moveDevice } from '../lib/iot'
+  import { moveDevice, moveTargets } from '../lib/iot'
   import Icon from '../lib/Icon.svelte'
   import Ros from '../lib/Ros.svelte'
   import Field from '../lib/ui/Field.svelte'
@@ -76,14 +76,17 @@
   let psk = $state('')
   // "Move to network": Wi-Fi → per-client VLAN override, wired → its port's PVID when it's alone on that port (lib/iot.ts)
   const bports: any[] = raw.bridgePorts ?? []
-  const defPvid = +((raw.bridges ?? [])[0]?.pvid ?? 1)
-  const moveNets = [{ name: 'Default', vlan: defPvid }, ...(raw.vlans ?? []).map((v: any) => ({ name: String(v.comment ?? '').startsWith('tik:net:') ? String(v.comment).slice(8) : String(v.name), vlan: +v['vlan-id'] }))]
+  // only networks on the bridge this device's port (or Wi-Fi interface) belongs to; Default = that bridge's PVID
+  const moveNets = $derived(moveTargets(c.port, raw.bridges ?? [], bports, raw.vlans ?? []))
   let moveTo = $state('')
-  const moveNet = $derived(moveNets.find((x) => String(x.vlan) === moveTo))
+  const moveNet = $derived(moveNets.find((x) => x.name === moveTo))
+  // the device this browser runs on, by the address the server sees (not reliable behind a proxy: a hint, not a guard)
+  const selfMacs = $derived(session.me?.you ? clients.filter((x) => x.ip === session.me?.you).map((x) => x.mac) : [])
   const move = $derived(moveNet ? moveDevice({ mac: c.mac, wired: c.wired, port: c.port }, moveNet, {
     bridgePorts: bports,
     macsOnPort: (p) => (raw.bridgeHosts ?? []).filter((h: any) => !h.local && h['on-interface'] === p).map((h: any) => String(h['mac-address'] ?? '')),
     wifiPorts: (raw.wifi ?? []).map((w: any) => String(w.name)),
+    selfMacs,
   }) : undefined)
   // Wi-Fi networks already on that VLAN: joining one of them moves the device too, with no per-device entry
   const moveSsids = $derived(moveNet && !c.wired ? [...new Set((raw.wifi ?? []).filter((w: any) => +(bports.find((p) => p.interface === w.name)?.pvid ?? -1) === moveNet.vlan).map((w: any) => String(w.ssid ?? '')).filter(Boolean))] : [])
@@ -400,9 +403,11 @@
     <Field label="Fixed IP"><input type="text" bind:value={s.fixedIp} /></Field>
     <Field label="Local DNS name" help="Reach it as name.lan"><input type="text" bind:value={s.dns} placeholder="tv" /></Field>
     <Field label="Move to network" help={c.wired ? 'Changes the network of the port this device is plugged into' : 'This device reconnects onto the network you pick'}>
-      <select aria-label="Network to move to" bind:value={moveTo}><option value="">Choose a network</option>{#each moveNets as x}<option value={String(x.vlan)}>{x.name} (VLAN {x.vlan})</option>{/each}</select>
-      <button class="btn" disabled={!move || 'why' in move} onclick={() => { if (move && !('why' in move)) review(move.title, move.cmds, move.intent) }}>Move</button>
-      {#if move && 'why' in move}<p class="small muted" role="status">{move.why}</p>{/if}
+      {#if moveNets.length}
+        <select aria-label="Network to move to" bind:value={moveTo}><option value="">Choose a network</option>{#each moveNets as x (x.name)}<option value={x.name}>{x.name} (VLAN {x.vlan})</option>{/each}</select>
+        <button class="btn" disabled={!move || 'why' in move} aria-describedby="move-why" onclick={() => { if (move && !('why' in move)) review(move.title, move.cmds, move.intent) }}>Move</button>
+      {/if}
+      <p class="small muted" id="move-why" role="status">{!moveNets.length ? "The router doesn't know which bridge this device is on, so there is no network to move it to." : !move ? 'Choose a network first.' : 'why' in move ? move.why : ''}</p>
       {#if moveSsids.length}<p class="small muted">Or join it to the Wi-Fi {moveSsids.map((x) => `“${x}”`).join(', ')}, which is on that network already.</p>{/if}
     </Field>
     <Field label="Network override" help={c.wired ? 'Wi-Fi clients only: this router\'s switch chip has no per-device VLAN for wired ports (use a port profile instead)' : 'Put this Wi-Fi device on another VLAN'}><input type="text" inputmode="numeric" bind:value={s.vlan} placeholder={vlanNow ? `VLAN ${vlanNow} now` : 'VLAN ID (none)'} disabled={c.wired} />

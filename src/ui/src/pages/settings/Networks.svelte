@@ -9,7 +9,7 @@
   import Field from '../../lib/ui/Field.svelte'
   import Toggle from '../../lib/ui/Toggle.svelte'
   import Modal from '../../lib/ui/Modal.svelte'
-  import { ISOLATION, isolationOf, isolationCli, iotRadio, iotBatch, iotWifiProblem, type Isolation } from '../../lib/iot'
+  import { ISOLATION, isolationOf, isolationCli, iotRadio, iotBatch, iotWifiProblem, rosQuote, type Isolation } from '../../lib/iot'
   import { poolUsage, overlap, suggest, span, subnetFor, siteClash, insideSupernet, supernetProblem, cleanSites, type SiteNets } from '../../lib/pool'
 
   const addrs: any[] = raw.addresses ?? []
@@ -42,7 +42,7 @@
   const filterOf = (dnsServer: string, gw: string) => (dnsServer === FAMILY ? 'family' : dnsServer === gw && adblock.names ? 'ads' : 'none')
   const dnsFor = (f: string, gw: string, other: string) => (f === 'family' ? FAMILY.split(',') : f === 'ads' ? [gw] : other ? other.split(/[\s,]+/).filter(Boolean) : [gw])
   // what remove-network removes, newest first (server: intents/networks.rs NET_PARTS)
-  const NET_PATHS = ['/ipv6/address', '/ip/firewall/filter', '/interface/list/member', '/ip/dhcp-server/network', '/ip/dhcp-server', '/ip/pool', '/interface/list', '/ip/address', '/interface/bridge/vlan', '/interface/vlan']
+  const NET_PATHS = ['/ipv6/firewall/filter', '/ipv6/address', '/ip/firewall/filter', '/interface/list/member', '/ip/dhcp-server/network', '/ip/dhcp-server', '/ip/pool', '/interface/list', '/ip/address', '/interface/bridge/vlan', '/interface/vlan']
   const RANGE = /^(\d{1,3}\.){3}\d{1,3}-(\d{1,3}\.){3}\d{1,3}$/
   const DURATION = /^\d[\dwdhms:]{0,15}$/
 
@@ -146,7 +146,8 @@
   const nDns = $derived(n.filter !== 'none' ? dnsFor(n.filter, gw, '') : n.dns === 'router' ? [] : [n.dns])
   const prefix = $derived(n.subnet.split('/')[1] ?? '24')
   const base = $derived(n.subnet.split('.').slice(0, 3).join('.'))
-  const nMdns = $derived([...new Set([...(mdnsNow.length ? mdnsNow : ['bridge']), `vlan${n.vlan}`])])
+  // the interfaces that repeat mDNS now, else the bridge by its real name: never a guessed one
+  const nMdns = $derived([...new Set([...(mdnsNow.length ? mdnsNow : bridge.name ? [String(bridge.name)] : []), `vlan${n.vlan}`])])
   const cmds = $derived(n.l2 ? [
     `/interface/bridge/vlan/add bridge=${bridge.name ?? 'bridge'} vlan-ids=${n.vlan} comment=tik:net:${n.name}`,
     '# the router has no address on this VLAN: add it to ports under Ports',
@@ -168,7 +169,7 @@
     ...(n.ipv6 && v6pool ? [`/ipv6/address/add interface=vlan${n.vlan} from-pool=${v6pool} advertise=yes`] : []),
     ...(n.filter !== 'none' ? [`# content filter: clients get DNS ${nDns.join(',')}`] : []),
     ...(n.iot ? [
-      `${wifiPkg === 'wifi' ? '/interface/wifi' : '/interface/wireless'}/add master-interface=${n.radio} ssid="${n.ssid}" (WPA2, password not shown) client-isolation=${n.clientIso ? 'yes' : 'no'}`,
+      `${wifiPkg === 'wifi' ? '/interface/wifi' : '/interface/wireless'}/add master-interface=${n.radio} ssid=${rosQuote(n.ssid)} (WPA2, password not shown) client-isolation=${n.clientIso ? 'yes' : 'no'}`,
       `/interface/bridge/port/add bridge=(bridge of ${n.radio}) interface=(the new Wi-Fi) pvid=${n.vlan}`,
     ] : []),
   ])

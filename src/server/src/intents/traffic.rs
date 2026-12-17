@@ -254,7 +254,7 @@ mod tests {
         assert_eq!(p.undo_cli(), [r#"/ip/firewall/filter/remove [find comment="tik:rule:bedtime"]"#, r#"/queue/simple/remove [find comment="tik:rule:bedtime"]"#]);
 
         // edit of an existing limit: the undo removes the new one and restores the old queue
-        f.answers.insert("/queue/simple/print".into(), Ok(vec![row(&[("name", "tik-rule-net"), ("target", "10.0.5.0/24"), ("max-limit", "1M/2M")])]));
+        f.answers.insert("/queue/simple/print".into(), Ok(vec![row(&[("name", "tik-rule-net"), ("target", "10.0.5.0/24"), ("max-limit", "1M/2M"), ("comment", "tik:rule:net")]), row(&[("name", "other"), ("target", "10.0.6.0/24"), ("max-limit", "9M/9M")])]));
         let p = go(json!({"kind":"traffic-rule","name":"net","target":"network","value":"10.0.5.0/24","action":"limit","down":"20M","up":"5M"}), &mut f).unwrap();
         assert_eq!(p.cli()[2], "/queue/simple/add name=tik-rule-net target=10.0.5.0/24 max-limit=5M/20M comment=tik:rule:net");
         assert_eq!(p.undo_cli()[2], "/queue/simple/add name=tik-rule-net target=10.0.5.0/24 max-limit=1M/2M comment=tik:rule:net");

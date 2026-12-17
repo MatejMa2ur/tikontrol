@@ -1,7 +1,7 @@
 // Run from the repo root: node --test tests/iot.test.ts
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { isolationOf, isolationCli, iotRadio, iotBatch, iotWifiProblem, moveDevice } from '../src/ui/src/lib/iot.ts'
+import { isolationOf, isolationCli, iotRadio, iotBatch, iotWifiProblem, moveDevice, moveTargets, rosQuote } from '../src/ui/src/lib/iot.ts'
 
 const r = (x: Record<string, unknown>) => ({ chain: 'forward', action: 'drop', ...x })
 
@@ -59,4 +59,29 @@ test('moveDevice: Wi-Fi override, wired port PVID only when alone on the port', 
   assert.match((moveDevice({ mac: '02:00:00:00:00:01', wired: true, port: 'wlan1' }, iot, ctx) as any).why, /Wi-Fi/)
   assert.match((moveDevice({ mac: '02:00:00:00:00:01', wired: true, port: 'ether3' }, { name: 'Default', vlan: 1 }, { ...ctx, bridgePorts: [{ interface: 'ether3', pvid: 1 }] }) as any).why, /already/)
   assert.match((moveDevice({ mac: '02:00:00:00:00:01', wired: false }, { name: 'X', vlan: 0 }, ctx) as any).why, /no VLAN/)
+})
+
+test('disabled isolation rules block nothing', () => {
+  assert.equal(isolationOf([r({ 'in-interface': 'vlan30', 'out-interface-list': '!WAN', disabled: 'true', comment: 'tik:net:IoT' })], 'vlan30', 'IoT'), 'none')
+  assert.equal(isolationOf([r({ 'in-interface': 'vlan30', 'out-interface-list': '!WAN', disabled: false, comment: 'tik:net:IoT' })], 'vlan30', 'IoT'), 'both')
+})
+
+test('moveTargets lists only the networks on the device\'s bridge, Default = its PVID, keyed by name', () => {
+  const bridges = [{ name: 'bridge', pvid: 1 }, { name: 'br2', pvid: 5 }]
+  const ports = [{ interface: 'ether3', bridge: 'bridge' }, { interface: 'ether7', bridge: 'br2' }]
+  const vlans = [{ name: 'vlan30', interface: 'bridge', 'vlan-id': 30, comment: 'tik:net:IoT' }, { name: 'vlan40', interface: 'br2', 'vlan-id': 40 }, { name: 'Default', interface: 'bridge', 'vlan-id': 50 }]
+  assert.deepEqual(moveTargets('ether3', bridges, ports, vlans), [{ name: 'Default', vlan: 1 }, { name: 'IoT', vlan: 30 }])
+  assert.deepEqual(moveTargets('ether7', bridges, ports, vlans), [{ name: 'Default', vlan: 5 }, { name: 'vlan40', vlan: 40 }])
+  assert.deepEqual(moveTargets('ether9', bridges, ports, vlans), [])
+  assert.deepEqual(moveTargets(undefined, bridges, ports, vlans), [])
+})
+
+test('moving the device this browser runs on is refused', () => {
+  const ctx = { bridgePorts: [{ interface: 'ether3', pvid: 1 }], macsOnPort: () => ['02:00:00:00:00:01'], selfMacs: ['02:00:00:00:00:01'] }
+  assert.match((moveDevice({ mac: '02:00:00:00:00:01', wired: true, port: 'ether3' }, { name: 'IoT', vlan: 30 }, ctx) as any).why, /you're using/)
+  assert.match((moveDevice({ mac: '02:00:00:00:00:01', wired: false }, { name: 'IoT', vlan: 30 }, ctx) as any).why, /you're using/)
+})
+
+test('rosQuote escapes quotes, backslashes and $ in the preview', () => {
+  assert.equal(rosQuote('a"b\\c$d'), '"a\\"b\\\\c\\$d"')
 })

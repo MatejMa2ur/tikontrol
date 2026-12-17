@@ -112,7 +112,7 @@ fn route(app: &Arc<App>, req: &Req, s: &Session) -> Resp {
             }
             Resp::json(200, &json!({ "ok": true })).with("set-cookie", auth::clear_cookie(app.tls)).with("set-cookie", auth::remember_cookie("", app.tls))
         }
-        ("GET", "/api/v1/me") => me(app, s),
+        ("GET", "/api/v1/me") => me(app, s, req.peer),
         ("GET", "/api/v1/snapshot") => snapshot(app),
         ("GET", "/api/v1/prefs") => Resp::json(200, &serde_json::to_value(&lock(&app.store).state.prefs).unwrap_or_default()),
         ("PUT", "/api/v1/prefs") => put_prefs(app, req, admin),
@@ -537,7 +537,8 @@ fn start_session(app: &App, user: &str, role: Role) -> Resp {
     Resp::json(200, &json!({ "user": s.user, "role": s.role, "csrf": s.csrf })).with("set-cookie", auth::session_cookie(&token, app.tls))
 }
 
-fn me(app: &App, s: &Session) -> Resp {
+/// `you`: the address this browser connects from, so the UI can warn before a change cuts off this very device.
+fn me(app: &App, s: &Session, peer: Option<std::net::IpAddr>) -> Resp {
     let st = lock(&app.store);
     let r = app.cfg(&st.state);
     let snap = app.snap.read().unwrap_or_else(|e| e.into_inner());
@@ -552,6 +553,7 @@ fn me(app: &App, s: &Session) -> Resp {
             "policies": snap.policies,
             "error": snap.error,
             "routerHint": r.is_none().then(router_hint).flatten(),
+            "you": peer.map(|ip| ip.to_canonical().to_string()),
         }),
     )
 }
