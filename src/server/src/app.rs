@@ -44,6 +44,8 @@ pub struct App {
     pub store: Arc<Mutex<Store>>,
     pub sessions: Arc<Mutex<Sessions>>,
     pub limiter: Arc<Mutex<Limiter>>,
+    /// sign-ins waiting for their second factor, and TOTP enrolments in progress (mfa.rs)
+    pub mfa: Arc<Mutex<crate::mfa::Pending>>,
     /// one-time token printed to the log at first start; needed to create the first admin
     pub setup_token: Arc<Mutex<Option<String>>>,
     /// "" for the main router, else the id of an entry in `state.sites`
@@ -83,6 +85,7 @@ impl App {
             store: Arc::new(Mutex::new(store)),
             sessions: Arc::default(),
             limiter: Arc::default(),
+            mfa: Arc::default(),
             setup_token: Arc::new(Mutex::new(setup)),
             site: String::new(),
             sites: Mutex::default(),
@@ -105,6 +108,7 @@ impl App {
             store: self.store.clone(),
             sessions: self.sessions.clone(),
             limiter: self.limiter.clone(),
+            mfa: self.mfa.clone(),
             setup_token: self.setup_token.clone(),
             site: id.into(),
             sites: Mutex::default(),

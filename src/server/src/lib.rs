@@ -15,6 +15,7 @@ pub mod http;
 pub mod intents;
 pub mod live;
 pub mod mcp;
+pub mod mfa;
 pub mod outbound;
 pub mod policy;
 pub mod ros;

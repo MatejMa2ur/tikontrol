@@ -6,6 +6,7 @@
   import Section from '../../lib/ui/Section.svelte'
   import Field from '../../lib/ui/Field.svelte'
   import Toggle from '../../lib/ui/Toggle.svelte'
+  import Qr from '../../lib/ui/Qr.svelte'
   import { cmr, loadCmr } from '../../lib/cmr.svelte'
   import { privateIp } from '../../lib/guide'
 
@@ -52,6 +53,35 @@
     } catch (e) { err = (e as Error).message }
   }
   loadAdmins()
+
+  // optional TOTP second factor for your own tikontrol account (src/server/src/mfa.rs)
+  type MfaState = { local: boolean; enabled: boolean; recoveryLeft: number | null }
+  let mfa = $state<MfaState | null>(null)
+  let mfaPw = $state('')
+  let mfaCode = $state('')
+  let mfaNew = $state<{ uri: string; secret: string } | null>(null)
+  let mfaRecovery = $state<string[]>([])
+  let mfaMsg = $state('')
+  let mfaErr = $state('')
+  async function loadMfa() { if (isBackend) try { mfa = await api<MfaState>('/admins/mfa') } catch (e) { mfaErr = (e as Error).message } }
+  async function mfaRun(f: () => Promise<void>) {
+    mfaErr = ''; mfaMsg = ''
+    try { await f() } catch (e) { mfaErr = (e as Error).message } finally { mfaCode = '' }
+    await loadMfa()
+  }
+  const mfaStart = () => mfaRun(async () => { mfaNew = await api('/admins/mfa/start', { method: 'POST', body: { password: mfaPw } }); mfaPw = ''; mfaRecovery = [] })
+  const mfaConfirm = () => mfaRun(async () => {
+    const r = await api<{ recovery: string[]; csrf: string }>('/admins/mfa/confirm', { method: 'POST', body: { code: mfaCode.trim() } })
+    session.csrf = r.csrf
+    mfaNew = null; mfaRecovery = r.recovery
+    mfaMsg = 'MFA is on. Your other sessions and remembered browsers were signed out.'
+  })
+  const mfaDisable = () => confirm('Turn off MFA? Signing in will need only your password.') && mfaRun(async () => {
+    await api('/admins/mfa/disable', { method: 'POST', body: { password: mfaPw, code: mfaCode.trim() } })
+    mfaPw = ''; mfaRecovery = []; mfaMsg = 'MFA is off.'
+  })
+  const groupKey = (k: string) => k.replace(/(.{4})/g, '$1 ').trim()
+  loadMfa()
 
   // optional CMR controller (src/server/src/cmr.rs): a second RouterOS running the cmr package
   $effect(() => { loadCmr() })
@@ -234,6 +264,45 @@
     {#if msg}<div class="ok small" role="status">{msg}</div>{/if}
     {#if err}<div class="err small" role="alert">{err}</div>{/if}
   </Section>
+
+  {#if mfa?.local}
+  <Section title="Two-step sign-in (MFA)" desc="Optional, for your own tikontrol account: after your password, signing in also asks for a 6-digit code from an authenticator app on your phone (any app that supports TOTP). MikroTik accounts are not covered.">
+    {#if mfa.enabled}
+      <p class="small">MFA is <b>on</b> for your account. {mfa.recoveryLeft ?? 0} recovery code{mfa.recoveryLeft === 1 ? '' : 's'} left.</p>
+    {:else if !mfaNew}
+      <p class="small">MFA is <b>off</b>. Enter your password to set it up.</p>
+    {/if}
+    {#if mfaNew}
+      <ol class="small steps">
+        <li>Scan this code with your authenticator app, or type the key by hand.
+          <div class="mfa-new"><Qr text={mfaNew.uri} size={180} label="QR code to add tikontrol to an authenticator app" />
+            <div><div class="muted small">Key (shown only now)</div><code class="key">{groupKey(mfaNew.secret)}</code>
+              <div class="muted small">Time-based, SHA-1, 6 digits, 30 seconds</div></div></div></li>
+        <li><label for="mfa-confirm">Enter the code the app shows now:</label>
+          <div class="add"><input id="mfa-confirm" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" bind:value={mfaCode} spellcheck="false" />
+            <button class="btn primary" disabled={!/^\d{6}$/.test(mfaCode.trim())} onclick={mfaConfirm}>Turn on MFA</button>
+            <button class="btn" onclick={() => { mfaNew = null; mfaCode = '' }}>Cancel</button></div></li>
+      </ol>
+    {:else if mfa.enabled}
+      <div class="add"><input type="password" bind:value={mfaPw} aria-label="Your password" placeholder="Your password" autocomplete="current-password" />
+        <input type="text" bind:value={mfaCode} aria-label="Current code or a recovery code" placeholder="Code or recovery code" inputmode="numeric" autocomplete="one-time-code" maxlength="24" spellcheck="false" />
+        <button class="btn" disabled={!mfaPw || !mfaCode.trim()} onclick={mfaDisable}>Turn off MFA</button></div>
+      <p class="muted small">To move to a new phone, turn MFA off and set it up again.</p>
+    {:else}
+      <div class="add"><input type="password" bind:value={mfaPw} aria-label="Your password" placeholder="Your password" autocomplete="current-password" />
+        <button class="btn primary" disabled={!mfaPw} onclick={mfaStart}>Set up MFA</button></div>
+    {/if}
+    {#if mfaRecovery.length}
+      <div class="token" role="region" aria-label="Recovery codes">
+        <p class="small"><b>Recovery codes, shown only now.</b> Each one signs you in once if you lose your phone. Store them somewhere safe, away from your password.</p>
+        <ul class="codes">{#each mfaRecovery as c}<li><code>{c}</code></li>{/each}</ul>
+        <button class="btn small" onclick={() => (mfaRecovery = [])}>I saved them</button>
+      </div>
+    {/if}
+    <div aria-live="polite">{#if mfaMsg}<div class="ok small">{mfaMsg}</div>{/if}</div>
+    <div aria-live="assertive">{#if mfaErr}<div class="err small">{mfaErr}</div>{/if}</div>
+  </Section>
+  {/if}
 {/if}
 
 <Section title="Router users" desc="Who can log in to the router itself (shown read-only; manage them in WinBox)." ros="/user/print; /user/ssh-keys/print proplist=user,key-type,bits,info,fingerprint,comment">
@@ -387,4 +456,9 @@
   .row { gap: 10px; padding: 3px 0; }
   .ok { color: var(--ok); margin-top: 8px; }
   .scroll { overflow-x: auto; max-height: 420px; }
+  .steps { padding-left: 18px; display: grid; gap: 10px; }
+  .mfa-new { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
+  .key { display: block; font-size: 14px; letter-spacing: .04em; margin: 4px 0; word-break: break-all; }
+  .codes { columns: 2; list-style: none; padding: 0; margin: 6px 0; }
+  .codes li { padding: 2px 0; }
 </style>

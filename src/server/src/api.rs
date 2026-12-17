@@ -17,7 +17,7 @@ mod assets {
 }
 
 // ca.crt is the local CA's public certificate (never its key), needed before a device can trust the login page
-const PUBLIC: &[(&str, &str)] = &[("GET", "/api/v1/health"), ("GET", "/api/v1/ca.crt"), ("POST", "/api/v1/setup/admin"), ("POST", "/api/v1/setup/start"), ("POST", "/api/v1/setup/probe"), ("POST", "/api/v1/setup/router"), ("POST", "/api/v1/login")];
+const PUBLIC: &[(&str, &str)] = &[("GET", "/api/v1/health"), ("GET", "/api/v1/ca.crt"), ("POST", "/api/v1/setup/admin"), ("POST", "/api/v1/setup/start"), ("POST", "/api/v1/setup/probe"), ("POST", "/api/v1/setup/router"), ("POST", "/api/v1/login"), ("POST", "/api/v1/login/mfa")];
 
 pub fn handle(app: &Arc<App>, req: Req) -> Resp {
     if !req.path.starts_with("/api/") && req.path != "/mcp" {
@@ -64,6 +64,7 @@ fn handle_with(app: &Arc<App>, req: &Req, public: bool, session: Option<Session>
             ("POST", "/api/v1/setup/start") => setup_start(app, req),
             ("POST", "/api/v1/setup/probe") => setup_probe(app, req),
             ("POST", "/api/v1/setup/router") => setup_router(app, req),
+            ("POST", "/api/v1/login/mfa") => crate::mfa::login_step(app, req),
             _ => login(app, req),
         };
     }
@@ -445,6 +446,10 @@ fn login(app: &App, req: &Req) -> Resp {
     }
     let admins = lock(&app.store).state.admins.clone();
     if let Some(a) = auth::verify(&admins, &b.name, &b.password) {
+        if a.mfa.is_some() {
+            // no session yet and no limiter reset: that happens only after the second factor (mfa.rs)
+            return crate::mfa::password_ok(app, &a.name, b.remember);
+        }
         lock(&app.limiter).success(ip);
         admin_event(app, "info", format!("{} signed in (tikontrol account) from {ip}", who(&a.name)));
         if a.role == Role::Admin && app.claim().is_err() {
@@ -494,7 +499,7 @@ fn router_login(app: &App, user: &str, pw: &str) -> Option<(Role, Option<auth::S
 }
 
 /// Adds a "keep me signed in" cookie to a successful login. The stored entry holds only the token's hash.
-fn remember(app: &App, resp: Resp, user: &str, role: Role, ros: Option<auth::Secret>) -> Resp {
+pub(crate) fn remember(app: &App, resp: Resp, user: &str, role: Role, ros: Option<auth::Secret>) -> Resp {
     let token = crate::store::hex(&crate::store::random_bytes::<32>());
     let mut st = lock(&app.store);
     let now = crate::app::now();

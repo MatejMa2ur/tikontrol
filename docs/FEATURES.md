@@ -13,7 +13,7 @@ Clean-room: we copy the behaviour, never the assets.
 **Backing:** `ROS` = RouterOS API on the router · `CMR` = MikroTik CMR server · `tik` = our own logic/DB · `✗` = nothing can back it
 
 <!-- progress:start -->
-**Progress:** 133 ✅ · 154 🟨 · 0 🎨 · 33 ⬜ · 18 ➖ (338 items, 42% done) · 154 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
+**Progress:** 134 ✅ · 154 🟨 · 0 🎨 · 32 ⬜ · 18 ➖ (338 items, 42% done) · 154 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
 <!-- progress:end -->
 
 ---
@@ -415,7 +415,7 @@ before building it. Each row names the RouterOS feature that could back it.
 | Security / CyberSecure | Enforce SafeSearch / YouTube Restricted Mode for the whole router (Settings › Security › DNS protection; per network is not possible with one router resolver) 🔌 a device gets forcesafesearch.google.com for www.google.com and google.de (regexp entry), and restrict.youtube.com for YouTube | ROS `/ip/dns/static` CNAME (or FWD) to forcesafesearch.google.com, strict.bing.com, restrict(moderate).youtube.com, safe.duckduckgo.com | 3 | 🟨 |
 | Security / CyberSecure | Force local DNS / stop DNS bypass: redirect port 53, block DoT 853 and known DoH resolvers, so ad blocking and content filtering can't be skipped (IPv4; IPv6 DNS is not redirected) 🔌 `nslookup example.com 9.9.9.9` from the LAN is answered by the router, DoT to 1.1.1.1:853 fails, Firefox turns its DoH off | ROS dst-nat `dst-port=53 to router`, filter 853, address-list of DoH endpoints | 3 | 🟨 |
 | Profiles | Granular and custom admin roles: per-site access, View Only vs Site Admin vs custom permission sets, hotspot operator. tikontrol has only `admin` and `viewer` (`src/server/src/admins.rs`). | tik | 3 | ⬜ |
-| Control plane / System | MFA for sign-in (TOTP and/or WebAuthn passkeys). UniFi requires MFA for cloud accounts and offers it for local ones. tikontrol has password-only local admins. | tik | 2 | ⬜ |
+| Control plane / System | MFA for sign-in (TOTP and/or WebAuthn passkeys). UniFi requires MFA for cloud accounts and offers it for local ones. Optional TOTP (RFC 6238) for tikontrol accounts: set up in Settings → Control Plane with a QR code, 8 one-time recovery codes, a second sign-in step with no session until the code, replay and rate limits. MikroTik-account sign-ins stay with the router. Passkeys not done. | tik | 2 | ✅ |
 | Control plane / System | Off-router backup copies with retention: keep N automatic backups off the router (UniFi: cloud or other console). tikontrol keeps `.rsc` exports; full `.backup` files stay on the router. | tik pulls an encrypted `.backup` (`/system/backup save encryption=aes-sha256 password=`); `/file/read` needs `ftp`, so the writer would need it (least-privilege trade-off) | 3 | ⬜ |
 | Control plane / System | UI language / localisation (UniFi ships many languages; the owner asked for European users) | tik i18n | 3 | ⬜ |
 | Hotspot / Guest portal | Pre-authorization access (walled garden): hosts (`example.net`, `*.example.net`), public networks (/8 or smaller; never private, CGNAT, link-local, loopback or the router's own addresses) and address lists reachable before login, added and removed on Hotspot › Guest portal (`intents/hotspot.rs`, tested; web UI only, not from MCP) 🔌 on a CHR with a guest client: an allowed host opens before login over HTTP and HTTPS, an allowed network answers ping, removing it closes it again, and dynamic entries RouterOS adds stay out of the list | ROS `/ip/hotspot/walled-garden`, `/ip/hotspot/walled-garden/ip` | 4 | 🟨 |

@@ -34,6 +34,9 @@ fn audit(app: &App, s: &Session, text: String) {
 }
 
 pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
+    if let Some(r) = crate::mfa::route(app, req, s) {
+        return Some(r);
+    }
     let admin = s.role == Role::Admin;
     Some(match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/api/v1/admins") => {
@@ -88,6 +91,7 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
             }
             drop(st);
             lock(&app.sessions).remove_user(&name);
+            lock(&app.mfa).drop_user(&name);
             audit(app, s, format!("removed user {name}"));
             saved(r)
         }
@@ -114,12 +118,13 @@ fn change_password(app: &App, req: &Req, s: &Session) -> Resp {
     if b.new == b.current {
         return Resp::error(400, "the new password must be different");
     }
-    let fresh = match auth::new_admin(&me.name, &b.new, me.role.clone()) {
+    let mut fresh = match auth::new_admin(&me.name, &b.new, me.role.clone()) {
         Ok(a) => a,
         Err(e) => return Resp::error(400, &e),
     };
     let mut st = lock(&app.store);
     let Some(a) = st.state.admins.iter_mut().find(|a| a.name == s.user) else { return Resp::error(404, "no such user") };
+    fresh.mfa = a.mfa.clone(); // a new password keeps the second factor
     let old = std::mem::replace(a, fresh);
     if st.save().is_err() {
         if let Some(a) = st.state.admins.iter_mut().find(|a| a.name == s.user) {
