@@ -5,6 +5,7 @@
   import Section from '../../lib/ui/Section.svelte'
   import Field from '../../lib/ui/Field.svelte'
   import Toggle from '../../lib/ui/Toggle.svelte'
+  import DomainRoutes from './DomainRoutes.svelte'
   import { natRows, loopbackCandidates, sourceNat, oneToOne, natPreview, type NatIntent } from '../../lib/nat'
 
   const nat: any[] = raw.nat ?? []
@@ -187,6 +188,8 @@
       <button class="btn primary" disabled={!pbr.src || !pbr.table} onclick={() => review(`Route ${pbr.src} via ${pbr.table}`, [`/routing/rule/add src-address=${pbr.src} action=lookup table=${pbr.table}`], { kind: 'policy-route', src: pbr.src, table: pbr.table })}><Icon name="plus" size={14} /> Add</button></div>
   {:else}<div class="muted small">No routing tables besides main. A VPN client creates one; add others in RouterOS.</div>{/if}
 </Section>
+
+<DomainRoutes />
 
 <Section title="Dynamic routing" desc="OSPF and BGP are shown read-only; configure them in RouterOS." ros="/routing/ospf/instance/print; /routing/ospf/neighbor/print; /routing/bgp/session/print">
   {#if !ospf.length && !bgp.length}<div class="muted small">No OSPF or BGP instances.</div>{/if}

@@ -9,6 +9,7 @@
   import Section from '../../lib/ui/Section.svelte'
   import Field from '../../lib/ui/Field.svelte'
   import Toggle from '../../lib/ui/Toggle.svelte'
+  import Ddns from './Ddns.svelte'
 
   const dns: any = raw.dnsCfg ?? {}
   const cloud: any = raw.cloud ?? {}
@@ -263,6 +264,8 @@
   <Field label="Name"><span class="mono small">{cloud['dns-name'] ?? '—'}</span></Field>
   <div class="r"><button class="btn primary" onclick={() => review(`${d.ddns ? 'Enable' : 'Disable'} dynamic DNS`, [`/ip/cloud/set ddns-enabled=${d.ddns ? 'yes' : 'no'}`], { kind: 'ddns', enabled: d.ddns })}>Review & apply</button></div>
 </Section>
+
+<Ddns />
 
 <Section title="IPv6" desc="Ask the ISP for a prefix and hand it out on your networks." ros="/ipv6/pool/print">
   <Field label="IPv6 on WAN"><Toggle bind:checked={v6.on} label="IPv6" /></Field>

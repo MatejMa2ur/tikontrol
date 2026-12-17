@@ -284,6 +284,10 @@ pub struct State {
     pub siem: crate::siem::SiemCfg,
     /// rogue AP background scan per router (site id, "" = the main router), wifiwatch.rs
     pub rogue: std::collections::BTreeMap<String, crate::wifiwatch::RogueCfg>,
+    /// one-time VPN invite links (invites.rs): token hashes and sealed profiles only
+    pub invites: Vec<crate::invites::Invite>,
+    /// third-party Dynamic DNS (ddns.rs); its API token is sealed
+    pub ddns: crate::ddns::DdnsCfg,
 }
 
 /// An extra router. Its passwords are sealed with labels that include the id, so they can't be swapped between routers.

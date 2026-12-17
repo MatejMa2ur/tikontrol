@@ -10,6 +10,9 @@
   import Modal from '../../lib/ui/Modal.svelte'
   import Qr from '../../lib/ui/Qr.svelte'
   import { confName, endpointOf, lanSubnets, nextPeerAddress, parseCidr, peerConfig, serverOf } from '../../lib/wgpeer'
+  import { inviteLink } from '../../lib/invite'
+  import VpnInvites from './VpnInvites.svelte'
+  import OvpnSites from './OvpnSites.svelte'
 
   const wg: any[] = raw.wireguard ?? []
   const peers: any[] = raw.wgPeers ?? []
@@ -56,6 +59,23 @@
     a.download = confName(add.name)
     a.click()
     setTimeout(() => URL.revokeObjectURL(a.href), 30_000) // slow mobile browsers read the blob late
+  }
+
+  // a one-time link instead of the QR code (server: invites.rs): the profile is sealed on the tikontrol server until the
+  // link is opened once, and only once the peer is on the router
+  let inv = $state({ hours: 24, link: '', err: '', busy: false, copied: false })
+  async function makeInvite() {
+    if (!add || !conf) return
+    inv.busy = true
+    inv.err = ''
+    try {
+      const r = await api<{ token: string }>('/invites', { method: 'POST', body: { name: add.name.trim(), public_key: add.pub, profile: conf, hours: +inv.hours } })
+      inv.link = inviteLink(location.origin, r.token)
+      dispatchEvent(new Event('tik-invites'))
+    } catch (e) { inv.err = (e as Error).message } finally { inv.busy = false }
+  }
+  async function copyInvite() {
+    try { await navigator.clipboard.writeText(inv.link); inv.copied = true } catch { inv.copied = false }
   }
 
   // WireGuard peers tikontrol can pause or remove: everything but Back To Home (managed by /ip/cloud)
@@ -215,6 +235,8 @@
   </table>
 </Section>
 
+<VpnInvites />
+
 <Section title="Connected now" desc="VPN users and devices online at the moment: L2TP and OpenVPN sessions, and WireGuard peers with a handshake in the last 3 minutes." ros="/ppp/active/print; /interface/wireguard/peers/print proplist=interface,name,allowed-address,endpoint-address,endpoint-port,last-handshake,rx,tx,comment,disabled,public-key">
   {#if connected.length}
     <table><thead><tr><th>Who</th><th>VPN</th><th>From</th><th>Address</th><th>Connected</th><th>Encryption</th></tr></thead>
@@ -284,6 +306,8 @@
   {/if}
 </Section>
 
+<OvpnSites />
+
 <Section title="VPN users" desc="Logins for L2TP/IPsec and OpenVPN. Passwords are sent to the router once and never stored or shown by tikontrol." ros="/ppp/secret/print proplist=name,service,profile,disabled,comment; /ppp/profile/print">
   {#if pppSecrets.length}
     <table><thead><tr><th>User</th><th>VPN</th><th>Profile</th><th>State</th><th><span class="sr">Actions</span></th></tr></thead>
@@ -337,7 +361,7 @@
 </Section>
 
 {#if add}
-  <Modal title="Connect a device" onclose={() => (add = null)} wide>
+  <Modal title="Connect a device" onclose={() => { add = null; inv = { hours: 24, link: '', err: '', busy: false, copied: false } }} wide>
     <div class="cols">
       <div>
         <ol class="steps small">
@@ -361,6 +385,21 @@
           <Qr text={conf} size={220} label="QR code of the WireGuard profile for {add.name}" />
           <button class="btn" onclick={download}><Icon name="download" size={14} /> Download {confName(add.name)}</button>
           <span class="muted small">The private key exists only in this window. tikontrol never stores it; close the window and it is gone. Delete the downloaded file once it is imported: it holds the key.</span>
+          {#if isBackend && add.sent}
+            <div class="invite">
+              <b class="small">Or send a one-time link</b>
+              {#if inv.link}
+                <input type="text" class="mono" readonly value={inv.link} aria-label="Invite link" onfocus={(e) => (e.currentTarget as HTMLInputElement).select()} />
+                <button class="btn small" onclick={copyInvite}>{inv.copied ? 'Copied' : 'Copy link'}</button>
+                <span class="muted small">Works once, until it expires. It opens once the device is kept on the router. Send it over a channel you trust: whoever opens it first gets the profile.</span>
+              {:else}
+                <span class="muted small">tikontrol keeps this profile encrypted until the link is opened once, then deletes it.</span>
+                <label class="small">Valid for <select bind:value={inv.hours} aria-label="Invite valid for"><option value={1}>1 hour</option><option value={24}>24 hours</option><option value={72}>3 days</option><option value={168}>7 days</option></select></label>
+                <button class="btn small" disabled={inv.busy} onclick={makeInvite}>Send a one-time link</button>
+              {/if}
+              <div aria-live="polite">{#if inv.err}<span class="small" role="alert">{inv.err}</span>{/if}</div>
+            </div>
+          {/if}
         {/if}
       </div>
     </div>
@@ -374,6 +413,8 @@
 <style>
   .cols { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 18px; }
   .qr { display: grid; justify-items: center; align-content: start; gap: 8px; text-align: center; }
+  .invite { display: grid; gap: 6px; width: 100%; border-top: 1px solid var(--line); padding-top: 8px; margin-top: 4px; }
+  .invite input { width: 100%; box-sizing: border-box; font-size: 11px; }
   .r { text-align: right; margin-top: 10px; }
   .small { font-size: 12px; } .tiny { font-size: 11px; word-break: break-all; }
   .nowrap { white-space: nowrap; }

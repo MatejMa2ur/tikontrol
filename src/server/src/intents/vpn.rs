@@ -101,6 +101,40 @@ enum V {
     /// Kill switch for a `wireguard-client`'s routed devices: a blackhole default route in its table
     /// (`tik-vpn-<name>`) at a higher distance, so they get no internet instead of falling back to main.
     VpnKillSwitch { name: String, enabled: bool },
+    /// OpenVPN site-to-site, step 1 (on the router with the OpenVPN server): a client certificate for the other site,
+    /// `tik-ovpn-site-<name>`, signed by `tik-ovpn-ca` on this router, and exported with its key encrypted by
+    /// `passphrase`, so the bundle can be downloaded. The passphrase is sent once and never stored.
+    OvpnClientCertificate {
+        name: String,
+        passphrase: String,
+        #[serde(default = "ten_years")]
+        days_valid: u16,
+    },
+    /// Step 2 (same router): the other site's login (`/ppp/secret`, service ovpn) with fixed tunnel addresses and
+    /// routes to its subnets while it is connected.
+    OvpnSite {
+        name: String,
+        password: String,
+        local_address: String,
+        remote_address: String,
+        remote_subnets: Vec<String>,
+    },
+    /// Step 3 (on the other site's router, after its bundle was imported there): the OpenVPN client, verifying the
+    /// server's certificate, with routes to the server side's subnets through it.
+    OvpnClient {
+        name: String,
+        connect_to: String,
+        #[serde(default = "ovpn_port")]
+        port: u16,
+        user: String,
+        password: String,
+        certificate: String,
+        remote_subnets: Vec<String>,
+    },
+}
+
+fn ovpn_port() -> u16 {
+    1194
 }
 
 fn yes() -> bool {
@@ -119,7 +153,7 @@ fn default_profile() -> String {
     "default-encryption".into()
 }
 
-const KINDS: &[&str] = &["wireguard-server", "remove-wireguard-peer", "wireguard-peer-enabled", "wireguard-peer-access", "back-to-home", "vpn-server", "wireguard-client", "site-to-site", "vpn-user", "remove-vpn-user", "ovpn-certificates", "ovpn-server-certificate", "export-ovpn-ca", "vpn-kill-switch"];
+const KINDS: &[&str] = &["wireguard-server", "remove-wireguard-peer", "wireguard-peer-enabled", "wireguard-peer-access", "back-to-home", "vpn-server", "wireguard-client", "site-to-site", "vpn-user", "remove-vpn-user", "ovpn-certificates", "ovpn-server-certificate", "export-ovpn-ca", "vpn-kill-switch", "ovpn-client-certificate", "ovpn-site", "ovpn-client"];
 
 pub fn compile(v: &Value, r: &mut dyn Router) -> Option<Result<Plan, String>> {
     let kind = v.get("kind")?.as_str()?;
@@ -246,6 +280,21 @@ fn export_ca_ops() -> Vec<Op> {
         Op::on("/file", "remove", "name", OVPN_CA_FILE, vec![]),
         Op::on(CERTS, "export-certificate", "name", OVPN_CA, vec![("type", "pem".into()), ("file-name", OVPN_CA_FILE.trim_end_matches(".crt").into())]),
     ]
+}
+
+/// Name of a site's client certificate, and the file its export is written to (`.crt` and `.key` added by RouterOS).
+pub fn site_cert(name: &str) -> String {
+    format!("tik-ovpn-site-{name}")
+}
+pub fn site_export(name: &str) -> String {
+    format!("cert_export_{}", site_cert(name))
+}
+
+/// Site names: 1-24 letters, digits and -, starting with a letter or digit (they go into certificate and file names).
+pub fn site_name(s: &str) -> Result<String, String> {
+    let s = s.trim();
+    let ok = (1..=24).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') && s.as_bytes()[0].is_ascii_alphanumeric();
+    ok.then(|| s.to_string()).ok_or_else(|| "invalid site name (1-24 letters, digits and -)".into())
 }
 
 /// VPN user names: 1-32 of [A-Za-z0-9._-], starting with a letter or digit.
@@ -560,6 +609,11 @@ fn build(x: V, r: &mut dyn Router) -> Result<Plan, String> {
                 if !rows.is_empty() {
                     return Err(format!("{n} already has a kill switch"));
                 }
+                // a domain route out of a WAN could carry these devices past the tunnel (intents/domainroute.rs)
+                let wan_routes = super::domainroute::wan_domain_routes(r)?;
+                if !wan_routes.is_empty() {
+                    return Err(format!("domain route {} sends traffic out of a WAN, which could take these devices past the VPN: send it through {n} instead, or remove it first", wan_routes.join(", ")));
+                }
                 let add = Op::add("/ip/route", vec![("dst-address", "0.0.0.0/0".into()), ("blackhole", "yes".into()), ("routing-table", table.clone()), ("distance", KILL_DISTANCE.into()), ("comment", ks.clone())]);
                 let mut p = plan(format!("Kill switch for VPN client {n}"), Risk::Medium, vec![add], vec![rm("/ip/route", &ks)]);
                 p.warnings.push(format!("Devices routed through {n} lose internet whenever the tunnel is down (disabled, or its route gone) instead of using your normal connection. The rest of the network isn't affected."));
@@ -644,6 +698,101 @@ fn build(x: V, r: &mut dyn Router) -> Result<Plan, String> {
             if needs_client_cert {
                 p.warnings.push("The server requires client certificates, but tikontrol's client profile logs in with a VPN user only: set require-client-certificate=no in RouterOS, or devices can't connect.".into());
             }
+            Ok(p)
+        }
+        V::OvpnClientCertificate { name, passphrase, days_valid } => {
+            let n = site_name(&name)?;
+            let pass = vpn_secret(&passphrase, "the passphrase")?;
+            if !(30..=3650).contains(&days_valid) {
+                return Err("days valid must be 30-3650".into());
+            }
+            let have = r.run(&Cmd::new("/certificate/print").proplist(&["name"]))?;
+            if !have.iter().any(|c| c.get("name").is_some_and(|v| v == OVPN_CA)) {
+                return Err(format!("there is no {OVPN_CA} on this router: create the OpenVPN certificates first"));
+            }
+            let (cert, file) = (site_cert(&n), site_export(&n));
+            if have.iter().any(|c| c.get("name") == Some(&cert)) {
+                return Err(format!("a certificate {cert} exists already: remove it in RouterOS (/certificate) first"));
+            }
+            let (crt, key) = (format!("{file}.crt"), format!("{file}.key"));
+            let ops = vec![
+                Op::add(CERTS, vec![("name", cert.clone()), ("common-name", n.clone()), ("key-size", "2048".into()), ("days-valid", days_valid.to_string()), ("key-usage", "digital-signature,key-encipherment,tls-client".into())]),
+                Op::on(CERTS, "sign", "name", &cert, vec![("ca", OVPN_CA.into())]),
+                Op::on("/file", "remove", "name", &crt, vec![]),
+                Op::on("/file", "remove", "name", &key, vec![]),
+                // with export-passphrase RouterOS also writes the key, encrypted with it
+                Op::on(CERTS, "export-certificate", "name", &cert, vec![("type", "pem".into()), ("export-passphrase", pass), ("file-name", file.clone())]),
+            ];
+            let undo = vec![Op::on("/file", "remove", "name", &key, vec![]), Op::on("/file", "remove", "name", &crt, vec![]), Op::on(CERTS, "remove", "name", &cert, vec![])];
+            let mut p = plan(format!("OpenVPN client certificate for site {n}"), Risk::Medium, ops, undo);
+            p.warnings.push(format!("Creates {cert}, signed by {OVPN_CA}, and writes it with its private key to {crt} and {key}. The key is encrypted with the passphrase; tikontrol never stores the passphrase and can't show it again."));
+            p.warnings.push("Download the bundle (VPN, OpenVPN site-to-site) and import it on the other site's router with that passphrase. Anyone with the bundle and the passphrase can connect as this site.".into());
+            p.warnings.push("If the change isn't kept, the automatic revert deletes the certificate, its key and both files.".into());
+            Ok(p)
+        }
+        V::OvpnSite { name, password, local_address, remote_address, remote_subnets } => {
+            let n = site_name(&name)?;
+            let pw = vpn_secret(&password, "the password")?;
+            if pw.to_ascii_lowercase().contains(&n.to_ascii_lowercase()) {
+                return Err("the password must not contain the site name".into());
+            }
+            let (la, ra) = (ipv4(&local_address)?, ipv4(&remote_address)?);
+            if la == ra || !la.is_private() || !ra.is_private() {
+                return Err("the tunnel addresses must be two different private addresses".into());
+            }
+            let remote = subnets(&remote_subnets, "remote subnets")?;
+            if remote.is_empty() {
+                return Err("name at least one subnet at the other site".into());
+            }
+            if !r.run(&Cmd::new("/ppp/secret/print").proplist(&["name"]).query("name", &n))?.iter().all(|x| x.get("name") != Some(&n)) {
+                return Err(format!("a VPN user {n:?} already exists"));
+            }
+            let profiles = r.run(&Cmd::new("/ppp/profile/print").proplist(&["name"]))?;
+            if !profiles.iter().any(|x| x.get("name").is_some_and(|v| v == "default-encryption")) {
+                return Err("the router has no PPP profile default-encryption".into());
+            }
+            let c = format!("tik:ovpn-site:{n}");
+            // "dst gateway metric", comma separated: the routes exist while the site is connected
+            let routes = remote.iter().map(|s| format!("{s} {ra} 1")).collect::<Vec<_>>().join(",");
+            let op = Op::add(SECRETS, vec![("name", n.clone()), ("password", pw), ("service", "ovpn".into()), ("profile", "default-encryption".into()), ("local-address", la.to_string()), ("remote-address", ra.to_string()), ("routes", routes), ("comment", c.clone())]);
+            let mut p = plan(format!("OpenVPN site {n} ({})", remote.join(", ")), Risk::Medium, vec![op], vec![rm(SECRETS, &c)]);
+            p.warnings.push(format!("While {n} is connected, {} is reached through the tunnel. A subnet that overlaps your LAN makes that part of it unreachable.", remote.join(", ")));
+            p.warnings.push("The password is sent to the router once; tikontrol doesn't store it and can't show it again. The other site's client needs it.".into());
+            let servers = r.run(&Cmd::new("/interface/ovpn-server/server/print").proplist(&["require-client-certificate"]))?;
+            if !servers.iter().any(|x| x.get("require-client-certificate").is_some_and(|v| is_true(v))) {
+                p.warnings.push("The OpenVPN server doesn't require client certificates, so this site logs in with its password alone. Set require-client-certificate=yes in RouterOS once every client has a certificate.".into());
+            }
+            Ok(p)
+        }
+        V::OvpnClient { name, connect_to, port: pt, user, password, certificate, remote_subnets } => {
+            let (n, host, pt, u) = (ifname(&name)?, host(&connect_to)?, port(pt)?, vpn_user(&user)?);
+            let pw = vpn_secret(&password, "the password")?;
+            let cert = ros_name(&certificate)?;
+            let remote = subnets(&remote_subnets, "remote subnets")?;
+            if remote.is_empty() {
+                return Err("name at least one subnet at the other site".into());
+            }
+            let certs = r.run(&Cmd::new("/certificate/print").proplist(&["name", "private-key"]))?;
+            let mine = certs.iter().find(|x| x.get("name") == Some(&cert)).ok_or_else(|| format!("no certificate {cert} on this router: import the site bundle first (/certificate/import)"))?;
+            if mine.get("private-key").is_some_and(|v| !is_true(v)) {
+                return Err(format!("{cert} has no private key on this router: import the bundle's .key file too"));
+            }
+            let c = format!("tik:ovpnc:{n}");
+            if !r.run(&Cmd::new("/interface/print").proplist(&["name"]).query("name", &n))?.iter().all(|x| x.get("name") != Some(&n)) {
+                return Err(format!("an interface {n} exists already"));
+            }
+            let mut ops = vec![Op::add("/interface/ovpn-client", vec![
+                ("name", n.clone()), ("connect-to", host.clone()), ("port", pt.clone()), ("user", u), ("password", pw), ("certificate", cert),
+                ("verify-server-certificate", "yes".into()), ("cipher", "aes256-cbc".into()), ("auth", "sha256".into()), ("add-default-route", "no".into()), ("comment", c.clone()),
+            ])];
+            for s in &remote {
+                ops.push(Op::add("/ip/route", vec![("dst-address", s.clone()), ("gateway", n.clone()), ("comment", c.clone())]));
+            }
+            let undo = vec![rm("/ip/route", &c), rm("/interface/ovpn-client", &c)];
+            let mut p = plan(format!("OpenVPN client {n} to {host}:{pt}"), Risk::Medium, ops, undo);
+            p.warnings.push(format!("Routes {} through the tunnel. A subnet that overlaps your LAN makes that part of it unreachable until the change reverts.", remote.join(", ")));
+            p.warnings.push("The server's certificate is checked against the CA imported with the bundle: a connection to anything else is refused.".into());
+            p.warnings.push("The password is sent to the router once; tikontrol doesn't store it.".into());
             Ok(p)
         }
         V::ExportOvpnCa {} => {
@@ -923,6 +1072,77 @@ mod tests {
         assert_eq!(p.cli(), [r#"/ip/route/remove [find comment="tik:killsw:vpn1"]"#]);
         assert_eq!(p.undo_cli(), ["/ip/route/add dst-address=0.0.0.0/0 blackhole=yes routing-table=tik-vpn-vpn1 distance=250 disabled=no comment=tik:killsw:vpn1"]);
         assert!(compile_value(&json!({"kind": "vpn-kill-switch", "name": "vpn 1", "enabled": true}), &mut f).is_err());
+    }
+
+    #[test]
+    fn ovpn_site_to_site_certificate_login_and_client() {
+        // step 1: a client certificate, its key exported encrypted, the passphrase masked and never in the undo
+        let mut f = Fake::default();
+        let cert = json!({"kind": "ovpn-client-certificate", "name": "branch", "passphrase": "a-long-passphrase-1"});
+        assert!(compile_value(&cert, &mut f).unwrap_err().contains("tik-ovpn-ca"), "needs tikontrol's CA");
+        f.answers.insert("/certificate/print".into(), Ok(vec![row(&[("name", OVPN_CA)])]));
+        let p = compile_value(&cert, &mut f).unwrap();
+        assert_eq!(p.cli(), [
+            "/certificate/add name=tik-ovpn-site-branch common-name=branch key-size=2048 days-valid=3650 key-usage=digital-signature,key-encipherment,tls-client",
+            r#"/certificate/sign [find name="tik-ovpn-site-branch"] ca=tik-ovpn-ca"#,
+            r#"/file/remove [find name="cert_export_tik-ovpn-site-branch.crt"]"#,
+            r#"/file/remove [find name="cert_export_tik-ovpn-site-branch.key"]"#,
+            r#"/certificate/export-certificate [find name="tik-ovpn-site-branch"] type=pem export-passphrase="********" file-name=cert_export_tik-ovpn-site-branch"#,
+        ]);
+        assert_eq!(p.undo_cli(), [r#"/file/remove [find name="cert_export_tik-ovpn-site-branch.key"]"#, r#"/file/remove [find name="cert_export_tik-ovpn-site-branch.crt"]"#, r#"/certificate/remove [find name="tik-ovpn-site-branch"]"#]);
+        assert!(!revert_script("c", &p).unwrap().contains("a-long-passphrase-1"));
+        f.answers.insert("/certificate/print".into(), Ok(vec![row(&[("name", OVPN_CA)]), row(&[("name", "tik-ovpn-site-branch")])]));
+        assert!(compile_value(&cert, &mut f).unwrap_err().contains("exists already"));
+        for bad in [json!({"kind": "ovpn-client-certificate", "name": "branch", "passphrase": "short"}), json!({"kind": "ovpn-client-certificate", "name": "a/b", "passphrase": "a-long-passphrase-1"}), json!({"kind": "ovpn-client-certificate", "name": "x", "passphrase": "a-long-passphrase-1", "days_valid": 5})] {
+            assert!(compile_value(&bad, &mut Fake::default()).is_err(), "{bad}");
+        }
+
+        // step 2: the site's login with fixed addresses and routes to its subnets
+        let mut f = Fake::default();
+        f.answers.insert("/ppp/profile/print".into(), Ok(vec![row(&[("name", "default-encryption")])]));
+        let site = json!({"kind": "ovpn-site", "name": "branch", "password": "another-long-pw-2", "local_address": "10.254.0.1", "remote_address": "10.254.0.2", "remote_subnets": ["10.0.1.0/24", "10.0.2.7/24"]});
+        let p = compile_value(&site, &mut f).unwrap();
+        assert_eq!(p.cli(), [r#"/ppp/secret/add name=branch password="********" service=ovpn profile=default-encryption local-address=10.254.0.1 remote-address=10.254.0.2 routes="10.0.1.0/24 10.254.0.2 1,10.0.2.0/24 10.254.0.2 1" comment=tik:ovpn-site:branch"#]);
+        assert_eq!(p.undo_cli(), [r#"/ppp/secret/remove [find comment="tik:ovpn-site:branch"]"#]);
+        assert!(p.warnings.iter().any(|w| w.contains("require-client-certificate=yes")));
+        for bad in [
+            json!({"kind": "ovpn-site", "name": "branch", "password": "another-long-pw-2", "local_address": "10.254.0.1", "remote_address": "10.254.0.1", "remote_subnets": ["10.0.1.0/24"]}),
+            json!({"kind": "ovpn-site", "name": "branch", "password": "another-long-pw-2", "local_address": "10.254.0.1", "remote_address": "203.0.113.2", "remote_subnets": ["10.0.1.0/24"]}),
+            json!({"kind": "ovpn-site", "name": "branch", "password": "another-long-pw-2", "local_address": "10.254.0.1", "remote_address": "10.254.0.2", "remote_subnets": []}),
+            json!({"kind": "ovpn-site", "name": "branch", "password": "another-long-pw-2", "local_address": "10.254.0.1", "remote_address": "10.254.0.2", "remote_subnets": ["0.0.0.0/0"]}),
+            json!({"kind": "ovpn-site", "name": "branch", "password": "branch-is-in-here", "local_address": "10.254.0.1", "remote_address": "10.254.0.2", "remote_subnets": ["10.0.1.0/24"]}),
+        ] {
+            assert!(compile_value(&bad, &mut f).is_err(), "{bad}");
+        }
+        f.answers.insert("/ppp/secret/print".into(), Ok(vec![row(&[("name", "branch")])]));
+        assert!(compile_value(&site, &mut f).unwrap_err().contains("already exists"));
+
+        // step 3, on the other router: the client checks the server's certificate and routes the server side's subnets
+        let mut f = Fake::default();
+        let client = json!({"kind": "ovpn-client", "name": "ovpn-hq", "connect_to": "vpn.example.net", "user": "branch", "password": "another-long-pw-2", "certificate": "tik-ovpn-site-branch", "remote_subnets": ["192.168.88.0/24"]});
+        assert!(compile_value(&client, &mut f).unwrap_err().contains("import the site bundle"));
+        f.answers.insert("/certificate/print".into(), Ok(vec![row(&[("name", "tik-ovpn-site-branch"), ("private-key", "false")])]));
+        assert!(compile_value(&client, &mut f).unwrap_err().contains("no private key"));
+        f.answers.insert("/certificate/print".into(), Ok(vec![row(&[("name", "tik-ovpn-site-branch"), ("private-key", "true")])]));
+        let p = compile_value(&client, &mut f).unwrap();
+        assert_eq!(p.cli()[0], r#"/interface/ovpn-client/add name=ovpn-hq connect-to=vpn.example.net port=1194 user=branch password="********" certificate=tik-ovpn-site-branch verify-server-certificate=yes cipher=aes256-cbc auth=sha256 add-default-route=no comment=tik:ovpnc:ovpn-hq"#);
+        assert_eq!(p.cli()[1], "/ip/route/add dst-address=192.168.88.0/24 gateway=ovpn-hq comment=tik:ovpnc:ovpn-hq");
+        assert_eq!(p.undo_cli(), [r#"/ip/route/remove [find comment="tik:ovpnc:ovpn-hq"]"#, r#"/interface/ovpn-client/remove [find comment="tik:ovpnc:ovpn-hq"]"#]);
+        f.answers.insert("/interface/print".into(), Ok(vec![row(&[("name", "ovpn-hq")])]));
+        assert!(compile_value(&client, &mut f).unwrap_err().contains("exists already"));
+    }
+
+    #[test]
+    fn kill_switch_refuses_next_to_a_domain_route_out_of_a_wan() {
+        let mut f = Fake::default();
+        f.answers.insert("/interface/wireguard/print".into(), Ok(vec![row(&[("name", "vpn1"), ("comment", "tik:vpnc:vpn1")])]));
+        f.answers.insert("/routing/table/print".into(), Ok(vec![row(&[("name", "tik-vpn-vpn1")])]));
+        let on = json!({"kind": "vpn-kill-switch", "name": "vpn1", "enabled": true});
+        // a domain route through this VPN client is fine
+        f.answers.insert("/ip/route/print".into(), Ok(vec![row(&[("gateway", "vpn1"), ("comment", "tik:droute:news")])]));
+        assert!(compile_value(&on, &mut f).is_ok());
+        f.answers.insert("/ip/route/print".into(), Ok(vec![row(&[("gateway", "203.0.113.1%ether2"), ("comment", "tik:droute:stream")])]));
+        assert!(compile_value(&on, &mut f).unwrap_err().contains("domain route stream"));
     }
 
     #[test]

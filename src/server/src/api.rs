@@ -17,7 +17,7 @@ mod assets {
 }
 
 // ca.crt is the local CA's public certificate (never its key), needed before a device can trust the login page
-const PUBLIC: &[(&str, &str)] = &[("GET", "/api/v1/health"), ("GET", "/api/v1/ca.crt"), ("POST", "/api/v1/setup/admin"), ("POST", "/api/v1/setup/start"), ("POST", "/api/v1/setup/probe"), ("POST", "/api/v1/setup/router"), ("POST", "/api/v1/login"), ("POST", "/api/v1/login/mfa")];
+const PUBLIC: &[(&str, &str)] = &[("GET", "/api/v1/health"), ("GET", "/api/v1/ca.crt"), ("POST", "/api/v1/setup/admin"), ("POST", "/api/v1/setup/start"), ("POST", "/api/v1/setup/probe"), ("POST", "/api/v1/setup/router"), ("POST", "/api/v1/login"), ("POST", "/api/v1/login/mfa"), ("POST", "/api/v1/invites/redeem")];
 
 pub fn handle(app: &Arc<App>, req: Req) -> Resp {
     if !req.path.starts_with("/api/") && req.path != "/mcp" {
@@ -68,6 +68,7 @@ fn handle_with(app: &Arc<App>, req: &Req, public: bool, session: Option<Session>
             ("POST", "/api/v1/setup/probe") => setup_probe(app, req),
             ("POST", "/api/v1/setup/router") => setup_router(app, req),
             ("POST", "/api/v1/login/mfa") => crate::mfa::login_step(app, req),
+            ("POST", "/api/v1/invites/redeem") => crate::invites::redeem(app, req),
             _ => login(app, req),
         };
     }

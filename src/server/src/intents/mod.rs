@@ -3,6 +3,7 @@
 //! `comment=tik:<kind>:<key>`, give every op an exact inverse, and mark high-risk changes.
 pub mod cmr;
 pub mod dns;
+pub mod domainroute;
 pub mod fwlog;
 pub mod guard;
 pub mod hotspot;

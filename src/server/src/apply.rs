@@ -141,7 +141,7 @@ impl Op {
 pub const PLACE_BEFORE_TAG: &str = "place-before-tag";
 
 /// Argument names whose values are secrets: masked in every CLI rendering and never allowed in an inverse.
-pub const SECRET_KEYS: &[&str] = &["password", "secret", "wpa-pre-shared-key", "wpa2-pre-shared-key", "wpa3-pre-shared-key", "private-pre-shared-key", "security.passphrase", "passphrase", "private-key", "preshared-key", "ipsec-secret", "key-passphrase"];
+pub const SECRET_KEYS: &[&str] = &["password", "secret", "wpa-pre-shared-key", "wpa2-pre-shared-key", "wpa3-pre-shared-key", "private-pre-shared-key", "security.passphrase", "passphrase", "private-key", "preshared-key", "ipsec-secret", "key-passphrase", "export-passphrase"];
 
 /// Always-quoted string for `[find k="v"]`, escaping like `cli_quote`.
 fn quoted(v: &str) -> String {
@@ -553,6 +553,7 @@ pub const AREAS: &[Area] = &[
     crate::intents::routing::compile,
     crate::intents::nat::compile,
     crate::intents::dns::compile,
+    crate::intents::domainroute::compile,
     crate::intents::users::compile,
     crate::intents::cmr::compile,
     crate::intents::switchmode::compile,

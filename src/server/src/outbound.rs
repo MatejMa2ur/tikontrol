@@ -1,5 +1,5 @@
-//! The only outbound HTTP client in tikontrol: one POST per call, used by opt-in alert channels
-//! (the opt-in speed test in speedtest.rs reuses its TLS roots and URL check).
+//! The only outbound HTTP client in tikontrol: one request per call, used by opt-in alert channels and the opt-in
+//! third-party Dynamic DNS updater (ddns.rs; the opt-in speed test in speedtest.rs reuses its TLS roots and URL check).
 //!
 //! - HTTPS verifies the server certificate against the bundled Mozilla roots (`webpki-roots`).
 //! - Plain `http://` is refused unless the host is a loopback or private address (a local ntfy),
@@ -128,16 +128,38 @@ pub fn tls_config() -> Arc<ClientConfig> {
 /// Sends one POST and returns the HTTP status (only 2xx is Ok). `headers` values must be ours or
 /// validated: CR/LF are refused so nothing can inject a header.
 pub fn post(url: &Url, content_type: &str, headers: &[(&str, &str)], body: &[u8]) -> Result<u16, String> {
-    post_with(url, content_type, headers, body, tls_config())
+    send(url, "POST", Some(content_type), headers, body, tls_config(), false).and_then(|(status, _)| {
+        if (200..300).contains(&status) {
+            Ok(status)
+        } else {
+            Err(format!("{} answered HTTP {status}", url.host))
+        }
+    })
 }
 
-fn post_with(url: &Url, content_type: &str, headers: &[(&str, &str)], body: &[u8], tls: Arc<ClientConfig>) -> Result<u16, String> {
+/// Sends one request (GET, PUT, PATCH, POST) and returns the status and the body (at most 16 KB, chunked
+/// encoding undone) whatever the status: the caller decides what the answer means.
+pub fn request(url: &Url, method: &str, content_type: Option<&str>, headers: &[(&str, &str)], body: &[u8]) -> Result<(u16, String), String> {
+    if !matches!(method, "GET" | "PUT" | "PATCH" | "POST") {
+        return Err("unsupported method".into());
+    }
+    send(url, method, content_type, headers, body, tls_config(), true)
+}
+
+fn send(url: &Url, method: &str, content_type: Option<&str>, headers: &[(&str, &str)], body: &[u8], tls: Arc<ClientConfig>, whole: bool) -> Result<(u16, String), String> {
     let host = &url.host;
     let addr = (host.as_str(), url.port).to_socket_addrs().map_err(|_| format!("cannot resolve {host}"))?.next().ok_or_else(|| format!("cannot resolve {host}"))?;
     if !url.https && !is_local(addr.ip()) {
         return Err(format!("{host} is not a local address; plain http:// refused"));
     }
-    let mut req = format!("POST {} HTTP/1.1\r\nhost: {}\r\nuser-agent: tikontrol/{}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n", url.path, url.authority(), env!("CARGO_PKG_VERSION"), body.len());
+    let mut req = format!("{method} {} HTTP/1.1\r\nhost: {}\r\nuser-agent: tikontrol/{}\r\n", url.path, url.authority(), env!("CARGO_PKG_VERSION"));
+    if let Some(ct) = content_type {
+        req.push_str(&format!("content-type: {ct}\r\n"));
+    }
+    if method != "GET" || !body.is_empty() {
+        req.push_str(&format!("content-length: {}\r\n", body.len()));
+    }
+    req.push_str("connection: close\r\n");
     for (k, v) in headers {
         if k.bytes().chain(v.bytes()).any(|b| b == b'\r' || b == b'\n') {
             return Err("invalid header value".into());
@@ -155,31 +177,51 @@ fn post_with(url: &Url, content_type: &str, headers: &[(&str, &str)], body: &[u8
     let head = if url.https {
         let name = ServerName::try_from(host.clone()).map_err(|_| "invalid host".to_string())?;
         let conn = ClientConnection::new(tls, name).map_err(|e| e.to_string())?;
-        exchange(&mut StreamOwned::new(conn, tcp), &msg, deadline)
+        exchange(&mut StreamOwned::new(conn, tcp), &msg, deadline, whole)
     } else {
-        exchange(&mut tcp, &msg, deadline)
+        exchange(&mut tcp, &msg, deadline, whole)
     }
     .map_err(|e| format!("{host}: {e}"))?;
     let status = status_of(&head).ok_or_else(|| format!("{host}: not an HTTP response"))?;
-    if (200..300).contains(&status) {
-        Ok(status)
-    } else {
-        Err(format!("{host} answered HTTP {status}"))
-    }
+    Ok((status, if whole { body_of(&head) } else { String::new() }))
 }
 
-fn exchange(s: &mut (impl Read + Write), msg: &[u8], deadline: Instant) -> Result<Vec<u8>, String> {
+/// The body of a whole response, with `transfer-encoding: chunked` undone; lossy UTF-8.
+pub fn body_of(resp: &[u8]) -> String {
+    let Some(at) = resp.windows(4).position(|w| w == b"\r\n\r\n") else { return String::new() };
+    let (head, mut rest) = (String::from_utf8_lossy(&resp[..at]).to_ascii_lowercase(), &resp[at + 4..]);
+    if !head.lines().any(|l| l.starts_with("transfer-encoding:") && l.contains("chunked")) {
+        return String::from_utf8_lossy(rest).into_owned();
+    }
+    let mut out = Vec::new();
+    while let Some(eol) = rest.windows(2).position(|w| w == b"\r\n") {
+        let size = std::str::from_utf8(&rest[..eol]).ok().and_then(|l| usize::from_str_radix(l.split(';').next().unwrap_or("").trim(), 16).ok());
+        let Some(n) = size.filter(|n| *n > 0) else { break };
+        let start = eol + 2;
+        let end = (start + n).min(rest.len());
+        out.extend_from_slice(&rest[start..end]);
+        rest = rest.get(end + 2..).unwrap_or(&[]);
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn exchange(s: &mut (impl Read + Write), msg: &[u8], deadline: Instant, whole: bool) -> Result<Vec<u8>, String> {
     s.write_all(msg).and_then(|_| s.flush()).map_err(describe)?;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 2048];
-    // the status line is all we need; stop at the first line or the cap
-    while !buf.contains(&b'\n') && buf.len() < MAX_RESPONSE {
+    // the status line, or the whole answer (the server closes the connection), up to the cap
+    while (whole || !buf.contains(&b'\n')) && buf.len() < MAX_RESPONSE {
         if Instant::now() > deadline {
+            if whole && !buf.is_empty() {
+                break;
+            }
             return Err("timed out".into());
         }
         match s.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => buf.extend_from_slice(&chunk[..n.min(MAX_RESPONSE - buf.len())]),
+            // a server that closes without TLS close_notify, or keeps the connection open: what came is the answer
+            Err(_) if whole && !buf.is_empty() => break,
             Err(e) => return Err(describe(e)),
         }
     }
