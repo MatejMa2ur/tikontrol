@@ -5,6 +5,7 @@ use crate::mndp::{Neighbour, Seen};
 use crate::worker::{Cmd, Shared, State};
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke, Ui};
 use std::sync::mpsc::Sender;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub struct TrayHandle {
@@ -37,6 +38,21 @@ impl App {
     }
 }
 
+/// Whether the window is shown, as far as this app asked (the OS doesn't always say).
+pub static VISIBLE: AtomicBool = AtomicBool::new(true);
+/// Quit was chosen: the next close request really closes.
+pub static QUITTING: AtomicBool = AtomicBool::new(false);
+
+/// Shows (and focuses) or hides the window.
+pub fn show(ctx: &egui::Context, on: bool) {
+    VISIBLE.store(on, Ordering::Relaxed);
+    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(on));
+    if on {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+    ctx.request_repaint();
+}
+
 /// Opens an http(s) URL in the default browser; anything else is ignored.
 pub fn open_url(url: &str) {
     if crate::net::url_parts(url).is_none() || url.contains(|c: char| c.is_whitespace() || c == '"' || c == '\'') {
@@ -52,6 +68,8 @@ pub fn open_url(url: &str) {
 }
 
 const GREEN: Color32 = Color32::from_rgb(0x1f, 0x9d, 0x55);
+/// Green for text on a light green tint (4.5:1 and more).
+const GREEN_TEXT: Color32 = Color32::from_rgb(0x16, 0x65, 0x34);
 const GREY: Color32 = Color32::from_rgb(0x5f, 0x66, 0x73);
 const LINE: Color32 = Color32::from_rgb(0xe3, 0xe6, 0xea);
 const ACCENT: Color32 = Color32::from_rgb(0x25, 0x63, 0xeb);
@@ -73,9 +91,9 @@ pub fn style(ctx: &egui::Context) {
         }
         s.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(0xee, 0xf0, 0xf3);
         s.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0xe4, 0xe7, 0xec);
-        for t in [egui::TextStyle::Body, egui::TextStyle::Button] {
+        for (t, size) in [(egui::TextStyle::Body, 13.5), (egui::TextStyle::Button, 13.5), (egui::TextStyle::Small, 11.5)] {
             if let Some(f) = s.text_styles.get_mut(&t) {
-                f.size = 13.5;
+                f.size = size;
             }
         }
     });
@@ -104,7 +122,8 @@ fn switch(ui: &mut Ui, on: bool, label: &str) -> bool {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(40.0, 22.0), egui::Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, ui.is_enabled(), on, label));
     let p = ui.painter();
-    let off = if ui.is_enabled() { Color32::from_rgb(0xb8, 0xbe, 0xc8) } else { Color32::from_rgb(0xe3, 0xe6, 0xea) };
+    // the off track keeps 3:1 against white (WCAG non-text contrast)
+    let off = if ui.is_enabled() { Color32::from_rgb(0x8a, 0x93, 0xa0) } else { Color32::from_rgb(0xd5, 0xd9, 0xdf) };
     p.rect_filled(rect, 11.0, if on { GREEN } else { off });
     let x = if on { rect.right() - 11.0 } else { rect.left() + 11.0 };
     p.circle_filled(egui::pos2(x, rect.center().y), 8.0, Color32::WHITE);
@@ -114,25 +133,26 @@ fn switch(ui: &mut Ui, on: bool, label: &str) -> bool {
     resp.clicked()
 }
 
-/// A labelled switch on its own line: label left, switch right.
-fn switch_row(ui: &mut Ui, label: &str, on: bool) -> bool {
+/// A labelled switch on its own line: label left, switch right; a click on the label toggles it too. `name` is what
+/// screen readers call it (its state is the switch's value); `text` is the visible label.
+fn switch_row(ui: &mut Ui, name: &str, text: &str, on: bool) -> bool {
     let mut hit = false;
     ui.horizontal(|ui| {
-        ui.label(label);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| hit = switch(ui, on, label));
+        hit |= ui.add(egui::Label::new(text).sense(egui::Sense::click())).clicked();
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| hit |= switch(ui, on, name));
     });
     hit
 }
 
 /// A rounded label with a coloured dot, for the header (drawn as one piece, so it sits right in any layout).
-fn pill(ui: &mut Ui, text: &str, c: Color32) {
-    let galley = egui::WidgetText::from(RichText::new(text).color(c).strong().size(12.5)).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body);
+fn pill(ui: &mut Ui, text: &str, c: Color32, tc: Color32) {
+    let galley = egui::WidgetText::from(RichText::new(text).color(tc).strong().size(12.5)).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body);
     let (rect, resp) = ui.allocate_exact_size(galley.size() + egui::vec2(32.0, 10.0), egui::Sense::hover());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
     let p = ui.painter();
     p.rect_filled(rect, 12.0, c.gamma_multiply(0.12));
     p.circle_filled(egui::pos2(rect.left() + 14.0, rect.center().y), 4.0, c);
-    p.galley(egui::pos2(rect.left() + 24.0, rect.center().y - galley.size().y / 2.0), galley, c);
+    p.galley(egui::pos2(rect.left() + 24.0, rect.center().y - galley.size().y / 2.0), galley, tc);
 }
 
 fn accent_button(text: &str) -> egui::Button<'_> {
@@ -149,14 +169,13 @@ impl eframe::App for App {
         }
         // a downloaded profile or "is this home?" waits for an answer: bring the window up once
         if v.attention && !self.attention {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            show(ctx, true);
         }
         self.attention = v.attention;
-        // closing hides to the tray; without a tray it quits
-        if ctx.input(|i| i.viewport().close_requested()) && self.tray.exists {
+        // closing hides to the tray; without a tray, or after Quit, it quits (and the tray icon goes with the app)
+        if ctx.input(|i| i.viewport().close_requested()) && self.tray.exists && !QUITTING.load(Ordering::Relaxed) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            show(ctx, false);
         }
         // a .conf dropped on the window
         for f in ctx.input(|i| i.raw.dropped_files.clone()) {
@@ -168,7 +187,8 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
-        if crate::worker::shown() {
+        // some systems keep drawing a hidden window: only a window we showed counts as open
+        if VISIBLE.load(Ordering::Relaxed) && crate::worker::shown() {
             let _ = self.tx.send(Cmd::Refresh); // just opened: fresh readings, not ones up to a minute old
         }
         let st: State = self.shared.lock().map(|s| s.clone()).unwrap_or_default();
@@ -176,7 +196,8 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("tikontrol companion").strong().size(16.0));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    pill(ui, &crate::tray::View::of(&st).status(), if st.vpn_up { GREEN } else { GREY });
+                    let (dot, text) = if st.vpn_up { (GREEN, GREEN_TEXT) } else { (GREY, GREY) };
+                    pill(ui, &crate::tray::View::of(&st).status(), dot, text);
                 });
             });
         });
@@ -226,25 +247,25 @@ impl App {
         let open = ui.vertical_centered_justified(|ui| ui.add_enabled(valid, accent_button("Open tikontrol").min_size(egui::vec2(0.0, 36.0)))).inner;
         if open.clicked() {
             if url != st.cfg.tikontrol_url {
-                let _ = self.tx.send(Cmd::Save(crate::config::Config { tikontrol_url: url.clone(), ..st.cfg.clone() }));
+                let _ = self.tx.send(Cmd::SetUrl(url.clone()));
             }
             open_url(&url);
         }
         if self.tray.exists {
-            ui.label(RichText::new("The companion stays in the tray (menu bar): click its icon to open tikontrol, or use its menu. Close this window any time.").small().color(GREY));
+            ui.label(RichText::new("The companion stays in the tray (menu bar): its icon opens tikontrol and its menu. Close this window any time.").small().color(GREY));
         }
         ui.add_space(6.0);
         section(ui, "VPN home", None, |ui| match &st.cfg.tunnel {
             Some(t) => {
                 ui.add_enabled_ui(!st.busy, |ui| {
-                    if switch_row(ui, if st.vpn_up { "Connected" } else { "Not connected" }, st.vpn_up) {
+                    if switch_row(ui, "VPN home", if st.vpn_up { "Connected" } else { "Not connected" }, st.vpn_up) {
                         let _ = self.tx.send(Cmd::Vpn(!st.vpn_up));
                     }
                 });
-                if switch_row(ui, "Connect by itself when away", st.cfg.auto_connect) {
-                    let _ = self.tx.send(Cmd::Save(crate::config::Config { auto_connect: !st.cfg.auto_connect, ..st.cfg.clone() }));
+                if switch_row(ui, "Connect by itself when away", "Connect by itself when away", st.cfg.auto_connect) {
+                    let _ = self.tx.send(Cmd::SetAuto(!st.cfg.auto_connect));
                 }
-                if switch_row(ui, "Start with the computer", st.autostart) {
+                if switch_row(ui, "Start with the computer", "Start with the computer", st.autostart) {
                     let _ = self.tx.send(Cmd::Autostart(!st.autostart));
                 }
                 ui.separator();
@@ -268,16 +289,18 @@ impl App {
         }
         section(ui, "tikontrol address", None, |ui| {
             ui.horizontal(|ui| {
-                let (dot, tip) = if st.tikontrol_ms.is_some() { (GREEN, "Reachable") } else { (GREY, "Not reachable from here") };
-                let (rect, resp) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                let (dot, text, tc) = if st.tikontrol_ms.is_some() { (GREEN, "Reachable from here", GREEN_TEXT) } else { (GREY, "Not reachable from here", GREY) };
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
                 ui.painter().circle_filled(rect.center(), 5.0, dot);
-                resp.on_hover_text(tip);
+                ui.label(RichText::new(text).color(tc));
+            });
+            ui.horizontal(|ui| {
                 let edit = ui.add(egui::TextEdit::singleline(&mut self.url).hint_text("https://192.168.88.2:8443/").desired_width(ui.available_width() - 70.0));
                 let url = self.url.trim();
                 let savable = url != st.cfg.tikontrol_url && (url.is_empty() || crate::net::url_parts(url).is_some());
                 let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if (ui.add_enabled(savable, egui::Button::new("Save")).clicked() || enter) && savable {
-                    let _ = self.tx.send(Cmd::Save(crate::config::Config { tikontrol_url: url.into(), ..st.cfg.clone() }));
+                    let _ = self.tx.send(Cmd::SetUrl(url.into()));
                 }
             });
         });

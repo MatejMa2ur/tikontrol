@@ -35,7 +35,10 @@ pub enum Cmd {
     SetHome,
     /// It isn't: stop asking on this network.
     NotHome,
-    Save(Config),
+    /// Connect by itself when away, on or off (a change to the worker's own settings, never a stale copy).
+    SetAuto(bool),
+    /// tikontrol's address ("" clears it).
+    SetUrl(String),
     /// Start with the computer, on or off.
     Autostart(bool),
     /// Read everything now (the window or the tray menu was just opened).
@@ -156,9 +159,17 @@ fn run(shared: Shared, seen: Arc<Mutex<crate::mndp::Seen>>, rx: Receiver<Cmd>, w
                 });
             }
             Some(Cmd::NotHome) => not_home.extend(last_mac.clone()),
-            Some(Cmd::Save(c)) => {
-                cfg = c;
+            Some(Cmd::SetAuto(on)) => {
+                cfg.auto_connect = on;
                 done = Some(cfg.save().map(|_| String::new()));
+            }
+            Some(Cmd::SetUrl(u)) => {
+                done = Some(if u.is_empty() || net::url_parts(&u).is_some() {
+                    cfg.tikontrol_url = u;
+                    cfg.save().map(|_| String::new())
+                } else {
+                    Err("That isn't an http(s) address.".into())
+                });
             }
             Some(Cmd::Autostart(on)) => {
                 done = Some(crate::autostart::set(on).map(|_| String::new()));

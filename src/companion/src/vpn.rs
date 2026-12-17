@@ -156,7 +156,7 @@ fn windows_service(name: &str, up: bool, dir: &Path) -> Result<bool, String> {
         if !up {
             // stopping without the rights (installed by an older version): one prompt to remove it
             let exe = exe_path()?;
-            return elevated(&format!("$p = Start-Process -FilePath '{exe}' -ArgumentList '/uninstalltunnelservice','{name}' -Verb RunAs -Wait -WindowStyle Hidden -PassThru; exit $p.ExitCode"));
+            return elevated(&format!("$p = Start-Process -FilePath '{exe}' -ArgumentList '/uninstalltunnelservice','{name}' -Verb RunAs -Wait -WindowStyle Hidden -PassThru; if (-not $p) {{ exit 1223 }}; exit $p.ExitCode"));
         }
     }
     if !up {
@@ -182,7 +182,7 @@ fn windows_service(name: &str, up: bool, dir: &Path) -> Result<bool, String> {
          & sc.exe sdset $n ($s -replace '^D:([A-Z]*)', 'D:$1(A;;RPWPLCRC;;;{sid})') | Out-Null; exit $LASTEXITCODE"
     );
     // the admin PowerShell gets the script base64-encoded: nothing in it is split or re-quoted on the way
-    elevated(&format!("$p = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','{}' -Verb RunAs -Wait -WindowStyle Hidden -PassThru; exit $p.ExitCode", encoded(&script)))
+    elevated(&format!("$p = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','{}' -Verb RunAs -Wait -WindowStyle Hidden -PassThru; if (-not $p) {{ exit 1223 }}; exit $p.ExitCode", encoded(&script)))
 }
 
 #[cfg(windows)]
@@ -205,12 +205,14 @@ fn exe_path() -> Result<String, String> {
 /// Runs a PowerShell line (that itself asks for admin rights) and reports whether it ended well.
 #[cfg(windows)]
 fn elevated(cmd: &str) -> Result<bool, String> {
-    // a cancelled prompt leaves $p empty: report it as error 1223 (cancelled), never as success
-    let cmd = cmd.replacen("-PassThru; exit $p.ExitCode", "-PassThru; if (-not $p) { exit 1223 }; exit $p.ExitCode", 1);
-    match crate::net::code("powershell", &["-NoProfile", "-NonInteractive", "-Command", &cmd]) {
+    // a cancelled prompt leaves $p empty, which the caller's line reports as 1223, never as success
+    match crate::net::code("powershell", &["-NoProfile", "-NonInteractive", "-Command", cmd]) {
         Some(0) => Ok(true),
-        Some(1223) => Err("the admin prompt was cancelled".into()),
+        Some(1223) => Err("the admin prompt was cancelled (or couldn't start)".into()),
+        Some(1) => Err("WireGuard couldn't install the tunnel service; if the Services window is open, close it and try again".into()),
+        Some(2) => Err("couldn't read the tunnel service's permissions".into()),
         Some(3) => Err(SCRIPTS.into()),
+        Some(4) => Err("couldn't set the tunnel service to start only when asked".into()),
         _ => Ok(false),
     }
 }
