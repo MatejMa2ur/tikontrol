@@ -56,6 +56,7 @@
   let rcfg = $state<RogueCfg>({ enabled: false, interface: '', every_min: 60, trusted: [] })
   let trustedText = $state('')
   let rmsg = $state({ busy: false, text: '', bad: false })
+  let ragree = $state(false)
   const admin = session.me?.role === 'admin'
   async function loadRogue() {
     try { rg = await api('/wifi/rogue'); rcfg = { ...rg!.config }; trustedText = rg!.config.trusted.join('\n') } catch { /* older server: no section data */ }
@@ -65,7 +66,7 @@
   async function saveRogue() {
     rmsg = { busy: true, text: '', bad: false }
     try {
-      await api('/wifi/rogue', { method: 'PUT', body: { ...rcfg, every_min: +rcfg.every_min, trusted: trusted.ok } })
+      await api('/wifi/rogue', { method: 'PUT', body: { ...rcfg, every_min: +rcfg.every_min, trusted: trusted.ok, confirm: rcfg.enabled && ragree } })
       rmsg = { busy: false, text: 'Saved.', bad: false }
       await loadRogue()
     } catch (e) { rmsg = { busy: false, text: (e as Error).message, bad: true } }
@@ -147,9 +148,11 @@
         <textarea rows="2" bind:value={trustedText} disabled={!admin} spellcheck="false" aria-invalid={trusted.bad.length > 0}></textarea>
         {#if trusted.bad.length}<span class="small bad" role="alert">Not a BSSID: {trusted.bad.join(', ')}</span>{/if}
       </Field>
-      {#if admin}<div class="row"><button class="btn" disabled={rmsg.busy || trusted.bad.length > 0 || (rcfg.enabled && !rcfg.interface)} onclick={saveRogue}>Save</button></div>{/if}
+      {#if admin && rcfg.enabled && !rg.config.enabled}<label class="chk small"><input type="checkbox" bind:checked={ragree} /> Clients on {rcfg.interface || 'the scanning radio'} may disconnect briefly during each scan</label>{/if}
+      {#if admin}<div class="row"><button class="btn" disabled={rmsg.busy || trusted.bad.length > 0 || (rcfg.enabled && !rcfg.interface) || (rcfg.enabled && !rg.config.enabled && !ragree)} onclick={saveRogue}>Save</button></div>{/if}
       {#if rmsg.text}<p class="small {rmsg.bad ? 'bad' : 'muted'}" role={rmsg.bad ? 'alert' : 'status'}>{rmsg.text}</p>{/if}
-      {#if rg.last}<p class="muted small">Last scan {stamp(rg.last.t)} on {rg.last.interface}: {rg.last.count} access points heard{#if rg.last.error}; the last attempt failed: {rg.last.error}{/if}</p>{/if}
+      {#if rg.last?.error}<p class="pill bad" role="alert">The last scan failed: {rg.last.error}</p>{/if}
+      {#if rg.last}<p class="muted small">Last scan {stamp(rg.last.t)} on {rg.last.interface}: {rg.last.count} access points heard</p>{/if}
       {#if rg.rogues?.length}
         <table class="small">
           <thead><tr><th>Address</th><th>SSID</th><th>Channel</th><th>Signal</th><th>Why</th></tr></thead>
