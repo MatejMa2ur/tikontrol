@@ -38,7 +38,7 @@ still waiting for a test on real hardware.
   web UI. Not yet checked on real hardware.
 - **Port map:** the router's ports are shown in context on Dashboard, Ports, Clients (Wired), the client, device and
   neighbour panels, Networks (new "Ports by VLAN"), Internet and the Topology router node: coloured by link speed,
-  native VLAN (tagged VLANs as dots) or PoE, with the page's port highlighted and a keyboard-usable port strip that
+  native VLAN (tagged VLANs as dots) or PoE, with the page's port highlighted; picking a port in the drawing (mouse or keyboard)
   opens a detail panel (comment, speed, PoE, PVID and tagged VLANs, learned clients, neighbour, traffic). Read-only.
   Every port has a text badge next to its colour; WAN ports are found through PPPoE, VLAN and bond WANs (else the
   default route or the WAN list); bond slaves show their bond's VLANs; a bridge with VLAN filtering off is flagged

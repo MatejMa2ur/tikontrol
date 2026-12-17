@@ -1,11 +1,12 @@
 <script lang="ts">
-  // The router's port side in context (compared with UniFi's device port view): DeviceFace plus a port strip
-  // coloured by link speed, VLAN or PoE, each with a text badge, a legend and a detail panel. Pages pass
+  // The router's port side in context (compared with UniFi's device port view): DeviceFace, coloured by link speed,
+  // VLAN or PoE, is the clickable control; under it a text strip (no second set of buttons) gives every port's
+  // label and badge, then a legend and a detail panel. Pages pass
   // `highlight` to point at the ports that matter there (a client's port, the WAN) and `onpick` to take over
   // what a pick does. Comments, identities and client names come from other devices: Svelte text only, never {@html}.
   import { raw, hw, clients, bps, bytes } from './data'
   import { displayName } from './live.svelte'
-  import { badge, colourOf, layout, portInfo, portLabel, poeOn, vlansShown, type ColourBy, type PortInfo } from './portmap'
+  import { badge, colourOf, facePorts, layout, portInfo, poeOn, vlansShown, type ColourBy, type PortInfo } from './portmap'
   import DeviceFace from './DeviceFace.svelte'
   import { untrack } from 'svelte'
 
@@ -45,17 +46,19 @@
   const lit = $derived(new Set([...highlight, ...(wan ? ports.filter((p) => p.wan).map((p) => p.name) : [])]))
 
   let root = $state<HTMLElement>()
-  const btns: Record<string, HTMLButtonElement> = {}
-  function pick(name: string) {
-    if (still) return
+  // DeviceFace hands back the default-name; pages and the panel work with the interface's current name
+  function pick(defaultName: string) {
+    const name = ports.find((p) => p.defaultName === defaultName)?.name
+    if (still || !name) return
     if (onpick) onpick(name)
     else open = open === name ? null : name
   }
   function close() {
-    const n = open
+    const d = ports.find((p) => p.name === open)?.defaultName
     open = null
-    if (n) btns[n]?.focus()
+    if (d) root?.querySelector<SVGElement>(`[data-port="${CSS.escape(d)}"]`)?.focus()
   }
+  const faceState = $derived(facePorts(ports, by, [...lit], current))
   // Escape closes the panel (and only the panel: the drawer around it listens on window)
   $effect(() => {
     const el = root
@@ -71,26 +74,23 @@
   const poeText = (p: PortInfo) => p.poe ? `${(p.poe.status ?? p.poe.mode).replace(/-/g, ' ')}${poeOn(p) && p.poe.watts != null ? ` · ${p.poe.watts} W` : ''}` : ''
 </script>
 
+<!-- the strip is text, not controls: the drawing above is the one keyboard path to each port -->
 {#snippet port(p: PortInfo)}
   {@const hi = lit.has(p.name)}
   {@const c = colourOf(p, by)}
-  <li>
-    {#if still}
-      <span class="port" class:hi><span class="sw {p.state}" class:none={c === 'none'} style="--c:{c === 'none' ? 'transparent' : c}"></span></span>
-    {:else}
-      <button class="port" class:hi class:sfp={p.sfp} bind:this={btns[p.name]} aria-pressed={current === p.name} aria-label={portLabel(p, hi)} title={portLabel(p, hi)} onclick={() => pick(p.name)}>
-        <span class="sw {p.state}" class:none={c === 'none'} style="--c:{c === 'none' ? 'transparent' : c}"></span>
-        <span class="n">{p.label}</span>
-        <span class="s">{badge(p, by)}</span>
-        {#if p.bond && !mini}<span class="s">Bond {p.bond}</span>{/if}
-      </button>
+  <li class="port" class:hi class:sel={current === p.name} class:sfp={p.sfp}>
+    <span class="sw {p.state}" class:none={c === 'none'} style="--c:{c === 'none' ? 'transparent' : c}"></span>
+    {#if !still}
+      <span class="n">{p.label}</span>
+      <span class="s">{badge(p, by)}</span>
+      {#if p.bond && !mini}<span class="s">Bond {p.bond}</span>{/if}
     {/if}
   </li>
 {/snippet}
 
 {#if ports.length}
 <div class="pm" class:mini bind:this={root}>
-  <div class="face"><DeviceFace onselect={still ? undefined : pick} /></div>
+  <div class="face"><DeviceFace model={hw.model} ethernet={raw.ethernet ?? []} label="{hw.board ?? 'Router'}, port side{still ? '' : ': pick a port for details'}" ports={faceState} onpick={still ? undefined : pick} /></div>
 
   {#if choose && !still && (hasVlan || hasPoe)}
     <div class="seg" role="group" aria-label="Colour ports by">
@@ -100,7 +100,7 @@
     </div>
   {/if}
 
-  <div class="strips">
+  <div class="strips" class:still aria-hidden={still ? 'true' : undefined}>
     {#if ether.length}<ul class="strip" class:two={rows === 2} aria-label="Ethernet ports">{#each ether as p (p.name)}{@render port(p)}{/each}</ul>{/if}
     {#if other.length}<ul class="strip" class:two={rows === 2} aria-label="SFP and other ports">{#each other as p (p.name)}{@render port(p)}{/each}</ul>{/if}
   </div>
@@ -171,15 +171,13 @@
   .strip { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
   .strip.two { display: grid; grid-template-rows: repeat(2, auto); grid-auto-flow: column; }
   .mini .strip { gap: 4px; }
-  .port { display: grid; justify-items: center; gap: 2px; min-width: 34px; padding: 4px 3px; border-radius: 8px; border: 1px solid transparent; background: none; color: var(--text); cursor: pointer; font: inherit; }
-  span.port { cursor: default; min-width: 0; padding: 1px; }
-  .port:hover { background: var(--panel2); }
-  .port[aria-pressed='true'] { border-color: var(--accent); background: var(--panel2); }
-  .port:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .port { display: grid; justify-items: center; gap: 2px; min-width: 34px; padding: 4px 3px; border-radius: 8px; border: 1px solid transparent; color: var(--text); }
+  .still .port { min-width: 0; padding: 1px; }
+  .port.sel { border-color: var(--accent); background: var(--panel2); }
   .sw { width: 24px; height: 18px; border-radius: 3px 3px 6px 6px; background: var(--c); border: 1px solid var(--muted); }
   .sfp .sw { width: 28px; height: 12px; border-radius: 2px; }
   .mini .sw { width: 18px; height: 14px; }
-  span.port .sw { width: 12px; height: 9px; }
+  .still .sw { width: 12px; height: 9px; }
   .sw.none { background: none; }
   .sw.disabled { background: none; border: 1.5px dashed var(--muted); }
   .hi .sw { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--accent); }
@@ -194,7 +192,7 @@
   .key.tag { background: none; border: 2px solid var(--c); }
   .key.none { background: none; }
   .key.off { background: none; border: 1.5px dashed var(--muted); }
-  .key.ring { background: none; border: 0; box-shadow: 0 0 0 2px var(--accent); }
+  .key.ring { background: none; border: 1.5px dashed var(--accent); }
   .detail { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 10px 12px; background: var(--panel); }
   .detail header { gap: 8px; }
   .close { margin-left: auto; }

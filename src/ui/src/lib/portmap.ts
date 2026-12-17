@@ -30,8 +30,8 @@ export type PortInfo = {
   rxBytes?: number
   txBytes?: number
 }
-/** What DeviceFace draws per port, keyed by default-name. */
-export type FacePort = { state: PortState; speed?: string; poe?: string; vlan?: string; colour: string; highlight: boolean }
+/** What DeviceFace draws per port, keyed by default-name (DeviceFace's PortState, structurally). */
+export type FacePort = { state: PortState; speed?: string; poe: boolean; vlan?: string; wan: boolean; colour: string; highlight: boolean; selected: boolean; text: string }
 
 const list = (v: unknown): any[] => (Array.isArray(v) ? v : [])
 const ids = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : String(v ?? '').split(',')).map((s) => s.trim()).filter(Boolean)
@@ -55,7 +55,7 @@ export function vlanIds(v: unknown): number[] {
 export const shortSpeed = (r?: string) => (r ? r.replace(/bps$/, '') : undefined)
 /** Slow links stand out, multi-gig gets the accent. DeviceFace uses the same classes. */
 export const speedClass = (r?: string): 'slow' | 'gig' | 'multi' | undefined =>
-  !r ? undefined : /^(10|100)Mbps/.test(r) ? 'slow' : /^(2\.5|5|10|25|40|100)Gbps/.test(r) ? 'multi' : 'gig'
+  !r ? undefined : /^(10|100)\s?M/i.test(r) ? 'slow' : /^(2\.5|5|10|25|40|50|100|200|400)\s?G/i.test(r) ? 'multi' : 'gig'
 
 const SFP = /^(q?sfp|combo)/i
 /** ether3 → '3'; SFP cages, combo and renamed-from-something-else ports keep their name. */
@@ -213,16 +213,25 @@ export function portLabel(p: PortInfo, highlight = false): string {
   return bits.filter(Boolean).join(', ')
 }
 
-/** The `ports` prop DeviceFace takes: default-name → what to draw. */
-export function facePorts(ps: PortInfo[], by: ColourBy, highlight: string[] = []): Record<string, FacePort> {
-  return Object.fromEntries(ps.map((p) => [p.defaultName, {
-    state: p.state,
-    speed: shortSpeed(p.speed),
-    poe: p.poe ? (p.poe.status ?? p.poe.mode) : undefined,
-    vlan: p.bridge ? vlanColour(p.pvid) : undefined,
-    colour: colourOf(p, by),
-    highlight: highlight.includes(p.name),
-  }]))
+/**
+ * The `ports` prop DeviceFace takes: default-name → what to draw. The VLAN bar shows in the VLAN view only;
+ * `text` is the port's whole text alternative, with the badge of the chosen view.
+ */
+export function facePorts(ps: PortInfo[], by: ColourBy, highlight: string[] = [], selected?: string | null): Record<string, FacePort> {
+  return Object.fromEntries(ps.map((p) => {
+    const hi = highlight.includes(p.name)
+    return [p.defaultName, {
+      state: p.state,
+      speed: p.speed,
+      poe: poeOn(p),
+      vlan: by === 'vlan' && p.bridge ? vlanColour(p.pvid) : undefined,
+      wan: p.wan,
+      colour: colourOf(p, by),
+      highlight: hi,
+      selected: selected === p.name,
+      text: `${portLabel(p, hi)}${by === 'link' ? '' : ` (${badge(p, by)})`}${selected === p.name ? ', selected' : ''}`,
+    }]
+  }))
 }
 
 /** VLANs that appear on the map, for the legend: PVIDs first, then tagged-only ones. */

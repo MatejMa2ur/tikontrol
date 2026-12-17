@@ -1,6 +1,11 @@
 <script lang="ts" module>
   /** Per-port state a page can pass in, keyed by default-name (ether1, sfp-sfpplus1, qsfp28-1-1) or current name. */
-  export type PortState = { state?: 'up' | 'down' | 'disabled'; speed?: string; poe?: boolean; vlan?: string; wan?: boolean }
+  export type PortState = {
+    state?: 'up' | 'down' | 'disabled'; speed?: string; poe?: boolean; vlan?: string; wan?: boolean
+    // optional, for PortMap: the plug fill of the chosen view ('none' = no fill), a ring around the port, and the
+    // full text alternative that replaces the built-in one
+    colour?: string; highlight?: boolean; selected?: boolean; text?: string
+  }
 </script>
 
 <script lang="ts">
@@ -10,6 +15,7 @@
   import { hw, ports as livePorts, raw } from './data'
   import { faceOf } from './hardware'
   import { portsOf, type Ether, type Slot } from './devices'
+  import { speedClass } from './portmap'
 
   let { onselect, onpick, ports: given, model, ethernet, label }: {
     onselect?: (port: string) => void // called with the interface's current name (kept for older pages)
@@ -35,11 +41,14 @@
     return { state: e?.disabled ? 'disabled' : p?.up ? 'up' : 'down', speed: rate(s.iface), wan: p?.wan }
   }
   // plug colour by link speed: slow links stand out, multi-gig gets the accent (CHR's virtual NICs report no rate)
-  const plug = (speed?: string) =>
-    /^(10|100)\s?M/i.test(speed ?? '') ? 'var(--warn)' : /^(2\.5|5|10|25|40|50|100|200|400)\s?G/i.test(speed ?? '') ? 'var(--accent)' : 'var(--ok)'
+  // a page's view colour wins (PortMap: VLAN, PoE); 'none' there = nothing to show, drawn neutral
+  const plug = (st?: PortState) =>
+    st?.colour ? (st.colour === 'none' ? '#737880' : st.colour)
+    : { slow: 'var(--warn)', multi: 'var(--accent)', gig: 'var(--ok)' }[speedClass(st?.speed) ?? 'gig']
   const KIND = { ether: '', sfp: 'SFP', 'sfp+': 'SFP+', sfp28: 'SFP28', 'qsfp+': 'QSFP+', qsfp28: 'QSFP28', combo: 'combo RJ45/SFP' }
   const POE = { in: 'PoE in', out: 'PoE out', io: 'PoE in/out' }
   function aria(s: Slot, st?: PortState) {
+    if (st?.text) return st.text
     const link = !st?.state ? 'state unknown' : st.state === 'disabled' ? 'disabled' : st.state === 'up' ? `link up${st.speed ? `, ${st.speed}` : ''}` : 'no link'
     return [
       `Port ${s.label} (${s.iface ?? s.name})${KIND[s.kind] ? ` ${KIND[s.kind]}` : ''}: ${link}`,
@@ -103,7 +112,7 @@
     <rect x={px + 19} y={flip ? t + 13 : t + 1.5} width="5" height="2.5" rx="0.5" fill="#4a4d52" />
     {#if up}
       <!-- plugged in: the plug's boot fills the opening -->
-      <g fill={plug(st?.speed)}>
+      <g fill={plug(st)}>
         <rect x={px + 2} y={flip ? t + 4 : t + 5} width="22" height="8" rx="2" />
         <rect x={px + 9} y={flip ? t + 0.5 : t + 12.5} width="8" height="4" rx="1" opacity="0.85" />
       </g>
@@ -115,7 +124,7 @@
     <rect x={px + 2} y={t + 4} width={w - 4} height="9" rx="0.5" fill="#1f2124" />
     {#if st?.state === 'up'}
       <rect x={px + 3} y={t + 5} width={w - 6} height="7" rx="0.5" fill="#b9bcc1" />
-      <rect x={px + w / 2 - 5} y={t + 12} width="10" height="4" rx="1" fill={plug(st?.speed)} />
+      <rect x={px + w / 2 - 5} y={t + 12} width="10" height="4" rx="1" fill={plug(st)} />
     {/if}
   {/snippet}
   {#snippet bolt(x: number, y: number, kind: string, on: boolean)}
@@ -128,7 +137,7 @@
     {@const t = TOP[s.row]}
     {@const w = W_SLOT[s.kind]}
     <title>{aria(s, st)}</title>
-    <rect class="ring" x={px - 3} y={t - 3} width={w + 6} height="23" rx="3" />
+    <rect class="ring" class:lit={st?.highlight} class:sel={st?.selected} x={px - 3} y={t - 3} width={w + 6} height="23" rx="3" />
     <g opacity={st?.state === 'disabled' ? 0.45 : 1}>
       {#if s.kind === 'ether'}{@render rj45(px, t, s.row === 1, st)}
       {:else if s.kind === 'combo'}{@render rj45(px, t, s.row === 1, st)}{@render cage(px + 28, t, 28, st)}
@@ -170,7 +179,7 @@
 
   {#each slots as s (s.name)}
     {#if interactive}
-      <g class="port" role="button" tabindex="0" aria-label={aria(s, stateOf(s))} onclick={() => pick(s)} onkeydown={(e) => key(e, s)}>{@render slot(s)}</g>
+      <g class="port" role="button" tabindex="0" data-port={s.name} aria-label={aria(s, stateOf(s))} aria-current={stateOf(s)?.selected ? 'true' : undefined} onclick={() => pick(s)} onkeydown={(e) => key(e, s)}>{@render slot(s)}</g>
     {:else}
       <g class="port">{@render slot(s)}</g>
     {/if}
@@ -188,5 +197,7 @@
   /* focus ring: accent line over a light halo, so it stays visible on white, silver and black cases in both themes */
   .ring { fill: none; stroke: transparent; stroke-width: 2; }
   .port[role='button']:hover .ring { stroke: var(--accent); stroke-width: 1.5; }
+  .ring.lit { stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 3 2; }
+  .ring.sel { stroke: var(--accent); stroke-width: 2.5; stroke-dasharray: none; }
   .port:focus-visible .ring { stroke: var(--accent); stroke-width: 2.5; filter: drop-shadow(0 0 1px #fff) drop-shadow(0 0 1px #000); }
 </style>
