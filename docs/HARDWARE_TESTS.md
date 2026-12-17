@@ -193,6 +193,10 @@ Cross-cutting questions (dotted proplists, Safe apply under device mode or after
 - [ ] **Ping conflict detection before handing out a lease (Edit network)** 🟨: an address answering ping is skipped
 - [ ] **Router as NTP server, handed out over DHCP (Network-wide options)** 🟨: a device gets the gateway as NTP server and syncs from it
 - [ ] **Internet access on/off per network, also for existing networks (Edit network)** 🟨: a device there reaches the router and LAN but not the internet
+- [ ] **IGMP proxy for ISP IPTV (common with European ISPs) (ISP extras)** 🟨: a TV box on the LAN plays a multicast channel; turning it off removes the proxy and firewall rules
+- [ ] **WAN MAC address clone (ISP extras)** 🟨: the ISP hands out an address to the cloned MAC; "use the port's own MAC" restores it
+- [ ] **DHCP client options for the ISP: option 60 vendor class, 61 client-id, 77 user class, often with 802.1p CoS on the WAN VLAN (some EU fibre ISPs require them). Options done (ISP extras); CoS still to do** 🟨: the ISP's DHCP server answers with the options set
+- [ ] **PPPoE MTU and MSS clamping (ISP extras)** 🟨: 1500 with an RFC 4638 ISP; a site that hung on load now opens with clamping on
 - [ ] **DNS policies beyond A records: CNAME, MX, TXT, SRV and Forward Domain (conditional forwarding). Settings → Routing adds and removes them through Safe apply (`intents/dns.rs`, tested); forwarding warns that the other server sees those names** 🟨: add each type on a CHR, resolve it from a client, remove it
 - [ ] **Enforce SafeSearch / YouTube Restricted Mode for the whole router (Settings › Security › DNS protection; per network is not possible with one router resolver)** 🟨: a device gets forcesafesearch.google.com for www.google.com and google.de (regexp entry), and restrict.youtube.com for YouTube
 - [ ] **Force local DNS / stop DNS bypass: redirect port 53, block DoT 853 and known DoH resolvers, so ad blocking and content filtering can't be skipped (IPv4; IPv6 DNS is not redirected)** 🟨: `nslookup example.com 9.9.9.9` from the LAN is answered by the router, DoT to 1.1.1.1:853 fails, Firefox turns its DoH off

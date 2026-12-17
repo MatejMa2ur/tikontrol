@@ -21,6 +21,9 @@ still waiting for a test on real hardware.
   router and blocks DNS over TLS and well-known DNS-over-HTTPS resolvers for devices on the LAN list (IPv4). A LAN
   DNS server the router itself uses (Pi-hole, AdGuard Home) and resolvers that DHCP hands out keep working; it is
   refused when another NAT rule already handles DNS. An assistant (MCP) can't propose turning either off.
+- **Internet › ISP extras:** WAN MAC clone (and back to the port's own MAC), PPPoE MTU up to 1500 and TCP MSS
+  clamping, DHCP options 60/61/77 that some ISPs require, and an IGMP proxy for ISP IPTV with the firewall rules it
+  needs. An assistant (MCP) can't propose the IGMP proxy, since it opens the firewall.
 - **Networks:** internet on or off for any existing network; DHCP conflict detection; a DHCP relay to a server
   elsewhere for networks this router doesn't serve; VLAN-only networks (no router address, the router only carries
   the VLAN between ports); and the router as NTP server for devices, handed out over DHCP.
