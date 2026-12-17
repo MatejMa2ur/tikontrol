@@ -947,6 +947,26 @@ fn connect_router(app: &Arc<App>, req: &Req, s: &Session) -> Resp {
     if b.write && !b.confirm_write {
         return Resp::error(400, "confirm_write is required to allow changes: the writer can change the whole router");
     }
+    // changes on another site's router only run as a stored writer (a MikroTik sign-in is to the main router)
+    if b.write && !b.store_writer && !app.site.is_empty() {
+        return Resp::error(400, "changes on this router need a stored writer user");
+    }
+    let (rname, wname) = (policy::reader_name(), policy::writer_name());
+    if b.user == rname || b.user == wname {
+        return Resp::error(400, "sign in with your own admin account, not tikontrol's users");
+    }
+    {
+        // one router, one slot: two slots would reset each other's users
+        let mut st = lock(&app.store);
+        let main = st.state.router.as_ref().map(|r| (String::new(), r.host.clone(), r.port));
+        let others = st.state.sites.iter().filter_map(|x| x.router.as_ref().map(|r| (x.id.clone(), r.host.clone(), r.port)));
+        if main.into_iter().chain(others).any(|(id, h, p)| id != app.site && h.eq_ignore_ascii_case(&b.host) && p == b.port) {
+            return Resp::error(409, "this router is already connected as another site");
+        }
+        if app.cfg_slot(&mut st.state).is_none() {
+            return Resp::error(404, "no such site");
+        }
+    }
     let ip = req.peer.unwrap_or(std::net::IpAddr::from([0, 0, 0, 0]));
     if let Err(wait) = lock(&app.limiter).check(ip) {
         return Resp::error(429, "too many failed sign-ins, try again later").with("retry-after", wait.to_string());
@@ -969,42 +989,64 @@ fn connect_router(app: &Arc<App>, req: &Req, s: &Session) -> Resp {
         lock(&app.limiter).fail(ip);
         return Resp::error(403, &format!("'{}' is not a full admin (missing {}). Use an admin account", b.user, missing.join(", ")));
     }
+    // resetting tikontrol's groups would cut this admin's own rights
+    if p.group == policy::READER_NAME || p.group == policy::WRITER_NAME {
+        return Resp::error(400, &format!("this admin is in the {} group, which tikontrol manages: use an admin in another group", p.group));
+    }
     lock(&app.limiter).success(ip);
     let Some(addr) = reader_address(r.as_mut(), &b.user, &b.host, b.port) else { return Resp::error(502, "cannot tell tikontrol's own address") };
-    let (rname, wname) = (policy::reader_name(), policy::writer_name());
     let rpw = crate::store::hex(&crate::store::random_bytes::<16>()); // 32 characters, never shown or logged
     if let Err(e) = policy::ensure_reader(r.as_mut(), &rname, &addr, &rpw) {
         return Resp::error(502, &format!("creating {rname} on the router failed: {e}"));
     }
-    let wpw = b.store_writer.then(|| crate::store::hex(&crate::store::random_bytes::<16>()));
+    let mut wpw = b.store_writer.then(|| crate::store::hex(&crate::store::random_bytes::<16>()));
+    // the reader's new password is stored even when the writer step fails, so the router stays readable
+    let mut problem = None;
     let writer_note = match &wpw {
         Some(pw) => match policy::ensure_writer(r.as_mut(), &wname, &addr, pw) {
             Ok(()) => format!(" and {wname}"),
-            Err(e) => return Resp::error(502, &format!("creating {wname} on the router failed: {e}")),
+            Err(e) => {
+                problem = Some(format!("the reader is connected, but creating {wname} failed: {e}. Try again"));
+                String::new()
+            }
         },
         // no stored writer from now on: one this tikontrol made earlier is disabled, so it can't be used
         None => match policy::disable_writer(r.as_mut(), &wname) {
             Ok(true) => format!("; disabled {wname}"),
-            _ => String::new(),
+            Ok(false) => String::new(),
+            Err(e) => {
+                problem = Some(format!("connected read-only, but disabling {wname} on the router failed: {e}. Disable it there"));
+                format!("; could not disable {wname}")
+            }
         },
+    };
+    let mode = if problem.is_some() && b.store_writer {
+        wpw = None;
+        Mode::ReadOnly
+    } else {
+        cfg.mode.clone()
     };
     drop(r);
     let mut st = lock(&app.store);
     let reader = Cred { user: rname.clone(), password: st.sealer.seal(&app.label("reader"), &rpw) };
     let writer = wpw.as_ref().map(|pw| Cred { user: wname.clone(), password: st.sealer.seal(&app.label("writer"), pw) });
     let Some(slot) = app.cfg_slot(&mut st.state) else { return Resp::error(404, "no such site") };
-    *slot = Some(RouterCfg { reader, writer, ..cfg });
+    *slot = Some(RouterCfg { reader, writer, mode: mode.clone(), ..cfg });
     let saved = st.save();
     drop(st);
     if saved.is_err() {
-        return Resp::error(500, "could not save state");
+        return Resp::error(500, "could not save state; connect again");
     }
     app.drop_reader();
     *app.snap.write().unwrap_or_else(|e| e.into_inner()) = Default::default();
     admin_event(app, "warning", format!("{} connected router {} with MikroTik admin {}: created or reset {rname}{writer_note}", who(&s.user), who(&b.host), who(&b.user)));
     let a = app.clone();
     std::thread::spawn(move || a.poll(false)); // first read now, not at the next poll
-    Resp::json(200, &json!({ "reader": rname, "writer": wpw.map(|_| wname), "mode": if b.write { "read-write" } else { "read-only" } }))
+    if let Some(p) = problem {
+        admin_event(app, "warning", p.clone());
+        return Resp::error(502, &p);
+    }
+    Resp::json(200, &json!({ "reader": rname, "writer": wpw.map(|_| wname), "mode": if mode == Mode::ReadWrite { "read-write" } else { "read-only" } }))
 }
 
 #[derive(Deserialize)]
@@ -1332,7 +1374,7 @@ pub mod tests {
         let w = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(writes, [
             w(&["/user/group/add", "=name=tikontrol-read", "=policy=read,api,test", "=comment=tik: tikontrol"]),
-            w(&["/user/add", "=name=tikontrol-read", "=group=tikontrol-read", &format!("=address={addr}"), &format!("=password={pw}"), "=comment=tik: tikontrol"]),
+            w(&["/user/add", "=name=tikontrol-read", "=group=tikontrol-read", &format!("=address={addr}"), &format!("=password={pw}"), "=disabled=no", "=comment=tik: tikontrol"]),
         ]);
         let body = String::from_utf8_lossy(match &r.body { Body::Bytes(b) => b, _ => &[] }).to_string();
         assert!(!body.contains(&pw) && !body.contains("router-pass"), "no password in the answer");
@@ -1374,6 +1416,26 @@ pub mod tests {
         assert_eq!(call(&body("")).status, 200);
         let cfg = lock(&app.store).state.router.clone().unwrap();
         assert_eq!((cfg.mode, cfg.writer.is_none()), (Mode::ReadOnly, true));
+        // and read-write again: the writer is enabled again with a new password
+        log.lock().unwrap().clear();
+        assert_eq!(call(&body(r#","write":true,"store_writer":true,"confirm_write":true"#)).status, 200);
+        assert!(log.lock().unwrap().iter().any(|c| c[0] == "/user/add" && c.contains(&"=name=tikontrol-write".to_string()) && c.contains(&"=disabled=no".to_string())));
+        assert!(lock(&app.store).state.router.clone().unwrap().writer.is_some());
+        // tikontrol's own users can't be used to connect
+        let own = format!(r#"{{"host":"192.0.2.1","pin":"{pin}","user":"tikontrol-read","password":"router-pass"}}"#);
+        assert_eq!(call(&own).status, 400);
+        // a site's router needs a stored writer for changes, and can't be the main router again
+        let id = json_of(&call_path(&app, &c, &csrf, "/api/v1/sites", r#"{"name":"Office"}"#))["id"].as_str().unwrap().to_string();
+        let on_site = |b: &str| { let mut q = with_session(req("POST", "/api/v1/router/connect", b), &c, &csrf); q.headers.push(("x-tik-site".into(), id.clone())); handle(&app, q) };
+        let other = |extra: &str| format!(r#"{{"host":"192.0.2.2","pin":"{pin}","user":"admin","password":"router-pass"{extra}}}"#);
+        assert_eq!(on_site(&other(r#","write":true,"confirm_write":true"#)).status, 400);
+        assert_eq!(on_site(&body("")).status, 409, "same router as the main one");
+        assert_eq!(on_site(&other("")).status, 200);
+        assert_eq!(lock(&app.store).state.router.as_ref().unwrap().host, "192.0.2.1", "main router untouched");
+    }
+
+    fn call_path(app: &Arc<App>, c: &str, csrf: &str, path: &str, b: &str) -> Resp {
+        handle(app, with_session(req("POST", path, b), c, csrf))
     }
 
     #[test]

@@ -52,7 +52,8 @@
   let write = $state(false)
   let confirmWrite = $state(false)
   // 'me': changes run as the MikroTik admin who is logged in, nothing is stored. 'stored': a separate writer user.
-  let writeAs = $state<'me' | 'stored'>('me')
+  // another site's router only takes changes from a stored writer (a MikroTik sign-in goes to the main router)
+  let writeAs = $state<'me' | 'stored'>(site ? 'stored' : 'me')
   const stored = $derived(write && writeAs === 'stored')
   let tikIp = $state('')
   let reader = $state({ user: 'tikontrol-read', password: '' })
@@ -225,7 +226,7 @@
         <label>Username<input type="text" bind:value={routerUser} required maxlength="64" autocomplete="username" /></label>
         <label>Password<input type="password" bind:value={routerPw} required maxlength="256" autocomplete="current-password" /></label>
       </div>
-      <button type="button" class="btn ghost" onclick={() => { manual = true; error = '' }}>No admin account here? Create the users with commands instead</button>
+      <button type="button" class="btn ghost" onclick={() => { manual = true; error = ''; routerPw = '' }}>No admin account here? Create the users with commands instead</button>
       {:else}
       <h2>4. Credentials</h2>
       <p class="muted small">From step 2. tikontrol checks the user's real policies before saving; the password is stored encrypted.</p>
@@ -242,7 +243,7 @@
       {#if write}
         <fieldset class="modes">
           <legend class="small">Who makes the changes</legend>
-          <label class="mode" class:on={writeAs === 'me'}><input type="radio" name="writeAs" checked={writeAs === 'me'} onchange={() => (writeAs = 'me')} /> <b>The admin who is logged in</b> (recommended)<span class="muted small">Changes run as you, signed in with your MikroTik account; no write password is stored.</span></label>
+          {#if !site}<label class="mode" class:on={writeAs === 'me'}><input type="radio" name="writeAs" checked={writeAs === 'me'} onchange={() => (writeAs = 'me')} /> <b>The admin who is logged in</b> (recommended)<span class="muted small">Changes run as you, signed in with your MikroTik account; no write password is stored.</span></label>{/if}
           <label class="mode" class:on={writeAs === 'stored'}><input type="radio" name="writeAs" checked={writeAs === 'stored'} onchange={() => (writeAs = 'stored')} /> <b>A stored writer user</b><span class="muted small">{manual ? 'Stored encrypted; can change the whole router.' : 'tikontrol creates tikontrol-write with a random password, stored encrypted. Changes then work for tikontrol accounts too; it can change the whole router.'}</span></label>
         </fieldset>
         <label class="check warn"><input type="checkbox" bind:checked={confirmWrite} /> {stored ? 'I understand the writer credential can change or break the whole router, and tikontrol will store it encrypted.' : 'I understand that admins who sign in with their MikroTik account can change the router through tikontrol.'}</label>
