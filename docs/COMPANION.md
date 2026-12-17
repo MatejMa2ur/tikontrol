@@ -20,9 +20,10 @@ icon.
 - **This computer**: Wi-Fi name, signal, band and link speed, the router it uses and the delay to it.
 - **tikontrol**: whether it can be reached; the tray icon and a big button open it in the browser.
 - **MikroTik devices nearby**: what announces itself on the LAN (MNDP), with model and address.
+- **Remote desktop** to your own computers at home, in the computer's own remote desktop app, over the VPN.
 
-About 6 MB, no installer, no account and no telemetry. It talks only to the local network, your router's VPN endpoint
-and your tikontrol.
+About 6 MB, no installer, no account and no telemetry. It talks only to the local network, your router's VPN endpoint,
+your tikontrol and the home computers you list for remote desktop.
 
 ## Set up (two clicks in the app)
 
@@ -66,6 +67,39 @@ The downloaded file is deleted from Downloads after **Use it**, so the key isn't
   it is unsigned: on macOS 15 and later, open the app once (it is blocked), then **System Settings → Privacy &
   Security → Open Anyway**, and confirm with your password. On older macOS, right-click the app and choose **Open**.
 
+## Remote desktop
+
+The companion doesn't do screen sharing itself. It keeps a short list of computers at home and opens one in the remote
+desktop app your computer already has, over the home VPN. Nothing goes through a cloud or relay, and nothing at home
+is opened to the internet.
+
+1. On the computer at home, turn on **Remote Desktop** (Windows Pro: Settings → System → Remote Desktop) or **Screen
+   Sharing** (Mac: System Settings → General → Sharing). Give it a fixed address in tikontrol (a DHCP reservation) or
+   use its name.
+2. In the companion, open **Settings → Remote desktop**, enter a name, the address (an IP address or a name such as
+   `office-pc.lan`), the type (RDP for Windows, VNC for a Mac or Linux) and a port if it isn't the usual one (3389 or
+   5900). Up to 20 computers.
+3. Click **Open** next to it, or pick it from the tray menu's **Remote desktop** submenu.
+
+| Opening from | RDP (a Windows PC) | VNC (a Mac, a Linux desktop) |
+|---|---|---|
+| Windows | Remote Desktop Connection (`mstsc /v:address:port`) | the VNC viewer set up for `vnc://` links (Windows has none built in, e.g. TigerVNC) |
+| macOS | a small `.rdp` file (address only, no user name or password) opened in Windows App or Microsoft Remote Desktop from the App Store | Screen Sharing (`vnc://address:port`), built in |
+| Linux | `xdg-open rdp://address:port`, usually Remmina | `xdg-open vnc://address:port`, usually Remmina |
+
+If no app is there, the companion says which one to install. The app asks for the user name and password; the
+companion never stores them.
+
+- **It only works at home or over the VPN.** Away from home with the VPN off, a computer shows **VPN needed**, and
+  **Open** connects the VPN first (and waits for it) before it starts the app.
+- **Reachable / Not reachable** comes from one TCP connection attempt to each saved computer's port (1 second at most),
+  only while the Settings window is open. Nothing else is tried and the network is never scanned. Away from home with
+  the VPN off, nothing is tried at all, so home addresses aren't probed on someone else's network.
+- Addresses are checked strictly (an IP address or a name of letters, digits, dots and hyphens; no spaces, quotes,
+  slashes or `rdp://`), and each app is started with separate arguments, never through a shell.
+- **Never forward port 3389 or 5900 to the internet** on your router. Both are attacked constantly; the VPN is the way
+  in.
+
 ## Limits
 
 - Windows asks for admin rights once, at the first connect. The right it grants is narrow: your Windows user may
@@ -87,5 +121,5 @@ The downloaded file is deleted from Downloads after **Use it**, so the key isn't
 
 ## Planned
 
-Remote desktop between your own computers over this VPN, without a cloud relay; a speed test against your tikontrol;
+A speed test against your tikontrol;
 invite links that expire. See [research/companion_app.md](research/companion_app.md).
