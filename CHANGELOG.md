@@ -23,6 +23,15 @@ still waiting for a test on real hardware.
   the tray menu in the computer's own remote desktop app (Remote Desktop Connection, Windows App, Screen Sharing,
   Remmina). Away from home it connects the VPN first. It only checks the saved computers, only while the window is
   open, and never forwards ports or relays anything (docs/COMPANION.md).
+- **Networks: IoT made easy.** A network can now be isolated one way ("IoT: others can reach it, it can't reach
+  them"): your phones and computers still open the devices on it and get replies, while the devices can only reach
+  the internet and the router. Choose it on New network (`create-network` `isolation`: `none`, `both`, `one-way`;
+  `isolated: true` still means both ways) or change it later on networks tikontrol created (`set-network-isolation`,
+  exact undo). The new **IoT network** button creates the network, its own WPA2 Wi-Fi on that VLAN (2.4 GHz by
+  default, client isolation off) and, where RouterOS has it, the mDNS repeater so phones find casting and HomeKit
+  devices, all in one Safe apply (`wifi-guest` gains `vlan`, `isolated` and `wpa2_only`). The client drawer gets
+  **Move to network**: Wi-Fi devices through a per-client VLAN override, wired devices by changing their port's
+  PVID when nothing else is behind that port. Not yet checked on real hardware.
 - **Companion:** the release can sign and notarise the macOS app with a Developer ID, and sign the Windows app
   through SignPath Foundation's free open-source signing, each when its optional secrets are set
   (docs/RELEASING.md, docs/CODE_SIGNING.md); without them the builds stay unsigned as before.

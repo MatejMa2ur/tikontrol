@@ -50,8 +50,12 @@ enum N {
         dns: Vec<String>,
         #[serde(default)]
         domain: String,
+        /// same as `isolation: "both"` (kept for older clients)
         #[serde(default)]
         isolated: bool,
+        /// "none", "both" or "one-way" (others reach it, it can't reach them); default from `isolated` / `guest`
+        #[serde(default)]
+        isolation: Option<String>,
         #[serde(default)]
         guest: bool,
         #[serde(default = "yes")]
@@ -66,6 +70,8 @@ enum N {
         ipv6_pool: String,
     },
     RemoveNetwork { name: String },
+    /// Change the isolation of a network tikontrol created: "none", "both" or "one-way".
+    SetNetworkIsolation { name: String, isolation: String },
     SetVlanFiltering { bridge: String, enabled: bool },
     SetDhcpLease { server: String, lease_time: String },
     SetDhcpRange { pool: String, range: String },
@@ -138,6 +144,7 @@ fn pvid1() -> u16 {
 const KINDS: &[&str] = &[
     "create-network",
     "remove-network",
+    "set-network-isolation",
     "set-vlan-filtering",
     "set-dhcp-lease",
     "set-dhcp-range",
@@ -299,7 +306,7 @@ const NET_PARTS: &[(&str, &[&str])] = &[
     (DHCPS, &["name", "interface", "address-pool", "lease-time"]),
     (DHCPN, &["address", "gateway", "dns-server", "domain"]),
     (MEMBER, &["list", "interface"]),
-    (FILTER, &["chain", "in-interface", "out-interface", "in-interface-list", "out-interface-list", "action"]),
+    (FILTER, &["chain", "in-interface", "out-interface", "in-interface-list", "out-interface-list", "connection-state", "action"]),
     (V6ADDR, &["interface", "from-pool", "advertise"]),
 ];
 
@@ -312,6 +319,74 @@ fn v6_pool(r: &mut dyn Router, pool: &str) -> Result<String, String> {
     Ok(p)
 }
 
+/// How a network is fenced off from the other (non-WAN) networks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Iso {
+    None,
+    Both,
+    /// others reach it and get replies; it can't open new connections to them (IoT)
+    OneWay,
+}
+
+fn iso(s: &str) -> Result<Iso, String> {
+    match s {
+        "none" => Ok(Iso::None),
+        "both" => Ok(Iso::Both),
+        "one-way" => Ok(Iso::OneWay),
+        _ => Err("isolation must be none, both or one-way".into()),
+    }
+}
+
+fn iso_label(m: Iso) -> &'static str {
+    match m {
+        Iso::None => "can reach other networks",
+        Iso::Both => "isolated both ways",
+        Iso::OneWay => "others can reach it, it can't reach them",
+    }
+}
+
+const ISO_FIELDS: &[&str] = &["chain", "in-interface", "out-interface", "in-interface-list", "out-interface-list", "connection-state", "action"];
+
+/// Forward drop rules (without placement or tag). Both ways: nothing in or out to non-WAN interfaces. One way: only
+/// new connections from the network are dropped, so replies to connections the other networks open still go back.
+fn iso_rules(ifn: &str, m: Iso) -> Vec<Vec<(&'static str, String)>> {
+    let fwd = || ("chain", "forward".to_string());
+    let drop = || ("action", "drop".to_string());
+    match m {
+        Iso::None => vec![],
+        Iso::Both => vec![
+            vec![fwd(), ("in-interface", ifn.into()), ("out-interface-list", "!WAN".into()), drop()],
+            vec![fwd(), ("out-interface", ifn.into()), ("in-interface-list", "!WAN".into()), drop()],
+        ],
+        Iso::OneWay => vec![vec![fwd(), ("in-interface", ifn.into()), ("out-interface-list", "!WAN".into()), ("connection-state", "new".into()), drop()]],
+    }
+}
+
+fn iso_warning(m: Iso) -> Option<String> {
+    match m {
+        Iso::None => None,
+        Iso::Both => Some("Isolation blocks traffic between this network and your other networks. Devices on it still reach the internet and the router (DNS, DHCP).".into()),
+        Iso::OneWay => Some("One-way isolation: devices on this network can't start connections to your other networks, but your other networks can reach them (apps, casting, Home Assistant) and the replies come back. They still reach the internet and the router (DNS, DHCP, and its admin services unless the input firewall limits them).".into()),
+    }
+}
+
+/// One of the isolation rules for `ifn` (the internet-off rule has out-interface-list=WAN and is not one).
+fn is_iso_rule(x: &Row, ifn: &str) -> bool {
+    let is = |k: &str, v: &str| x.get(k).is_some_and(|s| s == v);
+    is("action", "drop") && ((is("in-interface", ifn) && is("out-interface-list", "!WAN")) || (is("out-interface", ifn) && is("in-interface-list", "!WAN")))
+}
+
+fn current_iso(rules: &[&Row], ifn: &str) -> Iso {
+    let new_only = |x: &Row| x.get("connection-state").is_some_and(|s| s.split(',').all(|t| t.trim() == "new"));
+    if rules.iter().any(|x| x.get("out-interface").is_some_and(|s| s == ifn)) || rules.iter().any(|x| x.get("in-interface").is_some_and(|s| s == ifn) && !new_only(x)) {
+        Iso::Both
+    } else if rules.is_empty() {
+        Iso::None
+    } else {
+        Iso::OneWay
+    }
+}
+
 fn set1(path: &'static str, args: Vec<(&'static str, String)>) -> Op {
     Op { path, verb: "set", find: None, args }
 }
@@ -319,12 +394,12 @@ fn set1(path: &'static str, args: Vec<(&'static str, String)>) -> Op {
 fn build(i: &N, r: &mut dyn Router) -> Result<Plan, String> {
     use N::*;
     Ok(match i {
-        CreateNetwork { name, vlan, l2_only: true, subnet: sn, isolated, guest, internet, ipv6_pool, bridge, range, dns, domain, list, lease_time, .. } => {
+        CreateNetwork { name, vlan, l2_only: true, subnet: sn, isolated, isolation, guest, internet, ipv6_pool, bridge, range, dns, domain, list, lease_time, .. } => {
             let name = slug(name)?;
             if !(2..=4094).contains(vlan) {
                 return Err("VLAN ID must be 2-4094".into());
             }
-            if !sn.is_empty() || *isolated || *guest || !*internet || !ipv6_pool.is_empty() || !range.is_empty() || !dns.is_empty() || !domain.is_empty() || !list.is_empty() || !lease_time.is_empty() {
+            if !sn.is_empty() || *isolated || isolation.as_deref().is_some_and(|m| m != "none") || *guest || !*internet || !ipv6_pool.is_empty() || !range.is_empty() || !dns.is_empty() || !domain.is_empty() || !list.is_empty() || !lease_time.is_empty() {
                 return Err("a VLAN-only network has no router address: subnet, isolation, guest, internet blocking and IPv6 need the router on that VLAN".into());
             }
             let c = format!("tik:net:{name}");
@@ -353,7 +428,15 @@ fn build(i: &N, r: &mut dyn Router) -> Result<Plan, String> {
             }
             p
         }
-        CreateNetwork { name, vlan, subnet: sn, dhcp, range, lease_time, dns, domain, isolated, guest, internet, list, bridge, ipv6_pool, .. } => {
+        CreateNetwork { name, vlan, subnet: sn, dhcp, range, lease_time, dns, domain, isolated, isolation, guest, internet, list, bridge, ipv6_pool, .. } => {
+            let mode = match isolation {
+                Some(m) => iso(m)?,
+                None if *isolated || *guest => Iso::Both,
+                None => Iso::None,
+            };
+            if (*isolated || *guest) && mode != Iso::Both {
+                return Err("isolated and guest networks are isolated both ways: leave isolation out or set it to \"both\"".into());
+            }
             let v6 = if ipv6_pool.is_empty() { None } else { Some(v6_pool(r, ipv6_pool)?) };
             let name = slug(name)?;
             if !(2..=4094).contains(vlan) {
@@ -375,7 +458,6 @@ fn build(i: &N, r: &mut dyn Router) -> Result<Plan, String> {
             let dns = if dns.is_empty() { ip(gw) } else { dns_list(dns)? };
             let domain = if domain.is_empty() { None } else { Some(crate::apply::dns_name(domain)?) };
             let list = if list.is_empty() { "LAN".to_string() } else { ifname(list)? };
-            let isolated = *isolated || *guest;
             let c = format!("tik:net:{name}");
 
             let bridges = print(r, BRIDGE, &["name", "vlan-filtering"], None)?;
@@ -433,16 +515,15 @@ fn build(i: &N, r: &mut dyn Router) -> Result<Plan, String> {
             if let Some(pool) = &v6 {
                 ops.push(Op::add(V6ADDR, tag(vec![("interface", ifn.clone()), ("from-pool", pool.clone()), ("advertise", "yes".into())])));
             }
-            let first = if isolated || !*internet { first_rule(r, FILTER, "forward")? } else { None };
+            let first = if mode != Iso::None || !*internet { first_rule(r, FILTER, "forward")? } else { None };
             let place = |mut a: Vec<(&'static str, String)>| {
                 if let Some(id) = &first {
                     a.push(("place-before", id.clone()));
                 }
                 tag(a)
             };
-            if isolated {
-                ops.push(Op::add(FILTER, place(vec![("chain", "forward".into()), ("in-interface", ifn.clone()), ("out-interface-list", "!WAN".into()), ("action", "drop".into())])));
-                ops.push(Op::add(FILTER, place(vec![("chain", "forward".into()), ("out-interface", ifn.clone()), ("in-interface-list", "!WAN".into()), ("action", "drop".into())])));
+            for rule in iso_rules(&ifn, mode) {
+                ops.push(Op::add(FILTER, place(rule)));
             }
             if !*internet {
                 ops.push(Op::add(FILTER, place(vec![("chain", "forward".into()), ("in-interface", ifn.clone()), ("out-interface-list", "WAN".into()), ("action", "drop".into())])));
@@ -452,9 +533,7 @@ fn build(i: &N, r: &mut dyn Router) -> Result<Plan, String> {
             if !filtering {
                 p.warnings.push(format!("High risk if changed: bridge {bname} has VLAN filtering off. The router can use VLAN {vlan} now, but switch ports will only carry it tagged once bridge VLAN filtering is on. tikontrol does not switch that on here; use \"VLAN filtering\" (a separate, high-risk change) after checking every port's VLAN."));
             }
-            if isolated {
-                p.warnings.push("Isolation blocks traffic between this network and your other networks. Devices on it still reach the internet and the router (DNS, DHCP).".into());
-            }
+            p.warnings.extend(iso_warning(mode));
             if *guest {
                 p.warnings.push("Guest networks can still reach the router's own services (WinBox, SSH, WebFig) because the default input rules trust the LAN list. Limit /ip/service addresses or add an input rule if guests must not see them.".into());
             }
@@ -484,9 +563,70 @@ fn build(i: &N, r: &mut dyn Router) -> Result<Plan, String> {
                     }
                 }
             }
+            // isolation changed after creation is tagged tik:netiso:<name> (set-network-isolation)
+            let ci = format!("tik:netiso:{name}");
+            if print(r, FILTER, &["comment"], Some(("comment", &ci)))?.iter().any(|x| x.get("comment") == Some(&ci)) {
+                ops.insert(0, remove(FILTER, &ci));
+                undo.extend(rebuild(r, FILTER, ISO_FIELDS, &ci)?);
+            }
             ops.extend(NET_PARTS.iter().rev().map(|(path, _)| remove(path, &c)));
             let mut p = plan(format!("Remove network {name}"), Risk::Medium, ops, undo);
             p.warnings.push("Devices on this network lose their address and connection.".into());
+            p
+        }
+        SetNetworkIsolation { name, isolation } => {
+            let name = slug(name)?;
+            let mode = iso(isolation)?;
+            let (c, ci) = (format!("tik:net:{name}"), format!("tik:netiso:{name}"));
+            let ifn = print(r, VLAN_IF, &["name", "comment"], Some(("comment", &c)))?
+                .into_iter()
+                .find(|v| v.get("comment") == Some(&c))
+                .and_then(|v| v.get("name").cloned())
+                .ok_or("only networks created by tikontrol (with a router address) can change isolation here")?;
+            let ifn = ifname(&ifn)?;
+            let mut fields = vec![".id", "comment"];
+            fields.extend_from_slice(ISO_FIELDS);
+            let rows: Vec<Row> = print(r, FILTER, &fields, Some(("chain", "forward")))?.into_iter().filter(|x| x.get("chain").is_none_or(|c| c == "forward")).collect();
+            let is_old = |x: &Row| x.get("comment").is_some_and(|t| *t == c || *t == ci) && is_iso_rule(x, &ifn);
+            let olds: Vec<&Row> = rows.iter().filter(|x| is_old(x)).collect();
+            let was = current_iso(&olds, &ifn);
+            if was == mode {
+                return Err(format!("{name} is already {}", iso_label(mode)));
+            }
+            // the rule after our last isolation rule, which stays: new rules go before it, and old ones come back there
+            let anchor = rows.iter().rposition(is_old).map_or_else(|| rows.iter().find(|x| !is_old(x)), |i| rows[i + 1..].iter().find(|x| !is_old(x))).and_then(|x| x.get(".id").cloned());
+            let at = |mut a: Vec<(&'static str, String)>, tag: &str| {
+                if let Some(id) = &anchor {
+                    a.push(("place-before", id.clone()));
+                }
+                a.push(("comment", tag.to_string()));
+                a
+            };
+            let mut ops = vec![];
+            let mut undo = vec![];
+            if olds.iter().any(|x| x.get("comment") == Some(&ci)) {
+                ops.push(remove(FILTER, &ci));
+            }
+            for x in olds.iter().filter(|x| x.get("comment") == Some(&c)) {
+                ops.push(Op::on(FILTER, "remove", ".id", x.get(".id").ok_or("firewall rule without id")?, vec![]));
+            }
+            let new = iso_rules(&ifn, mode);
+            if !new.is_empty() {
+                undo.push(remove(FILTER, &ci));
+            }
+            for rule in new {
+                ops.push(Op::add(FILTER, at(rule, &ci)));
+            }
+            for x in &olds {
+                let back: Vec<(&'static str, String)> = ISO_FIELDS.iter().filter_map(|k| x.get(*k).filter(|v| !v.is_empty()).map(|v| (*k, v.clone()))).collect();
+                undo.push(Op::add(FILTER, at(back, x.get("comment").map_or("", |s| s))));
+            }
+            let risk = if mode == Iso::None { Risk::Medium } else { Risk::Low };
+            let mut p = plan(format!("{name}: {}", iso_label(mode)), risk, ops, undo);
+            p.warnings.extend(iso_warning(mode));
+            if mode == Iso::None {
+                p.warnings.push(format!("Devices on {name} can reach every other network again."));
+            }
             p
         }
         SetVlanFiltering { bridge, enabled } => {
@@ -1309,6 +1449,95 @@ mod tests {
         let p = go(json!({"kind":"remove-dhcpv6-server","interface":"vlan30"}), &mut f).unwrap();
         assert_eq!(p.cli(), [r#"/ipv6/dhcp-server/remove [find comment="tik:dhcpv6:vlan30"]"#]);
         assert_eq!(p.undo_cli(), ["/ipv6/dhcp-server/add name=tik-v6-vlan30 interface=vlan30 address-pool=tik-v6 comment=tik:dhcpv6:vlan30"]);
+    }
+
+    #[test]
+    fn one_way_isolation_drops_only_new_connections_out_of_the_network() {
+        let p = go(json!({"kind":"create-network","name":"IoT","vlan":30,"subnet":"10.0.30.0/24","isolation":"one-way"}), &mut fake()).unwrap();
+        let rules: Vec<String> = p.cli().into_iter().filter(|c| c.starts_with("/ip/firewall/filter/add")).collect();
+        assert_eq!(rules, ["/ip/firewall/filter/add chain=forward in-interface=vlan30 out-interface-list=\"!WAN\" connection-state=new action=drop place-before=*7 comment=tik:net:IoT"]);
+        assert!(p.warnings.iter().any(|w| w.contains("One-way") && w.contains("can reach them")));
+        assert_eq!(p.undo_cli()[0], r#"/ip/firewall/filter/remove [find comment="tik:net:IoT"]"#);
+        // the old flag still means both ways; guests are always both ways
+        let both = go(json!({"kind":"create-network","name":"IoT","vlan":30,"subnet":"10.0.30.0/24","isolation":"both"}), &mut fake()).unwrap();
+        assert_eq!(both.cli().iter().filter(|c| c.starts_with("/ip/firewall/filter/add")).count(), 2);
+        let none = go(json!({"kind":"create-network","name":"IoT","vlan":30,"subnet":"10.0.30.0/24","isolation":"none"}), &mut fake()).unwrap();
+        assert!(!none.cli().iter().any(|c| c.starts_with("/ip/firewall")));
+        for bad in [
+            json!({"kind":"create-network","name":"x","vlan":30,"subnet":"10.0.30.0/24","isolation":"some"}),
+            json!({"kind":"create-network","name":"x","vlan":30,"subnet":"10.0.30.0/24","isolated":true,"isolation":"one-way"}),
+            json!({"kind":"create-network","name":"x","vlan":30,"subnet":"10.0.30.0/24","guest":true,"isolation":"none"}),
+            json!({"kind":"create-network","name":"x","vlan":30,"l2_only":true,"isolation":"one-way"}),
+        ] {
+            assert!(go(bad.clone(), &mut fake()).is_err(), "{bad}");
+        }
+        assert!(go(json!({"kind":"create-network","name":"x","vlan":30,"l2_only":true,"isolation":"none"}), &mut fake()).is_ok());
+    }
+
+    fn iso_fake(rules: Vec<Row>) -> Fake {
+        let mut f = fake();
+        f.answers.insert("/interface/vlan/print".into(), Ok(vec![row(&[("name", "vlan30"), ("comment", "tik:net:IoT")]), row(&[("name", "vlan40"), ("comment", "tik:net:Other")])]));
+        f.answers.insert("/ip/firewall/filter/print".into(), Ok(rules));
+        f
+    }
+
+    #[test]
+    fn changing_isolation_swaps_only_the_isolation_rules_and_puts_them_back() {
+        let both = vec![
+            row(&[(".id", "*1"), ("chain", "forward"), ("in-interface", "vlan30"), ("out-interface-list", "!WAN"), ("action", "drop"), ("comment", "tik:net:IoT")]),
+            row(&[(".id", "*2"), ("chain", "forward"), ("out-interface", "vlan30"), ("in-interface-list", "!WAN"), ("action", "drop"), ("comment", "tik:net:IoT")]),
+            // internet off: same tag, not an isolation rule
+            row(&[(".id", "*3"), ("chain", "forward"), ("in-interface", "vlan30"), ("out-interface-list", "WAN"), ("action", "drop"), ("comment", "tik:net:IoT")]),
+            row(&[(".id", "*4"), ("chain", "forward"), ("action", "fasttrack-connection"), ("connection-state", "established,related")]),
+            row(&[(".id", "*5"), ("chain", "input"), ("action", "accept")]),
+        ];
+        let mut f = iso_fake(both.clone());
+        let p = go(json!({"kind":"set-network-isolation","name":"IoT","isolation":"one-way"}), &mut f).unwrap();
+        assert_eq!(
+            p.cli(),
+            [
+                r#"/ip/firewall/filter/remove [find .id="*1"]"#,
+                r#"/ip/firewall/filter/remove [find .id="*2"]"#,
+                "/ip/firewall/filter/add chain=forward in-interface=vlan30 out-interface-list=\"!WAN\" connection-state=new action=drop place-before=*3 comment=tik:netiso:IoT",
+            ]
+        );
+        assert_eq!(
+            p.undo_cli(),
+            [
+                r#"/ip/firewall/filter/remove [find comment="tik:netiso:IoT"]"#,
+                "/ip/firewall/filter/add chain=forward in-interface=vlan30 out-interface-list=\"!WAN\" action=drop place-before=*3 comment=tik:net:IoT",
+                "/ip/firewall/filter/add chain=forward out-interface=vlan30 in-interface-list=\"!WAN\" action=drop place-before=*3 comment=tik:net:IoT",
+            ]
+        );
+        assert!(p.warnings.iter().any(|w| w.contains("One-way")));
+        assert!(go(json!({"kind":"set-network-isolation","name":"IoT","isolation":"both"}), &mut f).unwrap_err().contains("already"));
+
+        // one-way (set later) → none: our netiso rule goes, and comes back on undo
+        let mut f = iso_fake(vec![
+            row(&[(".id", "*9"), ("chain", "forward"), ("in-interface", "vlan30"), ("out-interface-list", "!WAN"), ("connection-state", "new"), ("action", "drop"), ("comment", "tik:netiso:IoT")]),
+            row(&[(".id", "*4"), ("chain", "forward"), ("action", "accept")]),
+        ]);
+        let p = go(json!({"kind":"set-network-isolation","name":"IoT","isolation":"none"}), &mut f).unwrap();
+        assert_eq!(p.cli(), [r#"/ip/firewall/filter/remove [find comment="tik:netiso:IoT"]"#]);
+        assert_eq!(p.undo_cli(), ["/ip/firewall/filter/add chain=forward in-interface=vlan30 out-interface-list=\"!WAN\" connection-state=new action=drop place-before=*4 comment=tik:netiso:IoT"]);
+        assert_eq!(p.risk, Risk::Medium);
+
+        // none → one-way with no forward rules at all: appended, undo removes it
+        let mut f = iso_fake(vec![]);
+        let p = go(json!({"kind":"set-network-isolation","name":"IoT","isolation":"one-way"}), &mut f).unwrap();
+        assert_eq!(p.cli(), ["/ip/firewall/filter/add chain=forward in-interface=vlan30 out-interface-list=\"!WAN\" connection-state=new action=drop comment=tik:netiso:IoT"]);
+        assert_eq!(p.undo_cli(), [r#"/ip/firewall/filter/remove [find comment="tik:netiso:IoT"]"#]);
+
+        assert!(go(json!({"kind":"set-network-isolation","name":"Nope","isolation":"one-way"}), &mut iso_fake(vec![])).unwrap_err().contains("only networks created by tikontrol"));
+        assert!(go(json!({"kind":"set-network-isolation","name":"IoT","isolation":"half"}), &mut iso_fake(vec![])).is_err());
+    }
+
+    #[test]
+    fn remove_network_also_removes_isolation_set_later() {
+        let mut f = iso_fake(vec![row(&[("chain", "forward"), ("in-interface", "vlan30"), ("out-interface-list", "!WAN"), ("connection-state", "new"), ("action", "drop"), ("comment", "tik:netiso:IoT")])]);
+        let p = go(json!({"kind":"remove-network","name":"IoT"}), &mut f).unwrap();
+        assert!(p.cli().contains(&r#"/ip/firewall/filter/remove [find comment="tik:netiso:IoT"]"#.to_string()));
+        assert!(p.undo_cli().iter().any(|c| c.contains("connection-state=new") && c.contains("comment=tik:netiso:IoT")));
     }
 
     #[test]
