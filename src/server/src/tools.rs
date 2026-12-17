@@ -175,20 +175,33 @@ fn cable_test(app: &Arc<App>, req: &Req, s: &Session) -> Resp {
     if !b.confirm {
         return Resp::error(400, "a cable test takes the port's link down for a few seconds: confirm it first");
     }
-    let i = match crate::intents::networks::ifname(&b.interface) {
-        Ok(i) if !crate::ros::queries::is_sfp(&i) => i,
-        Ok(_) => return Resp::error(400, "cable tests are for copper ports: an SFP cage reports its module under transceiver details"),
-        Err(_) => return Resp::error(400, "invalid interface name"),
+    let Ok(i) = crate::intents::networks::ifname(&b.interface) else {
+        return Resp::error(400, "invalid interface name");
     };
     if let Err(e) = crate::features::can_write(app, s) {
         return Resp::error(403, e);
     }
-    if let Err(wait) = limit(&s.csrf, Instant::now()) {
-        return Resp::error(429, "one diagnostic at a time: wait a moment").with("retry-after", wait.to_string());
+    // the port must be in the router's own ethernet list, and copper by its default name (a renamed cage is still a cage)
+    let ports = app.open(As::Reader).and_then(|mut r| r.run(&Cmd::new("/interface/ethernet/print").proplist(&["name", "default-name"]).query("name", &i)));
+    let port = match ports {
+        Ok(rows) => rows.into_iter().find(|x| x.get("name") == Some(&i)),
+        Err(e) => return Resp::error(502, &e),
+    };
+    let Some(port) = port else {
+        return Resp::error(404, "no ethernet port by that name on this router");
+    };
+    let dn = port.get("default-name").filter(|d| !d.is_empty()).unwrap_or(&i).clone();
+    if crate::ros::queries::is_cage(&dn) {
+        return Resp::error(400, "cable tests are for copper ports: an SFP cage reports its module under transceiver details");
+    }
+    let combo = crate::ros::queries::is_sfp(&dn);
+    // per admin, not per session: a second tab or sign-in can't run tests back to back
+    if let Err(wait) = limit(&format!("cable-test:{}", s.user), Instant::now()) {
+        return Resp::error(429, "one cable test at a time: wait a moment").with("retry-after", wait.to_string());
     }
     let cmd = Cmd::new("/interface/ethernet/cable-test").arg("numbers", &i).arg("once", "").proplist(CABLE_KEYS);
     match crate::features::writer(app, s).and_then(|mut r| r.run(&cmd)) {
-        Ok(rows) => Resp::json(200, &json!({ "tool": "cable-test", "command": cmd.to_cli(), "rows": pick(rows, CABLE_KEYS), "note": "Pair results depend on the port's PHY: some ports only report link-ok or no-link." })),
+        Ok(rows) => Resp::json(200, &json!({ "tool": "cable-test", "command": cmd.to_cli(), "rows": pick(rows, CABLE_KEYS), "note": if combo { "Combo port: the test only means something while the copper jack is in use, not a module." } else { "Pair results depend on the port's PHY: some ports only report link-ok or no-link." } })),
         Err(e) => Resp::error(502, &e),
     }
 }
@@ -409,12 +422,43 @@ mod tests {
         assert_eq!(call(r#"{"interface":"ether2"}"#), 400);
         assert_eq!(call(r#"{"interface":"ether2\"; /system/reboot","confirm":true}"#), 400);
         assert_eq!(call(r#"{"interface":"ether2 once","confirm":true}"#), 400);
-        assert_eq!(call(r#"{"interface":"sfp-sfpplus1","confirm":true}"#), 400);
         assert_eq!(call(r#"{"interface":"ether2","confirm":true,"extra":1}"#), 400);
         // read-only mode: refused before anything reaches the router
         assert_eq!(call(r#"{"interface":"ether2","confirm":true}"#), 403);
         assert_eq!(handle(&app, with_session(req("GET", "/api/v1/tools/cable-test", ""), &c, &csrf)).status, 405);
         assert_eq!(handle(&app, req("POST", "/api/v1/tools/cable-test", r#"{"interface":"ether2","confirm":true}"#)).status, 401);
+        // SFP cages by default-name (also renamed), unknown ports: refused after the router's own list is read
+        assert!(crate::ros::queries::is_cage("sfp-sfpplus1") && !crate::ros::queries::is_cage("combo1") && !crate::ros::queries::is_cage("ether2"));
+    }
+
+    #[test]
+    fn cable_test_checks_the_routers_own_port_list() {
+        use crate::ros::queries::tests::row;
+        use crate::store::{tests::tmpdir, Cred, RouterCfg, Store};
+        let conn: crate::app::Connector = Arc::new(|_, user, _| {
+            let mut f = crate::app::tests::fake_router(user, "read,write,api,test");
+            f.answers.insert("/interface/ethernet/print".into(), Ok(vec![row(&[("name", "uplink"), ("default-name", "sfp-sfpplus1")]), row(&[("name", "ether2"), ("default-name", "ether2")]), row(&[("name", "combo1"), ("default-name", "combo1")])]));
+            f.answers.insert("/interface/ethernet/cable-test".into(), Ok(vec![row(&[("name", "combo1"), ("status", "no-link"), ("cable-pairs", "open:4,open:4"), ("other", "x")])]));
+            Ok(Box::new(f) as Box<dyn crate::ros::conn::Router + Send>)
+        });
+        let mut store = Store::open(&tmpdir("cable")).unwrap();
+        let rd = store.sealer.seal("router-password:reader", "p");
+        let wr = store.sealer.seal("router-password:writer", "p");
+        store.state.router = Some(RouterCfg { host: "192.0.2.1".into(), port: 8729, pin: "00".into(), mode: Mode::ReadWrite, reader: Cred { user: "tik-read".into(), password: rd }, writer: Some(Cred { user: "tik-write".into(), password: wr }) });
+        let app = Arc::new(crate::app::App::new(store, conn, true));
+        let (c, csrf) = admin_session(&app);
+        let call = |b: &str| handle(&app, with_session(req("POST", "/api/v1/tools/cable-test", b), &c, &csrf));
+        // a renamed SFP cage is still a cage; a port the router doesn't list is refused
+        assert_eq!(call(r#"{"interface":"uplink","confirm":true}"#).status, 400);
+        assert_eq!(call(r#"{"interface":"ether7","confirm":true}"#).status, 404);
+        let r = call(r#"{"interface":"combo1","confirm":true}"#);
+        assert_eq!(r.status, 200);
+        let body = match &r.body {
+            crate::http::Body::Bytes(b) => String::from_utf8_lossy(b).to_string(),
+            _ => String::new(),
+        };
+        assert!(body.contains("Combo port") && body.contains("open:4") && !body.contains("other"), "{body}");
+        assert_eq!(call(r#"{"interface":"ether2","confirm":true}"#).status, 429);
     }
 
     #[test]

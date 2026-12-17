@@ -60,7 +60,7 @@ const QUERIES: &[Q] = &[
     one("cloud", "/ip/cloud/print", &["public-address", "dns-name", "back-to-home-vpn", "ddns-enabled"]),
     q("interfaces", "/interface/print", &["name", "type", "running", "disabled", "rx-byte", "tx-byte", "comment", "mac-address"]),
     // mtu, l2mtu, max-l2mtu and flow control back the jumbo frames / flow control settings (intents/ports.rs)
-    q("ethernet", "/interface/ethernet/print", &["name", "running", "disabled", "mac-address", "orig-mac-address", "mtu", "l2mtu", "max-l2mtu", "rx-flow-control", "tx-flow-control"]),
+    q("ethernet", "/interface/ethernet/print", &["name", "running", "disabled", "mac-address", "orig-mac-address", "default-name", "mtu", "l2mtu", "max-l2mtu", "rx-flow-control", "tx-flow-control"]),
     q("wifi", "/interface/wireless/print", &["name", "ssid", "band", "frequency", "channel-width", "running", "disabled", "mode", "master-interface", "security-profile", "hide-ssid", "default-forwarding", "default-ap-tx-limit", "default-client-tx-limit", "multicast-helper", "rate-set", "basic-rates-b", "supported-rates-b", "basic-rates-a/g", "supported-rates-a/g", "comment"]).arrays(&["basic-rates-b", "supported-rates-b", "basic-rates-a/g", "supported-rates-a/g"]),
     q("stations", "/interface/wireless/registration-table/print", &["interface", "mac-address", "signal-strength", "tx-rate", "rx-rate", "uptime", "bytes", "last-ip"]),
     q("leases", "/ip/dhcp-server/lease/print", &["address", "mac-address", "host-name", "comment", "status", "dynamic", "last-seen", "class-id", "expires-after", "server"]),
@@ -337,11 +337,22 @@ pub fn snapshot(r: &mut dyn Router, with_latency: bool) -> Value {
     if !eth.is_empty() {
         run(&mut out, "etherMon", Cmd::new("/interface/ethernet/monitor").arg("numbers", &eth.join(",")).arg("once", "").proplist(&["name", "status", "rate", "full-duplex", "auto-negotiation"]), Shape::List, &[]);
     }
-    let sfp: Vec<&str> = eth.iter().map(String::as_str).filter(|n| is_sfp(n)).collect();
+    // by default-name: a renamed cage ("uplink") is still an SFP port
+    let sfp: Vec<String> = out
+        .get("ethernet")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|x| Some((x["name"].as_str()?, x["default-name"].as_str()))).filter(|(n, d)| is_sfp(d.unwrap_or(n))).map(|(n, _)| n.to_string()).collect())
+        .unwrap_or_default();
     if !sfp.is_empty() {
         // transceiver details, SFP cages only (a copper port has no sfp-* fields). No serial number: it identifies the module
         // ponytail: field names from the ethernet manual, unverified over the API; missing ones are just absent
         run(&mut out, "sfpMon", Cmd::new("/interface/ethernet/monitor").arg("numbers", &sfp.join(",")).arg("once", "").proplist(SFP_FIELDS), Shape::List, &[]);
+        // and in code too: the module serial (or anything else) never leaves even if RouterOS ignored the proplist
+        if let Some(Value::Array(rows)) = out.get_mut("sfpMon") {
+            for r in rows.iter_mut().filter_map(Value::as_object_mut) {
+                r.retain(|k, _| SFP_FIELDS.contains(&k.as_str()));
+            }
+        }
     }
     if !poe.is_empty() {
         // ponytail: field names from the PoE-out manual, unverified over the API; missing ones are just absent
@@ -381,10 +392,15 @@ pub fn snapshot(r: &mut dyn Router, with_latency: bool) -> Value {
 /// SFP monitor fields (Ports page, `src/ui/src/lib/sfp.ts`).
 pub const SFP_FIELDS: &[&str] = &["name", "sfp-module-present", "sfp-type", "sfp-vendor-name", "sfp-vendor-part-number", "sfp-wavelength", "sfp-temperature", "sfp-supply-voltage", "sfp-tx-power", "sfp-rx-power"];
 
-/// SFP, SFP+, SFP28 and QSFP cages and combo ports go by names like sfp1, sfp-sfpplus1, sfp28-1, qsfp28-1-1, combo1.
-pub fn is_sfp(name: &str) -> bool {
-    let n = name.to_ascii_lowercase();
-    n.contains("sfp") || n.starts_with("combo")
+/// SFP, SFP+, SFP28 and QSFP cages and combo ports have default names like sfp1, sfp-sfpplus1, sfp28-1, qsfp28-1-1,
+/// combo1. Pass the port's `default-name` (the name only when RouterOS reports none: ports can be renamed).
+pub fn is_sfp(default_name: &str) -> bool {
+    is_cage(default_name) || default_name.to_ascii_lowercase().starts_with("combo")
+}
+
+/// An SFP-only cage (not a combo port, which can also run on its copper jack).
+pub fn is_cage(default_name: &str) -> bool {
+    default_name.to_ascii_lowercase().contains("sfp")
 }
 
 /// Same trimming as snapshot.py: keep the UI payload small.
@@ -520,12 +536,12 @@ pub mod tests {
     #[test]
     fn sfp_details_are_read_for_sfp_ports_only() {
         let mut f = Fake::default();
-        f.answers.insert("/interface/ethernet/print".into(), Ok(vec![row(&[("name", "ether1")]), row(&[("name", "sfp-sfpplus1")]), row(&[("name", "combo1")])]));
+        f.answers.insert("/interface/ethernet/print".into(), Ok(vec![row(&[("name", "ether1")]), row(&[("name", "sfp-sfpplus1")]), row(&[("name", "combo1")]), row(&[("name", "uplink"), ("default-name", "sfp2")]), row(&[("name", "sfp-ish"), ("default-name", "ether2")])]));
         f.answers.insert("/interface/ethernet/monitor".into(), Ok(vec![row(&[("name", "sfp-sfpplus1"), ("sfp-vendor-part-number", "1234"), ("sfp-rx-power", "-7.5"), ("sfp-vendor-serial", "X1")])]));
         let s = snapshot(&mut f, false);
         let mon: Vec<&Vec<String>> = f.seen.iter().filter(|w| w[0] == "/interface/ethernet/monitor").collect();
         let sfp = mon.iter().find(|w| w.iter().any(|x| x.contains("sfp-rx-power"))).unwrap();
-        assert!(sfp.contains(&"=numbers=sfp-sfpplus1,combo1".to_string()), "{sfp:?}");
+        assert!(sfp.contains(&"=numbers=sfp-sfpplus1,combo1,uplink".to_string()), "{sfp:?}");
         assert!(!sfp.iter().any(|x| x.contains("serial")), "no module serial numbers");
         assert_eq!(s["sfpMon"][0]["sfp-vendor-part-number"], "1234");
         assert!(s["sfpMon"][0].get("sfp-vendor-serial").is_none());
@@ -535,7 +551,22 @@ pub mod tests {
         let s = snapshot(&mut c, false);
         assert!(s.get("sfpMon").is_none());
         assert_eq!(c.seen.iter().filter(|w| w[0] == "/interface/ethernet/monitor").count(), 1);
-        assert!(is_sfp("qsfp28-1-1") && is_sfp("SFP1") && !is_sfp("ether5"));
+        assert!(is_sfp("qsfp28-1-1") && is_sfp("SFP1") && is_sfp("combo1") && !is_sfp("ether5"));
+        assert!(is_cage("sfp28-1") && !is_cage("combo1"));
+        // a router that ignores .proplist: the serial is still dropped in code
+        struct Loose(Fake);
+        impl Router for Loose {
+            fn run(&mut self, cmd: &Cmd) -> Result<Vec<Row>, String> {
+                if cmd.path() == "/interface/ethernet/monitor" {
+                    return Ok(vec![row(&[("name", "sfp1"), ("sfp-rx-power", "-3"), ("sfp-vendor-serial", "X1"), ("sfp-vendor-revision", "A")])]);
+                }
+                self.0.run(cmd)
+            }
+        }
+        let mut l = Loose(Fake::default());
+        l.0.answers.insert("/interface/ethernet/print".into(), Ok(vec![row(&[("name", "sfp1")])]));
+        let s = snapshot(&mut l, false);
+        assert_eq!(s["sfpMon"], json!([{ "name": "sfp1", "sfp-rx-power": -3 }]));
     }
 
     #[test]

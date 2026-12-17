@@ -6,6 +6,10 @@ import { framesError, framesIntent, isSfp, num, sfpInfo } from '../src/ui/src/li
 test('isSfp matches cages and combo ports, not copper', () => {
   for (const n of ['sfp1', 'sfp-sfpplus1', 'sfp28-1', 'qsfp28-1-1', 'combo1', 'SFP2']) assert.ok(isSfp(n), n)
   for (const n of ['ether1', 'bridge', 'wlan1', '']) assert.ok(!isSfp(n), n)
+  // by default-name: a renamed cage is still SFP, a copper port named "sfp-ish" is not
+  assert.ok(isSfp('uplink', 'sfp-sfpplus1'))
+  assert.ok(!isSfp('sfp-ish', 'ether2'))
+  assert.ok(isSfp('sfp1', ''))
 })
 
 test('num reads values with or without units', () => {
