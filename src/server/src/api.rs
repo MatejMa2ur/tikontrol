@@ -130,6 +130,7 @@ fn route(app: &Arc<App>, req: &Req, s: &Session) -> Resp {
         }
         ("POST", "/api/v1/router/probe") if admin => probe(req),
         ("POST", "/api/v1/router") if admin => set_router(app, req),
+        ("POST", "/api/v1/router/connect") if admin => connect_router(app, req, s),
         ("DELETE", "/api/v1/router") if admin => {
             let mut st = lock(&app.store);
             if let Some(slot) = app.cfg_slot(&mut st.state) {
@@ -906,6 +907,108 @@ fn set_router(app: &Arc<App>, req: &Req) -> Resp {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ConnectRouter {
+    host: String,
+    #[serde(default = "api_ssl")]
+    port: u16,
+    pin: String,
+    user: String,
+    password: String,
+    /// allow changes (as the MikroTik admin who signs in, unless `store_writer`)
+    #[serde(default)]
+    write: bool,
+    /// also create and store a separate writer user, so changes work without a MikroTik sign-in
+    #[serde(default)]
+    store_writer: bool,
+    #[serde(default)]
+    confirm_write: bool,
+}
+
+/// Connects a router (the main one or a site's) in one step, like first-run setup: a full router admin signs in once,
+/// tikontrol creates or resets its reader (and, when asked, a writer) with random passwords only it knows, and
+/// stores them encrypted. The admin's password is used for this request only and never stored or logged.
+fn connect_router(app: &Arc<App>, req: &Req, s: &Session) -> Resp {
+    let b: ConnectRouter = match body(req) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    if !valid_host(&b.host) || b.port == 8728 {
+        return Resp::error(400, "invalid router address (API-SSL only)");
+    }
+    if !valid_pin(&b.pin) {
+        return Resp::error(400, "pin must be the 64-character certificate fingerprint");
+    }
+    if b.user.is_empty() || b.user.len() > 64 || b.user.chars().any(char::is_control) || b.password.is_empty() || b.password.len() > auth::MAX_PASSWORD {
+        return Resp::error(400, "invalid router user or password");
+    }
+    if b.store_writer && !b.write {
+        return Resp::error(400, "read-only mode stores no write credential");
+    }
+    if b.write && !b.confirm_write {
+        return Resp::error(400, "confirm_write is required to allow changes: the writer can change the whole router");
+    }
+    let ip = req.peer.unwrap_or(std::net::IpAddr::from([0, 0, 0, 0]));
+    if let Err(wait) = lock(&app.limiter).check(ip) {
+        return Resp::error(429, "too many failed sign-ins, try again later").with("retry-after", wait.to_string());
+    }
+    let mode = if b.write { Mode::ReadWrite } else { Mode::ReadOnly };
+    let cfg = RouterCfg { host: b.host.clone(), port: b.port, pin: b.pin.to_ascii_lowercase(), mode, reader: Cred { user: policy::reader_name(), password: String::new() }, writer: None };
+    let mut r = match (app.connector)(&cfg, &b.user, &b.password) {
+        Ok(r) => r,
+        Err(e) => {
+            lock(&app.limiter).fail(ip);
+            return Resp::error(if e.contains("rejected") { 401 } else { 502 }, &e);
+        }
+    };
+    let p = match policy::detect(r.as_mut(), &b.user) {
+        Ok(p) => p,
+        Err(e) => return Resp::error(502, &e),
+    };
+    let missing: Vec<&str> = policy::ADMIN.iter().copied().filter(|x| !p.has(x)).collect();
+    if !missing.is_empty() {
+        lock(&app.limiter).fail(ip);
+        return Resp::error(403, &format!("'{}' is not a full admin (missing {}). Use an admin account", b.user, missing.join(", ")));
+    }
+    lock(&app.limiter).success(ip);
+    let Some(addr) = reader_address(r.as_mut(), &b.user, &b.host, b.port) else { return Resp::error(502, "cannot tell tikontrol's own address") };
+    let (rname, wname) = (policy::reader_name(), policy::writer_name());
+    let rpw = crate::store::hex(&crate::store::random_bytes::<16>()); // 32 characters, never shown or logged
+    if let Err(e) = policy::ensure_reader(r.as_mut(), &rname, &addr, &rpw) {
+        return Resp::error(502, &format!("creating {rname} on the router failed: {e}"));
+    }
+    let wpw = b.store_writer.then(|| crate::store::hex(&crate::store::random_bytes::<16>()));
+    let writer_note = match &wpw {
+        Some(pw) => match policy::ensure_writer(r.as_mut(), &wname, &addr, pw) {
+            Ok(()) => format!(" and {wname}"),
+            Err(e) => return Resp::error(502, &format!("creating {wname} on the router failed: {e}")),
+        },
+        // no stored writer from now on: one this tikontrol made earlier is disabled, so it can't be used
+        None => match policy::disable_writer(r.as_mut(), &wname) {
+            Ok(true) => format!("; disabled {wname}"),
+            _ => String::new(),
+        },
+    };
+    drop(r);
+    let mut st = lock(&app.store);
+    let reader = Cred { user: rname.clone(), password: st.sealer.seal(&app.label("reader"), &rpw) };
+    let writer = wpw.as_ref().map(|pw| Cred { user: wname.clone(), password: st.sealer.seal(&app.label("writer"), pw) });
+    let Some(slot) = app.cfg_slot(&mut st.state) else { return Resp::error(404, "no such site") };
+    *slot = Some(RouterCfg { reader, writer, ..cfg });
+    let saved = st.save();
+    drop(st);
+    if saved.is_err() {
+        return Resp::error(500, "could not save state");
+    }
+    app.drop_reader();
+    *app.snap.write().unwrap_or_else(|e| e.into_inner()) = Default::default();
+    admin_event(app, "warning", format!("{} connected router {} with MikroTik admin {}: created or reset {rname}{writer_note}", who(&s.user), who(&b.host), who(&b.user)));
+    let a = app.clone();
+    std::thread::spawn(move || a.poll(false)); // first read now, not at the next poll
+    Resp::json(200, &json!({ "reader": rname, "writer": wpw.map(|_| wname), "mode": if b.write { "read-write" } else { "read-only" } }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SetMode {
     mode: Mode,
     /// read-write is a high-risk change: the browser must confirm it explicitly
@@ -1236,6 +1339,52 @@ pub mod tests {
         assert!(!std::fs::read_to_string(lock(&app.store).dir().join("state.json")).unwrap().contains(&pw), "stored encrypted");
         assert_eq!(one_step(&app, "admin", "router-pass").0.status, 409, "only once");
         assert_eq!(handle(&app, req("POST", "/api/v1/setup/probe", r#"{"host":"127.0.0.1"}"#)).status, 409);
+    }
+
+    #[test]
+    fn connect_router_creates_reader_and_optional_writer() {
+        let (app, log) = recording_app("read,write,policy,api,test");
+        let (c, csrf) = admin_session(&app);
+        let pin = "a".repeat(64);
+        let call = |b: &str| handle(&app, with_session(req("POST", "/api/v1/router/connect", b), &c, &csrf));
+        let body = |extra: &str| format!(r#"{{"host":"192.0.2.1","pin":"{pin}","user":"admin","password":"router-pass"{extra}}}"#);
+        assert_eq!(call(&body(r#","store_writer":true"#)).status, 400, "a writer needs write");
+        assert_eq!(call(&body(r#","write":true"#)).status, 400, "write needs confirm_write");
+        assert_eq!(call(&body(r#","port":8728"#)).status, 400);
+        assert_eq!(call(&format!(r#"{{"host":"192.0.2.1","pin":"{pin}","user":"admin","password":"nope"}}"#)).status, 401);
+        assert!(log.lock().unwrap().is_empty(), "nothing reached the router");
+        let r = call(&body(r#","write":true,"store_writer":true,"confirm_write":true"#));
+        assert_eq!(r.status, 200, "{:?}", json_of(&r));
+        assert_eq!((json_of(&r)["reader"].as_str(), json_of(&r)["writer"].as_str()), (Some("tikontrol-read"), Some("tikontrol-write")));
+        let cfg = lock(&app.store).state.router.clone().unwrap();
+        assert_eq!(cfg.mode, Mode::ReadWrite);
+        let w = cfg.writer.unwrap();
+        let wpw = lock(&app.store).sealer.open_str("router-password:writer", &w.password).unwrap();
+        let rpw = lock(&app.store).sealer.open_str("router-password:reader", &cfg.reader.password).unwrap();
+        assert!(wpw.len() == 32 && rpw.len() == 32 && wpw != rpw);
+        let writes: Vec<Vec<String>> = log.lock().unwrap().iter().filter(|c| !c[0].ends_with("/print")).cloned().collect();
+        assert_eq!(writes.len(), 4);
+        assert_eq!(writes[2][..3], ["/user/group/add", "=name=tikontrol-write", "=policy=read,write,api,test,ftp"]);
+        assert!(writes[3].contains(&"=address=192.0.2.50/32".to_string()) && writes[3].contains(&format!("=password={wpw}")));
+        let text = String::from_utf8_lossy(match &r.body { Body::Bytes(b) => b, _ => &[] }).to_string();
+        assert!(!text.contains(&wpw) && !text.contains(&rpw) && !text.contains("router-pass"));
+        let state = std::fs::read_to_string(lock(&app.store).dir().join("state.json")).unwrap();
+        assert!(!state.contains(&wpw) && !state.contains(&rpw) && !state.contains("router-pass"), "stored encrypted, admin password not at all");
+        // back to read-only: no writer stored
+        assert_eq!(call(&body("")).status, 200);
+        let cfg = lock(&app.store).state.router.clone().unwrap();
+        assert_eq!((cfg.mode, cfg.writer.is_none()), (Mode::ReadOnly, true));
+    }
+
+    #[test]
+    fn connect_router_needs_a_full_admin_and_the_admin_role() {
+        let (app, log) = recording_app("read,api,test");
+        let (c, csrf) = admin_session(&app);
+        let b = format!(r#"{{"host":"192.0.2.1","pin":"{}","user":"viewer","password":"router-pass"}}"#, "a".repeat(64));
+        let r = handle(&app, with_session(req("POST", "/api/v1/router/connect", &b), &c, &csrf));
+        assert_eq!(r.status, 403);
+        assert!(log.lock().unwrap().iter().all(|c| c[0].ends_with("/print")), "nothing written");
+        assert_eq!(handle(&app, req("POST", "/api/v1/router/connect", &b)).status, 401, "needs a session");
     }
 
     #[test]

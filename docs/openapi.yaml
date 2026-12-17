@@ -316,7 +316,7 @@ paths:
     get: { summary: 'Routers (sites): [{ id, name, identity, host, mode, error }]; id "" is the main router. No credentials', responses: { '200': { description: ok } } }
     post:
       security: [{ session: [], csrf: [] }]
-      summary: Add a router slot (admin, max 20). Connect it afterwards with POST /api/v1/router and `X-Tik-Site`
+      summary: Add a router slot (admin, max 20). Connect it afterwards with POST /api/v1/router/connect (or /api/v1/router) and `X-Tik-Site`
       requestBody: { content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string, maxLength: 40 } } } } } }
       responses: { '200': { description: '{ id }' }, '400': { description: invalid name }, '403': { description: not admin }, '409': { description: too many } }
     delete:
@@ -441,6 +441,32 @@ paths:
                 confirm_write: { type: boolean }
       responses: { '200': { description: saved }, '400': { description: invalid or over-privileged }, '409': { description: read-write needs confirm_write }, '502': { description: router refused } }
     delete: { security: [{ session: [], csrf: [] }], summary: Forget the router (admin), responses: { '200': { description: ok } } }
+  /api/v1/router/connect:
+    post:
+      security: [{ session: [], csrf: [] }]
+      summary: Connect a router in one step with a full MikroTik admin (admin role; rate limited)
+      description: >-
+        As that admin, tikontrol creates or resets the tikontrol-read group and user (read, api, test) and, with
+        store_writer, tikontrol-write (read, write, api, test, ftp), both with random passwords, only from tikontrol's
+        address, comment "tik: tikontrol", stored encrypted. Without store_writer a tikontrol-write user tikontrol made
+        earlier is disabled. The admin password is used for this request only and never stored or logged. Works for a
+        site with X-Tik-Site.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [host, pin, user, password]
+              properties:
+                host: { type: string }
+                port: { type: integer, default: 8729, not: { const: 8728 } }
+                pin: { type: string, pattern: '^[0-9a-f]{64}$' }
+                user: { type: string, maxLength: 64 }
+                password: { type: string }
+                write: { type: boolean, default: false }
+                store_writer: { type: boolean, default: false, description: needs write }
+                confirm_write: { type: boolean, description: required with write }
+      responses: { '200': { description: '{ reader, writer (name or null), mode }' }, '400': { description: invalid, or write without confirm_write }, '401': { description: router rejected the login }, '403': { description: not a full router admin, or not an admin here }, '429': { description: too many failed sign-ins }, '502': { description: router refused } }
   /api/v1/router/mode:
     put:
       summary: Switch tikontrol between read-only and read & write (admin, CSRF)
