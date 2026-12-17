@@ -13,7 +13,7 @@ Clean-room: we copy the behaviour, never the assets.
 **Backing:** `ROS` = RouterOS API on the router · `CMR` = MikroTik CMR server · `tik` = our own logic/DB · `✗` = nothing can back it
 
 <!-- progress:start -->
-**Progress:** 133 ✅ · 135 🟨 · 0 🎨 · 52 ⬜ · 18 ➖ (338 items, 42% done) · 135 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
+**Progress:** 133 ✅ · 140 🟨 · 0 🎨 · 47 ⬜ · 18 ➖ (338 items, 42% done) · 140 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
 <!-- progress:end -->
 
 ---
@@ -393,11 +393,11 @@ before building it. Each row names the RouterOS feature that could back it.
 | Alarm Manager | Rogue AP detection: an unknown AP broadcasting our SSID or spoofing our BSSID | ROS legacy `/interface/wireless/snooper` or a scheduled `scan` (a scan disconnects clients, so it must be opt-in) | 4 | ⬜ |
 | System Log / Events | Traffic logging per firewall or zone rule (CyberSecure → Traffic Logging), shown in Events and sent to SIEM | ROS filter `log=yes` + `log-prefix=tik-…`, logging action → remote syslog | 3 | ⬜ |
 | System Log / Events | tikontrol's own admin activity log sent to SIEM/syslog (sign-ins and Safe apply changes). The remote syslog row covers the router only. | tik (syslog/RFC 5424 over TLS) | 3 | ⬜ |
-| Networks | VLAN-only network (no router IP and no DHCP: the gateway is another device, or the VLAN is L2 only) | ROS bridge VLAN entry + `/interface/vlan` without `/ip/address` | 3 | ⬜ |
-| Networks | DHCP relay to an external DHCP server per network | ROS `/ip/dhcp-relay` | 4 | ⬜ |
-| Networks | Ping conflict detection before handing out a lease | ROS `/ip/dhcp-server` `conflict-detection=yes` | 3 | ⬜ |
-| Networks | Router as NTP server, handed out over DHCP | ROS `/system/ntp/server` + dhcp-server network `ntp-server` | 3 | ⬜ |
-| Networks | Internet access on/off per network (an isolated IoT or camera network with no WAN). Inter-VLAN isolation is tracked; WAN access is not. | ROS filter forward `out-interface-list=WAN` drop for that network | 3 | ⬜ |
+| Networks | VLAN-only network (no router IP and no DHCP: the gateway is another device, or the VLAN is L2 only) 🔌 a VLAN-only network crosses two tagged ports with VLAN filtering on | ROS bridge VLAN entry + `/interface/vlan` without `/ip/address` | 3 | 🟨 |
+| Networks | DHCP relay to an external DHCP server per network (Edit network, when this router serves no DHCP there) 🔌 a device on that network gets a lease from the outside server | ROS `/ip/dhcp-relay` | 4 | 🟨 |
+| Networks | Ping conflict detection before handing out a lease (Edit network) 🔌 an address answering ping is skipped | ROS `/ip/dhcp-server` `conflict-detection=yes` | 3 | 🟨 |
+| Networks | Router as NTP server, handed out over DHCP (Network-wide options) 🔌 a device gets the gateway as NTP server and syncs from it | ROS `/system/ntp/server` + dhcp-server network `ntp-server` | 3 | 🟨 |
+| Networks | Internet access on/off per network, also for existing networks (Edit network) 🔌 a device there reaches the router and LAN but not the internet | ROS filter forward `out-interface-list=WAN` drop for that network | 3 | 🟨 |
 | Internet (WAN) | IGMP proxy for ISP IPTV (common with European ISPs) | ROS `/routing/igmp-proxy` (upstream = WAN or IPTV VLAN) | 4 | ⬜ |
 | Internet (WAN) | WAN MAC address clone | ROS `/interface/ethernet set mac-address=` | 3 | ⬜ |
 | Internet (WAN) | DHCP client options for the ISP: option 60 vendor class, 61 client-id, 77 user class, often with 802.1p CoS on the WAN VLAN (some EU fibre ISPs require them) | ROS `/ip/dhcp-client/option` + `dhcp-options=`; CoS via bridge filter or mangle `set-priority` on the WAN VLAN | 4 | ⬜ |

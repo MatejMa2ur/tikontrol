@@ -22,6 +22,13 @@
   const bvlans: any[] = (raw.bridgeVlans ?? []).filter((v: any) => v.bridge === bridge.name)
   const dhcpOpts: any[] = raw.dhcpOptions ?? []
   const v6srv: any[] = raw.ipv6DhcpServers ?? []
+  const fw: any[] = raw.filter ?? []
+  const relays: any[] = raw.dhcpRelays ?? []
+  const ntpOn = raw.ntpServer?.enabled === true || raw.ntpServer?.enabled === 'true'
+  const ntpSupported = !!raw.ntpServer && Object.keys(raw.ntpServer).length > 0
+  let ntpDhcp = $state(true)
+  // VLAN-only networks: a tikontrol bridge VLAN entry with no VLAN interface of its own
+  const l2nets = (raw.bridgeVlans ?? []).filter((v: any) => String(v.comment ?? '').startsWith('tik:net:') && !(raw.vlans ?? []).some((x: any) => x.comment === v.comment))
 
   const vlans: any[] = raw.vlans ?? []
   const v6pools: any[] = raw.ipv6Pools ?? []
@@ -45,6 +52,9 @@
     const ranges: string[] = pools.find((p) => p.name === srv?.['address-pool'])?.ranges ?? []
     const tikName = String(v?.comment ?? '').startsWith('tik:net:') ? v.comment.slice(8) : ''
     const d6 = v6srv.find((s) => s.interface === a.interface)
+    // internet off: our own rule, or the one a network created without internet carries in its tik:net tag
+    const wanDrop = fw.filter((r) => r.chain === 'forward' && r['in-interface'] === a.interface && r['out-interface-list'] === 'WAN' && r.action === 'drop')
+    const relay = relays.find((x) => x.interface === a.interface)
     return {
       name: a.interface === 'bridge' ? 'Default' : tikName || a.interface, iface: a.interface, vlan: v ? String(v['vlan-id']) : '—', tikName,
       subnet: net?.address ?? a.address, gateway: gw, dhcp: srv ? ranges.join(', ') : 'Off', lease: String(srv?.['lease-time'] ?? ''),
@@ -52,12 +62,22 @@
       domain: net?.domain ?? '', dns: String(net?.['dns-server'] ?? ''), filter: filterOf(String(net?.['dns-server'] ?? ''), gw), hasNet: !!net,
       v6: v6.map((x) => x.address).join(', '), v6tik: v6.some((x) => x.comment === `tik:v6lan:${a.interface}`),
       v6pool: String(v6.find((x) => x['from-pool'])?.['from-pool'] ?? ''), dhcp6: !!d6, dhcp6tik: d6?.comment === `tik:dhcpv6:${a.interface}`,
+      noWan: wanDrop.length > 0, noWanTik: wanDrop.some((r) => r.comment === `tik:nowan:${a.interface}`),
+      conflict: srv?.['conflict-detection'] === true || srv?.['conflict-detection'] === 'true',
+      relay: relay ? String(relay['dhcp-server'] ?? '') : '', relayTik: relay?.comment === `tik:relay:${a.interface}`,
     }
   })
   type Net = (typeof existing)[number]
   type Ed = Net & { dnsText: string }
   let ed = $state<Ed | null>(null)
   let v6pool = $state(v6pools[0]?.name ?? '')
+  let relayTo = $state('')
+  const IPV4 = /^(\d{1,3}\.){3}\d{1,3}$/
+  const setInternet = (e: Net, on: boolean) => review(`Internet ${on ? 'on' : 'off'} for ${e.name}`, [on ? `/ip/firewall/filter/remove [find comment="tik:nowan:${e.iface}"]` : `/ip/firewall/filter/add chain=forward in-interface=${e.iface} out-interface-list=WAN action=drop comment=tik:nowan:${e.iface} place-before=0`], { kind: 'set-internet-access', interface: e.iface, enabled: on })
+  const setConflict = (e: Net, on: boolean) => review(`Conflict detection ${on ? 'on' : 'off'} on ${e.server}`, [`/ip/dhcp-server/set [find name="${e.server}"] conflict-detection=${on ? 'yes' : 'no'}`], { kind: 'set-dhcp-conflict-detection', server: e.server, enabled: on })
+  const addRelay = (e: Net) => review(`DHCP relay on ${e.iface} to ${relayTo.trim()}`, [`/ip/dhcp-relay/add name=tik-relay-${e.iface} interface=${e.iface} dhcp-server=${relayTo.trim()} local-address=${e.gateway} comment=tik:relay:${e.iface}`], { kind: 'dhcp-relay', interface: e.iface, server: relayTo.trim() })
+  const dropRelay = (e: Net) => review(`Remove DHCP relay on ${e.iface}`, [`/ip/dhcp-relay/remove [find comment="tik:relay:${e.iface}"]`], { kind: 'remove-dhcp-relay', interface: e.iface })
+  const setNtp = (on: boolean) => review(on ? 'NTP server on' : 'NTP server off', [`/system/ntp/server/set enabled=${on ? 'yes' : 'no'}`, ...(on && ntpDhcp ? ['# and each DHCP network without an NTP server hands out its gateway'] : [])], { kind: 'ntp-server', enabled: on, dhcp: on && ntpDhcp })
 
   // the edit dialog: only what changed becomes an intent; several changes go as one batch
   function editParts(e: Ed): { intent: Intent; cli: string }[] {
@@ -98,7 +118,7 @@
     n.subnet = s0.subnet
     open = true
   }
-  let n = $state({ name: 'IoT', vlan: first.vlan, subnet: first.subnet, dhcp: true, lease: '1d', dns: 'router', isolate: true, internet: true, mdns: false, igmp: false, ipv6: false, domain: 'iot.lan', filter: 'none' })
+  let n = $state({ l2: false, name: 'IoT', vlan: first.vlan, subnet: first.subnet, dhcp: true, lease: '1d', dns: 'router', isolate: true, internet: true, mdns: false, igmp: false, ipv6: false, domain: 'iot.lan', filter: 'none' })
   $effect(() => { n.subnet = subnetFor(n.vlan, [...addrList, ...others], sn) ?? '' })
   // warnings, not refusals: another site's subnet only clashes once the sites are linked (VPN)
   const clash = $derived(span(n.subnet) ? siteClash(n.subnet, sites, site) : undefined)
@@ -108,7 +128,10 @@
   const prefix = $derived(n.subnet.split('/')[1] ?? '24')
   const base = $derived(n.subnet.split('.').slice(0, 3).join('.'))
   const nMdns = $derived([...new Set([...(mdnsNow.length ? mdnsNow : ['bridge']), `vlan${n.vlan}`])])
-  const cmds = $derived([
+  const cmds = $derived(n.l2 ? [
+    `/interface/bridge/vlan/add bridge=${bridge.name ?? 'bridge'} vlan-ids=${n.vlan} comment="tik:net:${n.name}"`,
+    '# the router has no address on this VLAN: add it to ports under Ports',
+  ] : [
     ...(bridge['vlan-filtering'] ? [] : ['# VLAN filtering is off: tagged ports need it, which is a separate high-risk change']),
     `/interface/vlan/add name=vlan${n.vlan} interface=bridge vlan-id=${n.vlan} comment="tik:net:${n.name}"`,
     `/interface/bridge/vlan/add bridge=bridge vlan-ids=${n.vlan} tagged=bridge comment="tik:net:${n.name}"`,
@@ -132,12 +155,14 @@
     : existing.some((e) => e.name.toLowerCase() === n.name.toLowerCase()) ? `A network named ${n.name} exists already.`
     : !Number.isInteger(n.vlan) || n.vlan < 2 || n.vlan > 4094 ? 'VLAN ID must be 2 to 4094.'
     : vlanIds.includes(n.vlan) ? `VLAN ${n.vlan} is in use already.`
+    : n.l2 ? ''
     : !n.subnet ? `No free /24 left${sn ? ` in the supernet ${sn}` : ''}: type a subnet.`
     : !/^\d+\.\d+\.\d+\.\d+\/(1[6-9]|2[0-9]|30)$/.test(n.subnet) || !span(n.subnet) ? 'Subnet: like 192.168.30.0/24 (prefix /16 to /30).'
     : overlap(n.subnet, addrList) ? `${n.subnet} overlaps ${overlap(n.subnet, addrList)} on this router.`
     : n.ipv6 && !v6pool ? 'IPv6 needs a delegated prefix.' : '')
   // create-network, plus the network-wide extras it asks for, as one batch (one Safe apply, one undo)
   const intent = $derived.by((): Intent | undefined => {
+    if (n.l2) return { kind: 'create-network', name: n.name, vlan: n.vlan, l2_only: true }
     if (n.ipv6 && !v6pool) return undefined
     const parts: Intent[] = [
       { kind: 'create-network', name: n.name, vlan: n.vlan, subnet: n.subnet, dhcp: n.dhcp, lease_time: n.lease, dns: nDns, domain: n.domain, isolated: n.isolate, internet: n.internet, ...(n.ipv6 ? { ipv6_pool: v6pool } : {}) },
@@ -205,6 +230,11 @@
       {#each existing as e}<tr onclick={() => (ed = { ...e, dnsText: e.filter === 'none' ? e.dns : '' })}><td><button class="plain" onclick={(ev) => { ev.stopPropagation(); ed = { ...e, dnsText: e.filter === 'none' ? e.dns : '' } }}><b>{e.name}</b></button> <span class="muted small">{e.iface}</span></td><td>{e.vlan}</td><td class="mono">{e.subnet}</td><td class="mono">{e.gateway}</td><td class="mono small">{e.dhcp}</td><td>{#if e.usage?.size}<span class:warnc={e.usage.pct >= 80} title="{e.usage.used} of {e.usage.size} addresses leased">{e.usage.used}/{e.usage.size}</span>{#if e.usage.pct >= 80} <span class="pill warn">nearly full</span>{/if}{:else}—{/if}</td><td>{e.lease || '—'}</td><td class="mono small">{e.domain || '—'}</td><td>{e.filter === 'family' ? 'Family-safe' : e.filter === 'ads' ? 'Ad-block' : '—'}</td><td class="mono small">{e.v6 || 'Off'}{e.dhcp6 ? ' · DHCPv6' : ''}</td></tr>{/each}
     </tbody>
   </table>
+  {#if l2nets.length}
+    <h4>VLAN only</h4>
+    {#each l2nets as v}{@const nm = String(v.comment).slice(8)}<div class="row"><b>{nm}</b> <span class="muted small" style="flex:1">VLAN {v['vlan-ids']} · no router address, the router only carries it between ports</span>
+      <button class="btn small" onclick={() => review(`Remove network ${nm}`, [`/interface/bridge/vlan/remove [find comment="tik:net:${nm}"]`], { kind: 'remove-network', name: nm })}>Remove</button></div>{/each}
+  {/if}
 </Section>
 
 <Section title="Network-wide options" ros="/ip/dns/print; /interface/bridge/print; /ipv6/settings/print; /ipv6/pool/print">
@@ -232,6 +262,11 @@
   <Field label="VLAN filtering on bridge" help="High risk: decides what every port carries" na={bridge.name ? undefined : 'No bridge on this router'}>
     <span class="pill">{bridge['vlan-filtering'] ? 'On' : 'Off'}</span>
     {#if bridge.name}<button class="btn small danger" onclick={() => (vf = { on: !bridge['vlan-filtering'], ack: false })}>{bridge['vlan-filtering'] ? 'Turn off…' : 'Turn on…'}</button>{/if}
+  </Field>
+  <Field label="Time server (NTP) for devices" help="The router answers NTP on UDP 123 and DHCP hands it out (option 42) on networks that hand out none" na={ntpSupported ? undefined : 'Needs RouterOS 7 with the NTP server'}>
+    <span class="pill" class:ok={ntpOn}>{ntpOn ? 'On' : 'Off'}</span>
+    {#if ntpSupported}{#if !ntpOn}<label class="small"><input type="checkbox" bind:checked={ntpDhcp} /> Hand out via DHCP</label>{/if}
+      <button class="btn small" onclick={() => setNtp(!ntpOn)}>{ntpOn ? 'Turn off' : 'Turn on'}</button>{/if}
   </Field>
   <Field label="IPv6"><span class="pill">{v6off ? 'Disabled' : 'Enabled'}</span> <span class="muted small">{v6pools.length ? `Delegated pools: ${v6pools.map((p) => p.name).join(', ')}` : 'No delegated prefix yet (Internet → IPv6)'}</span></Field>
   <Field label="Local DNS records" help="Names the router answers for its networks"><span class="muted small">{(raw.dnsStatic ?? []).length} records · edit them under Routing → Local DNS records</span></Field>
@@ -280,6 +315,8 @@
         <Field label="Subnet" help="Gateway {gw}{sn ? ` · suggested inside the supernet ${sn}` : ''}"><input type="text" bind:value={n.subnet} /></Field>
         {#if clash}<p class="warnbox small" role="status"><Icon name="alert" size={14} /> {n.subnet} overlaps {clash.subnet} at the site “{clash.site}”. Fine while the sites stay apart; linking them (site-to-site VPN) would make addresses ambiguous.</p>{/if}
         {#if outside}<p class="warnbox small" role="status"><Icon name="alert" size={14} /> {n.subnet} is outside the supernet {sn} set for your sites.</p>{/if}
+        <Field label="VLAN only" help="No router address and no DHCP on it: the router only carries the VLAN between ports (the gateway is another device)"><Toggle bind:checked={n.l2} label="VLAN only" /></Field>
+        {#if !n.l2}
         <Field label="Isolate network" help="No access to other networks, internet only"><Toggle bind:checked={n.isolate} label="Isolate" /></Field>
         <Field label="Internet access"><Toggle bind:checked={n.internet} label="Internet" /></Field>
         <details><summary class="small">Advanced</summary>
@@ -293,6 +330,7 @@
           <Field label="IPv6 (SLAAC)" na={v6pools.length ? undefined : 'Needs a delegated IPv6 prefix: turn on IPv6 under Internet first'} help="From the delegated prefix {v6pool}"><Toggle bind:checked={n.ipv6} disabled={!v6pools.length} label="IPv6" /></Field>
           <p class="muted small">DHCP options are added under DHCP options once the network exists.</p>
         </details>
+        {/if}
       </div>
       <div>
         <div class="muted small"><b>{objects}</b> RouterOS objects from one form:</div>
@@ -312,6 +350,19 @@
     <Field label="DHCP range" help="First-last address handed out; current leases stay until they expire" na={ed.pool ? undefined : 'No DHCP server on this network'}><input type="text" aria-label="DHCP range" bind:value={ed.range} placeholder="10.0.30.10-10.0.30.200" disabled={!ed.pool} /></Field>
     <Field label="Lease time" help="e.g. 30m, 1d" na={ed.server ? undefined : 'No DHCP server on this network'}><input type="text" aria-label="Lease time" bind:value={ed.lease} list="lease-times" disabled={!ed.server} /></Field>
     <datalist id="lease-times"><option value="30m"></option><option value="1h"></option><option value="1d"></option><option value="7d"></option></datalist>
+    <Field label="Internet access" help={ed.noWan && !ed.noWanTik ? 'Off since the network was created; remove and create it again to change that' : 'Devices keep reaching the router and, unless isolated, your other networks'}>
+      <span class="pill" class:ok={!ed.noWan}>{ed.noWan ? 'Off' : 'On'}</span>
+      {#if !ed.noWan || ed.noWanTik}<button class="btn small" onclick={() => { setInternet(ed!, ed!.noWan); ed = null }}>{ed.noWan ? 'Turn on' : 'Turn off'}</button>{/if}
+    </Field>
+    <Field label="Conflict detection" help="Pings an address before handing it out and skips it when something answers" na={ed.server ? undefined : 'No DHCP server on this network'}>
+      {#if ed.server}<span class="pill" class:ok={ed.conflict}>{ed.conflict ? 'On' : 'Off'}</span><button class="btn small" onclick={() => { setConflict(ed!, !ed!.conflict); ed = null }}>{ed.conflict ? 'Turn off' : 'Turn on'}</button>{/if}
+    </Field>
+    <Field label="DHCP relay" help="Forwards DHCP to a server elsewhere; the router is the relay agent" na={ed.server ? 'This router serves DHCP here' : undefined}>
+      {#if !ed.server}
+        {#if ed.relay}<span class="mono small">{ed.relay}</span>{#if ed.relayTik}<button class="btn small" onclick={() => { dropRelay(ed!); ed = null }}>Remove</button>{/if}
+        {:else}<input type="text" aria-label="DHCP server address" bind:value={relayTo} placeholder="10.9.0.5" /><button class="btn small" disabled={!IPV4.test(relayTo.trim())} onclick={() => { addRelay(ed!); ed = null }}>Add</button>{/if}
+      {/if}
+    </Field>
     <Field label="IPv6 (SLAAC)" na={v6pools.length ? undefined : 'Needs a delegated IPv6 prefix: turn on IPv6 under Internet first'} help={ed.v6 || 'Off'}>
       {#if ed.v6tik}<button class="btn small" onclick={() => { review(`Turn off IPv6 on ${ed!.iface}`, [`/ipv6/address/remove [find comment="tik:v6lan:${ed!.iface}"]`], { kind: 'ipv6-lan', interface: ed!.iface, pool: '' }); ed = null }}>Turn off</button>
       {:else if v6pools.length && !ed.v6}<select aria-label="IPv6 pool" bind:value={v6pool}>{#each v6pools as p}<option>{p.name}</option>{/each}</select><button class="btn small" onclick={() => { review(`IPv6 on ${ed!.iface}`, [`/ipv6/address/add interface=${ed!.iface} from-pool=${v6pool} advertise=yes comment=tik:v6lan:${ed!.iface}`], { kind: 'ipv6-lan', interface: ed!.iface, pool: v6pool }); ed = null }}>Turn on</button>{/if}

@@ -188,6 +188,11 @@ Cross-cutting questions (dotted proplists, Safe apply under device mode or after
 
 ## Gaps from the December 2026 audit
 
+- [ ] **VLAN-only network (no router IP and no DHCP: the gateway is another device, or the VLAN is L2 only)** 🟨: a VLAN-only network crosses two tagged ports with VLAN filtering on
+- [ ] **DHCP relay to an external DHCP server per network (Edit network, when this router serves no DHCP there)** 🟨: a device on that network gets a lease from the outside server
+- [ ] **Ping conflict detection before handing out a lease (Edit network)** 🟨: an address answering ping is skipped
+- [ ] **Router as NTP server, handed out over DHCP (Network-wide options)** 🟨: a device gets the gateway as NTP server and syncs from it
+- [ ] **Internet access on/off per network, also for existing networks (Edit network)** 🟨: a device there reaches the router and LAN but not the internet
 - [ ] **DNS policies beyond A records: CNAME, MX, TXT, SRV and Forward Domain (conditional forwarding). Settings → Routing adds and removes them through Safe apply (`intents/dns.rs`, tested); forwarding warns that the other server sees those names** 🟨: add each type on a CHR, resolve it from a client, remove it
 - [ ] **Enforce SafeSearch / YouTube Restricted Mode for the whole router (Settings › Security › DNS protection; per network is not possible with one router resolver)** 🟨: a device gets forcesafesearch.google.com for www.google.com and google.de (regexp entry), and restrict.youtube.com for YouTube
 - [ ] **Force local DNS / stop DNS bypass: redirect port 53, block DoT 853 and known DoH resolvers, so ad blocking and content filtering can't be skipped (IPv4; IPv6 DNS is not redirected)** 🟨: `nslookup example.com 9.9.9.9` from the LAN is answered by the router, DoT to 1.1.1.1:853 fails, Firefox turns its DoH off

@@ -34,7 +34,11 @@ enum N {
     CreateNetwork {
         name: String,
         vlan: u16,
+        #[serde(default)]
         subnet: String,
+        /// a VLAN that only crosses the switch: no router address, no DHCP (the gateway is another device or none)
+        #[serde(default)]
+        l2_only: bool,
         #[serde(default = "yes")]
         dhcp: bool,
         /// "10.0.30.10-10.0.30.200"; empty = .10 to the last host
@@ -105,6 +109,20 @@ enum N {
     SetPoe { interface: String, mode: String },
     /// Cuts PoE power on a port for a few seconds to restart the device behind it.
     PoePowerCycle { interface: String, #[serde(default = "poe_secs")] seconds: u8 },
+    /// Internet (anything out of the WAN list) on or off for the devices behind one router interface.
+    SetInternetAccess { interface: String, enabled: bool },
+    /// The router's NTP server on; `dhcp` also hands each DHCP network its gateway as NTP server (option 42)
+    /// where none is set. Off turns the server off and clears DHCP NTP servers that point at the network's own gateway.
+    NtpServer {
+        enabled: bool,
+        #[serde(default)]
+        dhcp: bool,
+    },
+    /// Ping an address before leasing it, and skip it when something answers.
+    SetDhcpConflictDetection { server: String, enabled: bool },
+    /// Forward DHCP on `interface` to a DHCP server elsewhere (`server`), with this router as relay agent.
+    DhcpRelay { interface: String, server: String },
+    RemoveDhcpRelay { interface: String },
 }
 
 fn yes() -> bool {
@@ -134,7 +152,15 @@ const KINDS: &[&str] = &[
     "port-profile",
     "set-poe",
     "poe-power-cycle",
+    "set-internet-access",
+    "ntp-server",
+    "set-dhcp-conflict-detection",
+    "dhcp-relay",
+    "remove-dhcp-relay",
 ];
+
+const NTPS: &str = "/system/ntp/server";
+const RELAY: &str = "/ip/dhcp-relay";
 
 pub fn compile(v: &serde_json::Value, r: &mut dyn Router) -> Option<Result<Plan, String>> {
     let kind = v.get("kind")?.as_str()?;
@@ -288,7 +314,41 @@ fn set1(path: &'static str, args: Vec<(&'static str, String)>) -> Op {
 fn build(i: &N, r: &mut dyn Router) -> Result<Plan, String> {
     use N::*;
     Ok(match i {
-        CreateNetwork { name, vlan, subnet: sn, dhcp, range, lease_time, dns, domain, isolated, guest, internet, list, bridge, ipv6_pool } => {
+        CreateNetwork { name, vlan, l2_only: true, subnet: sn, isolated, guest, internet, ipv6_pool, bridge, .. } => {
+            let name = slug(name)?;
+            if !(2..=4094).contains(vlan) {
+                return Err("VLAN ID must be 2-4094".into());
+            }
+            if !sn.is_empty() || *isolated || *guest || !*internet || !ipv6_pool.is_empty() {
+                return Err("a VLAN-only network has no router address: subnet, isolation, guest, internet blocking and IPv6 need the router on that VLAN".into());
+            }
+            let c = format!("tik:net:{name}");
+            let bridges = print(r, BRIDGE, &["name", "vlan-filtering"], None)?;
+            let br = if bridge.is_empty() { bridges.first() } else { bridges.iter().find(|b| b.get("name") == Some(bridge)) };
+            let br = br.ok_or("no such bridge: networks are VLANs on a bridge")?;
+            let bname = ifname(br.get("name").map_or("", |s| s))?;
+            for v in print(r, VLAN_IF, &["name", "vlan-id", "comment"], None)? {
+                if v.get("vlan-id").and_then(|x| x.parse::<u16>().ok()) == Some(*vlan) {
+                    return Err(format!("VLAN {vlan} is already used by {}", v.get("name").map_or("an interface", |s| s)));
+                }
+            }
+            for v in print(r, BVLAN, &["bridge", "vlan-ids", "comment"], None)? {
+                if v.get("comment") == Some(&c) {
+                    return Err(format!("a network named {name} already exists"));
+                }
+                if v.get("bridge") == Some(&bname) && v.get("vlan-ids").is_some_and(|ids| vlan_ids_contain(ids, *vlan)) {
+                    return Err(format!("bridge {bname} already carries VLAN {vlan}: set its ports under Ports"));
+                }
+            }
+            let ops = vec![Op::add(BVLAN, vec![("bridge", bname.clone()), ("vlan-ids", vlan.to_string()), ("comment", c.clone())])];
+            let mut p = plan(format!("Create VLAN-only network {name} (VLAN {vlan})"), Risk::Low, ops, vec![remove(BVLAN, &c)]);
+            p.warnings.push(format!("The router has no address on VLAN {vlan}: it only carries it between ports. Add the VLAN to ports under Ports; the gateway and DHCP are another device's job."));
+            if !truthy(br.get("vlan-filtering")) {
+                p.warnings.push(format!("Bridge {bname} has VLAN filtering off, so ports don't separate VLANs yet; see \"VLAN filtering\"."));
+            }
+            p
+        }
+        CreateNetwork { name, vlan, subnet: sn, dhcp, range, lease_time, dns, domain, isolated, guest, internet, list, bridge, ipv6_pool, .. } => {
             let v6 = if ipv6_pool.is_empty() { None } else { Some(v6_pool(r, ipv6_pool)?) };
             let name = slug(name)?;
             if !(2..=4094).contains(vlan) {
@@ -688,6 +748,127 @@ fn build(i: &N, r: &mut dyn Router) -> Result<Plan, String> {
             }
             p
         }
+        SetInternetAccess { interface, enabled } => {
+            let ifn = ifname(interface)?;
+            let c = format!("tik:nowan:{ifn}");
+            let ours = print(r, FILTER, &["comment"], Some(("comment", &c)))?.iter().any(|x| x.get("comment") == Some(&c));
+            // a network created with internet off carries that rule in its own tag, with the rest of the network
+            let at_create = print(r, FILTER, &["in-interface", "out-interface-list", "action", "comment"], Some(("in-interface", &ifn)))?
+                .iter()
+                .any(|x| x.get("in-interface") == Some(&ifn) && x.get("out-interface-list").is_some_and(|l| l == "WAN") && x.get("action").is_some_and(|a| a == "drop") && x.get("comment").is_some_and(|t| t.starts_with("tik:net:")));
+            if *enabled {
+                if !ours {
+                    return Err(if at_create { format!("{ifn} was created without internet: remove and create the network again to change that") } else { format!("{ifn} is not blocked by tikontrol") });
+                }
+                let mut undo = rebuild(r, FILTER, &["chain", "in-interface", "out-interface-list", "action"], &c)?;
+                if let Some(id) = first_rule(r, FILTER, "forward")? {
+                    for op in &mut undo {
+                        op.args.insert(op.args.len() - 1, ("place-before", id.clone()));
+                    }
+                }
+                plan(format!("Internet on for {ifn}"), Risk::Low, vec![remove(FILTER, &c)], undo)
+            } else {
+                if ours || at_create {
+                    return Err(format!("{ifn} already has no internet"));
+                }
+                if print(r, "/interface", &["name"], Some(("name", &ifn)))?.iter().all(|x| x.get("name") != Some(&ifn)) {
+                    return Err(format!("no interface {ifn}"));
+                }
+                if print(r, LIST, &["name"], Some(("name", "WAN")))?.iter().all(|x| x.get("name").is_none_or(|n| n != "WAN")) {
+                    return Err("this needs the WAN interface list (RouterOS default setup) to know what the internet is".into());
+                }
+                let mut a = vec![("chain", "forward".to_string()), ("in-interface", ifn.clone()), ("out-interface-list", "WAN".into()), ("action", "drop".into())];
+                if let Some(id) = first_rule(r, FILTER, "forward")? {
+                    a.push(("place-before", id));
+                }
+                a.push(("comment", c.clone()));
+                let mut p = plan(format!("Internet off for {ifn}"), Risk::Low, vec![Op::add(FILTER, a)], vec![remove(FILTER, &c)]);
+                p.warnings.push("Devices there keep reaching the router (DNS, DHCP) and, unless isolated, your other networks. Connections already open keep going until they close.".into());
+                p
+            }
+        }
+        NtpServer { enabled, dhcp } => {
+            let rows = print(r, NTPS, &["enabled", "broadcast", "manycast", "multicast"], None).map_err(|_| "this RouterOS has no NTP server (/system/ntp/server, RouterOS 7)".to_string())?;
+            let was = rows.first().ok_or("this RouterOS has no NTP server (/system/ntp/server, RouterOS 7)")?;
+            let mut ops = vec![set1(NTPS, vec![("enabled", yn(*enabled))])];
+            let mut undo = vec![set1(NTPS, vec![("enabled", yn(truthy(was.get("enabled"))))])];
+            let nets = print(r, DHCPN, &["address", "gateway", "ntp-server", "comment"], None)?;
+            let mut handed = 0;
+            for n in &nets {
+                let (Some(a), Some(g)) = (n.get("address"), n.get("gateway").filter(|g| !g.is_empty())) else { continue };
+                let cur = n.get("ntp-server").cloned().unwrap_or_default();
+                if *enabled && *dhcp && cur.is_empty() {
+                    ops.push(Op::on(DHCPN, "set", "address", a, vec![("ntp-server", g.clone())]));
+                    undo.insert(0, Op::on(DHCPN, "set", "address", a, vec![("ntp-server", String::new())]));
+                    handed += 1;
+                } else if !*enabled && cur == *g {
+                    ops.push(Op::on(DHCPN, "set", "address", a, vec![("ntp-server", String::new())]));
+                    undo.insert(0, Op::on(DHCPN, "set", "address", a, vec![("ntp-server", g.clone())]));
+                    handed += 1;
+                }
+            }
+            if !*enabled && !truthy(was.get("enabled")) && handed == 0 {
+                return Err("the NTP server is already off".into());
+            }
+            let mut p = plan(if *enabled { format!("NTP server on{}", if handed > 0 { format!(", handed out on {handed} DHCP network{}", if handed == 1 { "" } else { "s" }) } else { String::new() }) } else { "NTP server off".into() }, Risk::Low, ops, undo);
+            if *enabled {
+                let client = print(r, "/system/ntp/client", &["enabled"], None)?;
+                if !client.first().is_some_and(|c| truthy(c.get("enabled"))) {
+                    p.warnings.push("The router's own NTP client is off, so its clock may be wrong and devices get a wrong time: turn it on under System.".into());
+                }
+                p.warnings.push("Devices reach it on UDP 123; the default firewall allows that from the LAN list only.".into());
+            } else if handed > 0 {
+                p.warnings.push("DHCP networks that handed out this router as NTP server stop doing so; devices keep it until their lease renews.".into());
+            }
+            p
+        }
+        SetDhcpConflictDetection { server, enabled } => {
+            let s = ros_name(server)?;
+            let rows = print(r, DHCPS, &["name", "conflict-detection"], Some(("name", &s)))?;
+            let row = rows.iter().find(|x| x.get("name") == Some(&s)).ok_or("no such DHCP server")?;
+            let was = truthy(row.get("conflict-detection"));
+            if was == *enabled {
+                return Err(format!("conflict detection is already {} on {s}", if was { "on" } else { "off" }));
+            }
+            let mut p = plan(format!("Conflict detection {} on {s}", if *enabled { "on" } else { "off" }), Risk::Low, vec![Op::on(DHCPS, "set", "name", &s, vec![("conflict-detection", yn(*enabled))])], vec![Op::on(DHCPS, "set", "name", &s, vec![("conflict-detection", yn(was))])]);
+            if *enabled {
+                p.warnings.push("The router pings each address before handing it out and skips it when something answers, so a lease takes a moment longer. Devices that ignore ping aren't found.".into());
+            }
+            p
+        }
+        DhcpRelay { interface, server } => {
+            let ifn = ifname(interface)?;
+            let srv = ipv4(server)?;
+            if srv.is_unspecified() || srv.is_broadcast() || srv.is_multicast() || srv.is_loopback() || srv.is_link_local() {
+                return Err("give the DHCP server's own address".into());
+            }
+            let c = format!("tik:relay:{ifn}");
+            if print(r, DHCPS, &["interface"], Some(("interface", &ifn)))?.iter().any(|x| x.get("interface") == Some(&ifn)) {
+                return Err(format!("{ifn} already has a DHCP server on this router: remove or disable it first, two DHCP servers on one network hand out clashing leases"));
+            }
+            if print(r, RELAY, &["interface"], Some(("interface", &ifn)))?.iter().any(|x| x.get("interface") == Some(&ifn)) {
+                return Err(format!("{ifn} already has a DHCP relay"));
+            }
+            let addrs = print(r, ADDR, &["address", "interface"], Some(("interface", &ifn)))?;
+            let local = addrs.iter().filter(|x| x.get("interface") == Some(&ifn)).find_map(|x| x.get("address").and_then(|a| a.split('/').next()).and_then(|a| ipv4(a).ok()));
+            let local = local.ok_or(format!("{ifn} has no IPv4 address on this router: the relay needs one as its agent address"))?;
+            let name = format!("tik-relay-{ifn}");
+            let ops = vec![Op::add(RELAY, vec![("name", name), ("interface", ifn.clone()), ("dhcp-server", srv.to_string()), ("local-address", local.to_string()), ("comment", c.clone())])];
+            let mut p = plan(format!("DHCP relay on {ifn} to {srv}"), Risk::Medium, ops, vec![remove(RELAY, &c)]);
+            p.warnings.push(format!("Devices on {ifn} get their addresses from {srv}. That server needs a scope for this network and a route back to {local}."));
+            p
+        }
+        RemoveDhcpRelay { interface } => {
+            let ifn = ifname(interface)?;
+            let c = format!("tik:relay:{ifn}");
+            let undo = rebuild(r, RELAY, &["name", "interface", "dhcp-server", "local-address"], &c)?;
+            if undo.is_empty() {
+                return Err("only DHCP relays created by tikontrol can be removed here".into());
+            }
+            let mut p = plan(format!("Remove DHCP relay on {ifn}"), Risk::Medium, vec![remove(RELAY, &c)], undo);
+            p.warnings.push(format!("Devices on {ifn} stop getting new addresses until another DHCP server serves it."));
+            p
+        }
         PoePowerCycle { interface, seconds } => {
             let ifn = ifname(interface)?;
             if !(1..=60).contains(seconds) {
@@ -803,6 +984,88 @@ mod tests {
 
     fn go(v: serde_json::Value, f: &mut Fake) -> Result<Plan, String> {
         compile(&v, f).expect("own kind")
+    }
+
+    #[test]
+    fn vlan_only_networks_are_a_bridge_vlan_entry() {
+        let p = go(json!({"kind":"create-network","name":"cams","vlan":50,"l2_only":true}), &mut fake()).unwrap();
+        assert_eq!(p.cli(), ["/interface/bridge/vlan/add bridge=bridge vlan-ids=50 comment=tik:net:cams"]);
+        assert_eq!(p.undo_cli(), [r#"/interface/bridge/vlan/remove [find comment="tik:net:cams"]"#]);
+        for bad in [
+            json!({"kind":"create-network","name":"cams","vlan":50,"l2_only":true,"subnet":"10.0.50.0/24"}),
+            json!({"kind":"create-network","name":"cams","vlan":50,"l2_only":true,"isolated":true}),
+            json!({"kind":"create-network","name":"cams","vlan":50,"l2_only":true,"internet":false}),
+            json!({"kind":"create-network","name":"cams","vlan":1,"l2_only":true}),
+        ] {
+            assert!(go(bad.clone(), &mut fake()).is_err(), "{bad}");
+        }
+        let mut f = fake();
+        f.answers.insert("/interface/bridge/vlan/print".into(), Ok(vec![row(&[("bridge", "bridge"), ("vlan-ids", "40-60")])]));
+        assert!(go(json!({"kind":"create-network","name":"cams","vlan":50,"l2_only":true}), &mut f).unwrap_err().contains("already carries"));
+        // and it is removed like any other network
+        let mut f = fake();
+        f.answers.insert("/interface/bridge/vlan/print".into(), Ok(vec![row(&[("bridge", "bridge"), ("vlan-ids", "50"), ("comment", "tik:net:cams")])]));
+        assert!(go(json!({"kind":"remove-network","name":"cams"}), &mut f).is_ok());
+    }
+
+    #[test]
+    fn internet_access_per_interface() {
+        let mut f = fake();
+        f.answers.insert("/interface/print".into(), Ok(vec![row(&[("name", "vlan30")])]));
+        f.answers.insert("/interface/list/print".into(), Ok(vec![row(&[("name", "WAN")])]));
+        let off = go(json!({"kind":"set-internet-access","interface":"vlan30","enabled":false}), &mut f).unwrap();
+        assert_eq!(off.cli(), ["/ip/firewall/filter/add chain=forward in-interface=vlan30 out-interface-list=WAN action=drop place-before=*7 comment=tik:nowan:vlan30"]);
+        assert_eq!(off.undo_cli(), [r#"/ip/firewall/filter/remove [find comment="tik:nowan:vlan30"]"#]);
+        assert!(go(json!({"kind":"set-internet-access","interface":"vlan30","enabled":true}), &mut f).unwrap_err().contains("not blocked"));
+        // no WAN list: refused
+        let mut g = fake();
+        g.answers.insert("/interface/print".into(), Ok(vec![row(&[("name", "vlan30")])]));
+        assert!(go(json!({"kind":"set-internet-access","interface":"vlan30","enabled":false}), &mut g).unwrap_err().contains("WAN"));
+        // on again: the rule goes back at the top on undo
+        f.answers.insert("/ip/firewall/filter/print".into(), Ok(vec![row(&[(".id", "*9"), ("chain", "forward"), ("in-interface", "vlan30"), ("out-interface-list", "WAN"), ("action", "drop"), ("comment", "tik:nowan:vlan30")])]));
+        let on = go(json!({"kind":"set-internet-access","interface":"vlan30","enabled":true}), &mut f).unwrap();
+        assert_eq!(on.cli(), [r#"/ip/firewall/filter/remove [find comment="tik:nowan:vlan30"]"#]);
+        assert_eq!(on.undo_cli(), ["/ip/firewall/filter/add chain=forward in-interface=vlan30 out-interface-list=WAN action=drop place-before=*9 comment=tik:nowan:vlan30"]);
+        assert!(go(json!({"kind":"set-internet-access","interface":"vlan30","enabled":false}), &mut f).unwrap_err().contains("already"));
+        assert!(go(json!({"kind":"set-internet-access","interface":"a;b","enabled":false}), &mut fake()).is_err());
+    }
+
+    #[test]
+    fn ntp_server_conflict_detection_and_relay() {
+        let mut f = fake();
+        f.answers.insert("/system/ntp/server/print".into(), Ok(vec![row(&[("enabled", "false")])]));
+        f.answers.insert("/system/ntp/client/print".into(), Ok(vec![row(&[("enabled", "true")])]));
+        f.answers.insert("/ip/dhcp-server/network/print".into(), Ok(vec![
+            row(&[("address", "10.0.30.0/24"), ("gateway", "10.0.30.1")]),
+            row(&[("address", "10.0.40.0/24"), ("gateway", "10.0.40.1"), ("ntp-server", "192.0.2.123")]),
+        ]));
+        let p = go(json!({"kind":"ntp-server","enabled":true,"dhcp":true}), &mut f).unwrap();
+        assert_eq!(p.cli(), ["/system/ntp/server/set enabled=yes", r#"/ip/dhcp-server/network/set [find address="10.0.30.0/24"] ntp-server=10.0.30.1"#]);
+        assert_eq!(p.undo_cli(), [r#"/ip/dhcp-server/network/set [find address="10.0.30.0/24"] ntp-server="""#, "/system/ntp/server/set enabled=no"]);
+        assert_eq!(go(json!({"kind":"ntp-server","enabled":true}), &mut f).unwrap().cli().len(), 1);
+        assert!(go(json!({"kind":"ntp-server","enabled":false}), &mut f).unwrap_err().contains("already off"));
+        // no NTP server on this RouterOS
+        assert!(go(json!({"kind":"ntp-server","enabled":true}), &mut fake()).is_err());
+
+        f.answers.insert("/ip/dhcp-server/print".into(), Ok(vec![row(&[("name", "lan"), ("interface", "bridge"), ("conflict-detection", "false")])]));
+        let c = go(json!({"kind":"set-dhcp-conflict-detection","server":"lan","enabled":true}), &mut f).unwrap();
+        assert_eq!(c.cli(), [r#"/ip/dhcp-server/set [find name="lan"] conflict-detection=yes"#]);
+        assert_eq!(c.undo_cli(), [r#"/ip/dhcp-server/set [find name="lan"] conflict-detection=no"#]);
+        assert!(go(json!({"kind":"set-dhcp-conflict-detection","server":"lan","enabled":false}), &mut f).unwrap_err().contains("already"));
+
+        // a relay: refused where this router already serves DHCP
+        assert!(go(json!({"kind":"dhcp-relay","interface":"bridge","server":"10.9.0.5"}), &mut f).unwrap_err().contains("already has a DHCP server"));
+        f.answers.insert("/ip/address/print".into(), Ok(vec![row(&[("address", "10.0.60.1/24"), ("interface", "vlan60")])]));
+        let r = go(json!({"kind":"dhcp-relay","interface":"vlan60","server":"10.9.0.5"}), &mut f).unwrap();
+        assert_eq!(r.cli(), ["/ip/dhcp-relay/add name=tik-relay-vlan60 interface=vlan60 dhcp-server=10.9.0.5 local-address=10.0.60.1 comment=tik:relay:vlan60"]);
+        assert!(go(json!({"kind":"dhcp-relay","interface":"vlan70","server":"10.9.0.5"}), &mut f).unwrap_err().contains("no IPv4 address"));
+        for bad in ["255.255.255.255", "127.0.0.1", "10.9.0.5; /system/reboot"] {
+            assert!(go(json!({"kind":"dhcp-relay","interface":"vlan60","server":bad}), &mut f).is_err(), "{bad}");
+        }
+        f.answers.insert("/ip/dhcp-relay/print".into(), Ok(vec![row(&[("name", "tik-relay-vlan60"), ("interface", "vlan60"), ("dhcp-server", "10.9.0.5"), ("local-address", "10.0.60.1")])]));
+        let rm = go(json!({"kind":"remove-dhcp-relay","interface":"vlan60"}), &mut f).unwrap();
+        assert_eq!(rm.undo_cli(), ["/ip/dhcp-relay/add name=tik-relay-vlan60 interface=vlan60 dhcp-server=10.9.0.5 local-address=10.0.60.1 comment=tik:relay:vlan60"]);
+        assert!(go(json!({"kind":"dhcp-relay","interface":"vlan60","server":"10.9.0.5"}), &mut f).unwrap_err().contains("already has a DHCP relay"));
     }
 
     #[test]
