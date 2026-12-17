@@ -32,7 +32,8 @@ still waiting for a test on real hardware.
   devices, all in one Safe apply (`wifi-guest` gains `vlan`, `isolated` and `wpa2_only`). The client drawer gets
   **Move to network**: Wi-Fi devices through a per-client VLAN override, wired devices by changing their port's
   PVID when nothing else is behind that port and it isn't the device this browser runs on (`/me` now returns `you`,
-  the address the server sees). On a network with IPv6, isolation applies to the IPv6 firewall too. An assistant
+  the address the server sees). On a network with IPv6, isolation and "no internet" apply to the IPv6 firewall too, also when IPv6 is
+  turned on later. An assistant
   over MCP can't propose loosening isolation or a Wi-Fi on a VLAN without client isolation: those are made in the
   web UI. Not yet checked on real hardware.
 - **Companion:** the release can sign and notarise the macOS app with a Developer ID, and sign the Windows app

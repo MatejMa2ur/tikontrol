@@ -80,11 +80,16 @@ export function moveTargets(port: string | undefined, bridges: Rule[], bridgePor
   if (!br) return []
   const pvid = Number(bridges.find((b) => s(b.name) === br)?.pvid ?? 1) || 1
   const named = (v: Rule) => (s(v.comment).startsWith('tik:net:') ? s(v.comment).slice(8) : s(v.name))
-  const list: Net[] = [{ name: 'Default', vlan: pvid }, ...vlans.filter((v) => s(v.interface) === br).map((v) => ({ name: named(v), vlan: Number(v['vlan-id']) }))]
-  return list.filter((n, i) => list.findIndex((x) => x.name === n.name) === i)
+  const list: Net[] = [{ name: 'Default', vlan: pvid }]
+  // names key the options: a VLAN whose name is taken (even "Default") keeps its place with its VLAN ID added
+  for (const v of vlans.filter((v) => s(v.interface) === br)) {
+    const vlan = Number(v['vlan-id'])
+    list.push({ name: list.some((x) => x.name === named(v)) ? `${named(v)} (VLAN ${vlan})` : named(v), vlan })
+  }
+  return list
 }
 export type Mover = { mac: string; wired: boolean; port?: string }
-export type Move = { title: string; cmds: string[]; intent: Intent } | { why: string }
+export type Move = { title: string; cmds: string[]; intent: Intent; warn?: string } | { why: string }
 
 /**
  * Put one device on another network. Wi-Fi: a per-client VLAN override (the device reconnects onto it).
@@ -93,8 +98,13 @@ export type Move = { title: string; cmds: string[]; intent: Intent } | { why: st
  */
 export function moveDevice(c: Mover, to: Net, ctx: { bridgePorts: Rule[]; macsOnPort: (port: string) => string[]; wifiPorts?: string[]; selfMacs?: string[] }): Move {
   if (!Number.isInteger(to.vlan) || to.vlan < 1 || to.vlan > 4094) return { why: `${to.name} has no VLAN to move devices to.` }
-  // the browser running tikontrol: moving it would cut it off before it could press Keep
-  if (ctx.selfMacs?.some((m) => m.toUpperCase() === c.mac.toUpperCase())) return { why: "This looks like the device you're using right now: moving it would cut this browser off before you could keep the change. Do it from another device." }
+  // the browser running tikontrol, as far as the address the server sees tells (behind a proxy it can't): a hint
+  const self = ctx.selfMacs?.some((m) => m.toUpperCase() === c.mac.toUpperCase())
+  const m = move(c, to, ctx)
+  return self && !('why' in m) ? { ...m, warn: "This looks like the device you're using right now. Moving it can cut this browser off; if you lose access, Safe apply undoes the change by itself after 5 minutes." } : m
+}
+
+function move(c: Mover, to: Net, ctx: { bridgePorts: Rule[]; macsOnPort: (port: string) => string[]; wifiPorts?: string[] }): Move {
   if (!c.wired) {
     return { title: `Move ${c.mac} to ${to.name}`, cmds: [`# Wi-Fi access-list entry: ${c.mac} on VLAN ${to.vlan} (tik:vlan:${c.mac})`], intent: { kind: 'wifi-client-vlan', mac: c.mac, vlan_id: to.vlan } }
   }

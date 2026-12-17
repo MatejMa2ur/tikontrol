@@ -70,16 +70,21 @@ test('moveTargets lists only the networks on the device\'s bridge, Default = its
   const bridges = [{ name: 'bridge', pvid: 1 }, { name: 'br2', pvid: 5 }]
   const ports = [{ interface: 'ether3', bridge: 'bridge' }, { interface: 'ether7', bridge: 'br2' }]
   const vlans = [{ name: 'vlan30', interface: 'bridge', 'vlan-id': 30, comment: 'tik:net:IoT' }, { name: 'vlan40', interface: 'br2', 'vlan-id': 40 }, { name: 'Default', interface: 'bridge', 'vlan-id': 50 }]
-  assert.deepEqual(moveTargets('ether3', bridges, ports, vlans), [{ name: 'Default', vlan: 1 }, { name: 'IoT', vlan: 30 }])
+  assert.deepEqual(moveTargets('ether3', bridges, ports, vlans), [{ name: 'Default', vlan: 1 }, { name: 'IoT', vlan: 30 }, { name: 'Default (VLAN 50)', vlan: 50 }])
   assert.deepEqual(moveTargets('ether7', bridges, ports, vlans), [{ name: 'Default', vlan: 5 }, { name: 'vlan40', vlan: 40 }])
   assert.deepEqual(moveTargets('ether9', bridges, ports, vlans), [])
   assert.deepEqual(moveTargets(undefined, bridges, ports, vlans), [])
 })
 
-test('moving the device this browser runs on is refused', () => {
+test('moving the device this browser runs on comes with a warning', () => {
   const ctx = { bridgePorts: [{ interface: 'ether3', pvid: 1 }], macsOnPort: () => ['02:00:00:00:00:01'], selfMacs: ['02:00:00:00:00:01'] }
-  assert.match((moveDevice({ mac: '02:00:00:00:00:01', wired: true, port: 'ether3' }, { name: 'IoT', vlan: 30 }, ctx) as any).why, /you're using/)
-  assert.match((moveDevice({ mac: '02:00:00:00:00:01', wired: false }, { name: 'IoT', vlan: 30 }, ctx) as any).why, /you're using/)
+  const w = moveDevice({ mac: '02:00:00:00:00:01', wired: true, port: 'ether3' }, { name: 'IoT', vlan: 30 }, ctx) as any
+  assert.equal(w.intent.kind, 'set-bridge-port')
+  assert.match(w.warn, /you're using.*Safe apply undoes/)
+  assert.match((moveDevice({ mac: '02:00:00:00:00:01', wired: false }, { name: 'IoT', vlan: 30 }, ctx) as any).warn, /you're using/)
+  assert.equal((moveDevice({ mac: '02:00:00:00:00:02', wired: false }, { name: 'IoT', vlan: 30 }, ctx) as any).warn, undefined)
+  // a refusal stays a refusal
+  assert.ok('why' in moveDevice({ mac: '02:00:00:00:00:01', wired: true, port: 'ether9' }, { name: 'IoT', vlan: 30 }, ctx))
 })
 
 test('rosQuote escapes quotes, backslashes and $ in the preview', () => {
