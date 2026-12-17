@@ -267,7 +267,7 @@ fn rebuild_in_place(r: &mut dyn Router, chain: &str, fields: &[&'static str], c:
 
 /// `rebuild` of the rows tagged `c` in `path` (within `scope`), each put back before the row that followed them.
 /// Order matters for firewall rules and for overlapping DNS static entries (match-subdomain).
-fn anchored(r: &mut dyn Router, path: &'static str, scope: Option<(&str, &str)>, fields: &[&'static str], c: &str) -> Result<Vec<Op>, String> {
+pub(crate) fn anchored(r: &mut dyn Router, path: &'static str, scope: Option<(&str, &str)>, fields: &[&'static str], c: &str) -> Result<Vec<Op>, String> {
     let mut undo = rebuild(r, path, fields, c)?;
     let rows = print(r, path, &[".id", "comment"], scope)?;
     let ours = |x: &crate::ros::conn::Row| x.get("comment").is_some_and(|v| v == c);

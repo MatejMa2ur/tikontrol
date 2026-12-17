@@ -63,6 +63,7 @@
       v6: v6.map((x) => x.address).join(', '), v6tik: v6.some((x) => x.comment === `tik:v6lan:${a.interface}`),
       v6pool: String(v6.find((x) => x['from-pool'])?.['from-pool'] ?? ''), dhcp6: !!d6, dhcp6tik: d6?.comment === `tik:dhcpv6:${a.interface}`,
       noWan: wanDrop.length > 0, noWanTik: wanDrop.some((r) => r.comment === `tik:nowan:${a.interface}`),
+      noWanWhy: wanDrop.some((r) => r.comment === `tik:nowan:${a.interface}`) ? '' : wanDrop.some((r) => String(r.comment ?? '').startsWith('tik:net:')) ? 'Off since the network was created; remove and create it again to change that' : wanDrop.length ? 'Off by a firewall rule made outside tikontrol' : '',
       conflict: srv?.['conflict-detection'] === true || srv?.['conflict-detection'] === 'true',
       relay: relay ? String(relay['dhcp-server'] ?? '') : '', relayTik: relay?.comment === `tik:relay:${a.interface}`,
     }
@@ -73,7 +74,7 @@
   let v6pool = $state(v6pools[0]?.name ?? '')
   let relayTo = $state('')
   const IPV4 = /^(\d{1,3}\.){3}\d{1,3}$/
-  const setInternet = (e: Net, on: boolean) => review(`Internet ${on ? 'on' : 'off'} for ${e.name}`, [on ? `/ip/firewall/filter/remove [find comment="tik:nowan:${e.iface}"]` : `/ip/firewall/filter/add chain=forward in-interface=${e.iface} out-interface-list=WAN action=drop comment=tik:nowan:${e.iface} place-before=0`], { kind: 'set-internet-access', interface: e.iface, enabled: on })
+  const setInternet = (e: Net, on: boolean) => review(`Internet ${on ? 'on' : 'off'} for ${e.name}`, [on ? `/ip/firewall/filter/remove [find comment="tik:nowan:${e.iface}"]` : `/ip/firewall/filter/add chain=forward in-interface=${e.iface} out-interface-list=WAN connection-state=new action=drop place-before=(first forward rule) comment=tik:nowan:${e.iface}`], { kind: 'set-internet-access', interface: e.iface, enabled: on })
   const setConflict = (e: Net, on: boolean) => review(`Conflict detection ${on ? 'on' : 'off'} on ${e.server}`, [`/ip/dhcp-server/set [find name="${e.server}"] conflict-detection=${on ? 'yes' : 'no'}`], { kind: 'set-dhcp-conflict-detection', server: e.server, enabled: on })
   const addRelay = (e: Net) => review(`DHCP relay on ${e.iface} to ${relayTo.trim()}`, [`/ip/dhcp-relay/add name=tik-relay-${e.iface} interface=${e.iface} dhcp-server=${relayTo.trim()} local-address=${e.gateway} comment=tik:relay:${e.iface}`], { kind: 'dhcp-relay', interface: e.iface, server: relayTo.trim() })
   const dropRelay = (e: Net) => review(`Remove DHCP relay on ${e.iface}`, [`/ip/dhcp-relay/remove [find comment="tik:relay:${e.iface}"]`], { kind: 'remove-dhcp-relay', interface: e.iface })
@@ -129,7 +130,7 @@
   const base = $derived(n.subnet.split('.').slice(0, 3).join('.'))
   const nMdns = $derived([...new Set([...(mdnsNow.length ? mdnsNow : ['bridge']), `vlan${n.vlan}`])])
   const cmds = $derived(n.l2 ? [
-    `/interface/bridge/vlan/add bridge=${bridge.name ?? 'bridge'} vlan-ids=${n.vlan} comment="tik:net:${n.name}"`,
+    `/interface/bridge/vlan/add bridge=${bridge.name ?? 'bridge'} vlan-ids=${n.vlan} comment=tik:net:${n.name}`,
     '# the router has no address on this VLAN: add it to ports under Ports',
   ] : [
     ...(bridge['vlan-filtering'] ? [] : ['# VLAN filtering is off: tagged ports need it, which is a separate high-risk change']),
@@ -233,7 +234,7 @@
   {#if l2nets.length}
     <h4>VLAN only</h4>
     {#each l2nets as v}{@const nm = String(v.comment).slice(8)}<div class="row"><b>{nm}</b> <span class="muted small" style="flex:1">VLAN {v['vlan-ids']} · no router address, the router only carries it between ports</span>
-      <button class="btn small" onclick={() => review(`Remove network ${nm}`, [`/interface/bridge/vlan/remove [find comment="tik:net:${nm}"]`], { kind: 'remove-network', name: nm })}>Remove</button></div>{/each}
+      <button class="btn small" aria-label="Remove network {nm}" onclick={() => review(`Remove network ${nm}`, [`/interface/bridge/vlan/remove [find comment="tik:net:${nm}"]`], { kind: 'remove-network', name: nm })}>Remove</button></div>{/each}
   {/if}
 </Section>
 
@@ -350,7 +351,7 @@
     <Field label="DHCP range" help="First-last address handed out; current leases stay until they expire" na={ed.pool ? undefined : 'No DHCP server on this network'}><input type="text" aria-label="DHCP range" bind:value={ed.range} placeholder="10.0.30.10-10.0.30.200" disabled={!ed.pool} /></Field>
     <Field label="Lease time" help="e.g. 30m, 1d" na={ed.server ? undefined : 'No DHCP server on this network'}><input type="text" aria-label="Lease time" bind:value={ed.lease} list="lease-times" disabled={!ed.server} /></Field>
     <datalist id="lease-times"><option value="30m"></option><option value="1h"></option><option value="1d"></option><option value="7d"></option></datalist>
-    <Field label="Internet access" help={ed.noWan && !ed.noWanTik ? 'Off since the network was created; remove and create it again to change that' : 'Devices keep reaching the router and, unless isolated, your other networks'}>
+    <Field label="Internet access" help={ed.noWanWhy || 'No new connections to the internet; devices keep reaching the router and, unless isolated, your other networks'}>
       <span class="pill" class:ok={!ed.noWan}>{ed.noWan ? 'Off' : 'On'}</span>
       {#if !ed.noWan || ed.noWanTik}<button class="btn small" onclick={() => { setInternet(ed!, ed!.noWan); ed = null }}>{ed.noWan ? 'Turn on' : 'Turn off'}</button>{/if}
     </Field>
