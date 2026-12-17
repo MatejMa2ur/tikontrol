@@ -12,7 +12,9 @@
 
   /** After sign-in: open the card if this browser last ran an older release line; otherwise just note the version. */
   export function checkWhatsNew() {
-    const card = cardFor(VERSION, seen())
+    // 0.1.0 stored no version, so a browser without one is taken as coming from 0.1.0 (a fresh install then sees the
+    // current card once, as an introduction)
+    const card = cardFor(VERSION, seen() ?? '0.1.0')
     if (card) whatsNew.open = card
     else remember()
   }
