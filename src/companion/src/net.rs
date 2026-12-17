@@ -137,7 +137,7 @@ pub fn wifi_macos(out: &str) -> Option<Wifi> {
 pub fn read() -> Link {
     let (gateway, neigh, wifi) = if cfg!(target_os = "linux") {
         let gw = run("ip", &["-4", "route", "show", "default"]).as_deref().and_then(gw_linux);
-        (gw, gw.and_then(|g| run("ip", &["neigh", "show", &g.to_string()])), run("nmcli", &["-t", "-f", "ACTIVE,SSID,FREQ,SIGNAL,RATE", "dev", "wifi"]).as_deref().and_then(wifi_nmcli))
+        (gw, gw.and_then(|g| run("ip", &["neigh", "show", &g.to_string()])), run("nmcli", &["-t", "-f", "ACTIVE,SSID,FREQ,SIGNAL,RATE", "dev", "wifi", "list", "--rescan", "no"]).as_deref().and_then(wifi_nmcli))
     } else if cfg!(target_os = "macos") {
         let gw = run("route", &["-n", "get", "default"]).as_deref().and_then(gw_macos);
         (gw, gw.and_then(|g| run("arp", &["-n", &g.to_string()])), run("system_profiler", &["SPAirPortDataType", "-json"]).as_deref().and_then(wifi_macos))
@@ -159,8 +159,9 @@ pub fn latency(addr: SocketAddr, refused_ok: bool) -> Option<Duration> {
     }
 }
 
-/// tikontrol's address from its URL ("https://192.168.88.2:8443/" → 192.168.88.2:8443). Only http(s) URLs.
-pub fn url_addr(url: &str) -> Option<SocketAddr> {
+/// tikontrol's host and port from its URL ("https://192.168.88.2:8443/" → ("192.168.88.2", 8443)), syntax only: no DNS
+/// lookup, so checking a URL never sends a query anywhere. Only http(s) URLs.
+pub fn url_parts(url: &str) -> Option<(String, u16)> {
     let (scheme, rest) = url.trim().split_once("://")?;
     let port = match scheme { "https" => 443, "http" => 80, _ => return None };
     let host = rest.split(['/', '?', '#']).next()?;
@@ -173,10 +174,22 @@ pub fn url_addr(url: &str) -> Option<SocketAddr> {
         None => (host, port),
     };
     let h = h.trim_matches(|c| c == '[' || c == ']');
+    let name = !h.is_empty() && h.len() <= 253 && h.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+    (name || h.parse::<IpAddr>().is_ok()).then(|| (h.to_string(), p))
+}
+
+/// The address to measure: an IP as is, a name looked up (only here, in the background worker).
+pub fn url_addr(url: &str) -> Option<SocketAddr> {
+    let (h, p) = url_parts(url)?;
     if let Ok(ip) = h.parse::<IpAddr>() {
         return Some(SocketAddr::new(ip, p));
     }
-    (h, p).to_socket_addrs().ok()?.next()
+    (h.as_str(), p).to_socket_addrs().ok()?.next()
+}
+
+/// VRRP and HSRP virtual MACs are shared by many unrelated networks, so they can't identify home.
+pub fn shared_mac(m: &str) -> bool {
+    m.starts_with("00:00:5E:00:01:") || m.starts_with("00:00:5E:00:02:") || m.starts_with("00:00:0C:07:AC:")
 }
 
 /// Whether the VPN should go up (Some(true)), down (Some(false)) or be left alone. Away from home it connects,
@@ -223,6 +236,17 @@ mod tests {
         let mac = r#"{"SPAirPortDataType":[{"spairport_airport_interfaces":[{"_name":"en0","spairport_current_network_information":{"_name":"Home","spairport_network_channel":"36 (5GHz, 80MHz)","spairport_network_rate":866,"spairport_signal_noise":"-55 dBm / -92 dBm"}}]}]}"#;
         assert_eq!(wifi_macos(mac).unwrap(), Wifi { ssid: "Home".into(), signal: "-55 dBm".into(), band: "5 GHz".into(), rate: "866 Mbit/s".into() });
         assert_eq!(wifi_macos(r#"{"SPAirPortDataType":[{"spairport_airport_interfaces":[{"_name":"en0"}]}]}"#), None);
+    }
+
+    #[test]
+    fn shared_virtual_macs_are_not_homes() {
+        assert!(shared_mac("00:00:5E:00:01:0A") && shared_mac("00:00:0C:07:AC:01") && !shared_mac("02:00:00:00:00:01"));
+    }
+
+    #[test]
+    fn urls_are_checked_without_dns() {
+        assert_eq!(url_parts("https://tikontrol.lan:8443/"), Some(("tikontrol.lan".into(), 8443)));
+        assert_eq!(url_parts("https://bad_host!/"), None);
     }
 
     #[test]

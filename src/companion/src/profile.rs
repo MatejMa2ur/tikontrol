@@ -11,7 +11,37 @@ pub struct Profile {
     /// `0.0.0.0/0` in AllowedIPs: everything goes home.
     pub full: bool,
     /// tikontrol's own address, from the comment line `# tikontrol = https://…` it writes, so nobody has to type it.
+    /// Anyone can write that line, so it marks a likely tikontrol profile, never a trusted one.
     pub tikontrol: Option<String>,
+    /// The home router's WireGuard public key: a later profile with another key is a different router.
+    pub peer_key: String,
+}
+
+/// Reads a profile file once, from the opened handle: a regular file of at most 4 KiB (no FIFO, device or giant).
+pub fn read(path: &std::path::Path) -> Result<String, String> {
+    use std::io::Read;
+    let f = std::fs::File::open(path).map_err(|e| format!("can't open the profile: {e}"))?;
+    if !f.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("that isn't a file".into());
+    }
+    let mut s = String::new();
+    f.take(MAX as u64 + 1).read_to_string(&mut s).map_err(|_| "this isn't a WireGuard profile")?;
+    if s.len() > MAX {
+        return Err("this isn't a WireGuard profile".into());
+    }
+    Ok(s)
+}
+
+fn cidr(v: &str) -> bool {
+    let (a, n) = v.split_once('/').unwrap_or((v, ""));
+    match a.parse::<std::net::IpAddr>() {
+        Ok(ip) => n.is_empty() || n.parse::<u8>().is_ok_and(|n| n <= if ip.is_ipv4() { 32 } else { 128 }),
+        Err(_) => false,
+    }
+}
+
+fn list(v: &str, ok: impl Fn(&str) -> bool) -> bool {
+    !v.is_empty() && v.split(',').map(str::trim).all(ok)
 }
 
 const MAX: usize = 4096;
@@ -43,7 +73,8 @@ pub fn check(name: &str, text: &str) -> Result<Profile, String> {
     }
     let (mut section, mut endpoint, mut full) = ("", None, false);
     let (mut priv_key, mut peer_key, mut address, mut allowed) = (false, false, false, false);
-    let tikontrol = text.lines().find_map(|l| l.trim().strip_prefix("# tikontrol = ")).map(str::trim).filter(|u| u.len() <= 200 && crate::net::url_addr(u).is_some() && !u.contains(['"', '\'', ' '])).map(String::from);
+    let tikontrol = text.lines().find_map(|l| l.trim().strip_prefix("# tikontrol = ")).map(str::trim).filter(|u| u.len() <= 200 && crate::net::url_parts(u).is_some() && !u.contains(['"', '\'', ' '])).map(String::from);
+    let mut peer = String::new();
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
         if line == "[Interface]" || line == "[Peer]" {
             if line == "[Peer]" && section == "Peer" {
@@ -55,12 +86,15 @@ pub fn check(name: &str, text: &str) -> Result<Profile, String> {
         let (k, v) = line.split_once('=').map(|(k, v)| (k.trim(), v.trim())).ok_or("a line in the profile isn't a setting")?;
         match (section, k) {
             ("Interface", "PrivateKey") if key(v) => priv_key = true,
-            ("Interface", "Address") if !v.is_empty() => address = true,
-            ("Interface", "DNS") => {}
-            ("Peer", "PublicKey") if key(v) => peer_key = true,
+            ("Interface", "Address") if list(v, cidr) => address = true,
+            ("Interface", "DNS") if list(v, |d| d.parse::<std::net::IpAddr>().is_ok()) => {}
+            ("Peer", "PublicKey") if key(v) => {
+                peer_key = true;
+                peer = v.to_string();
+            }
             ("Peer", "PresharedKey") if key(v) => {}
             ("Peer", "PersistentKeepalive") if v.parse::<u16>().is_ok() => {}
-            ("Peer", "AllowedIPs") => {
+            ("Peer", "AllowedIPs") if list(v, cidr) => {
                 allowed = true;
                 full = v.split(',').any(|c| c.trim() == "0.0.0.0/0");
             }
@@ -75,7 +109,7 @@ pub fn check(name: &str, text: &str) -> Result<Profile, String> {
     if !(priv_key && address && peer_key && allowed) {
         return Err("the profile is missing its key, address or peer".into());
     }
-    Ok(Profile { name: name.into(), endpoint: endpoint.ok_or("the profile has no Endpoint")?, full, tikontrol })
+    Ok(Profile { name: name.into(), endpoint: endpoint.ok_or("the profile has no Endpoint")?, full, tikontrol, peer_key: peer })
 }
 
 #[cfg(test)]
@@ -90,7 +124,7 @@ mod tests {
     #[test]
     fn a_tikontrol_profile_is_accepted() {
         let p = check("tik-home", &conf("")).unwrap();
-        assert_eq!(p, Profile { name: "tik-home".into(), endpoint: "home.example.net".into(), full: true, tikontrol: None });
+        assert_eq!(p, Profile { name: "tik-home".into(), endpoint: "home.example.net".into(), full: true, tikontrol: None, peer_key: K.into() });
         let with_url = format!("# tikontrol = https://192.168.88.2:8443/\n{}", conf(""));
         assert_eq!(check("tik-home", &with_url).unwrap().tikontrol.as_deref(), Some("https://192.168.88.2:8443/"));
         assert_eq!(check("tik-home", &with_url.replace("https://192.168.88.2:8443/", "javascript:alert(1)")).unwrap().tikontrol, None);
@@ -111,6 +145,23 @@ mod tests {
         assert!(check("tik-home", &format!("{}\u{1b}[2J", conf(""))).is_err(), "control characters");
         assert!(check("tik-home", &"#".repeat(5000)).is_err(), "too big");
         assert!(check("bad name", &conf("")).is_err());
+        for (good, bad) in [("Address = 10.66.0.20/32", "Address = 10.66.0.20/33"), ("DNS = 10.66.0.1", "DNS = evil.example"), ("AllowedIPs = 0.0.0.0/0, ::/0", "AllowedIPs = everything")] {
+            assert!(check("tik-home", &conf("").replace(good, bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn files_are_read_once_and_only_small_regular_ones() {
+        let d = std::env::temp_dir().join(format!("tik-read-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("ok.conf"), conf("")).unwrap();
+        assert_eq!(read(&d.join("ok.conf")).unwrap(), conf(""));
+        std::fs::write(d.join("big.conf"), "#".repeat(5000)).unwrap();
+        assert!(read(&d.join("big.conf")).is_err());
+        assert!(read(&d).is_err(), "a folder");
+        #[cfg(unix)]
+        assert!(read(std::path::Path::new("/dev/zero")).is_err(), "a device never blocks the worker");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

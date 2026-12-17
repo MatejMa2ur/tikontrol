@@ -21,18 +21,21 @@ pub struct App {
     nearby_err: Option<String>,
     url: String,
     path: String,
+    /// The offer's "connect by itself" box, ticked by default (it is visible, so the user decides).
+    offer_auto: bool,
+    autostart: bool,
 }
 
 impl App {
     pub fn new(shared: Shared, seen: Arc<Mutex<Seen>>, tx: Sender<Cmd>, tray: TrayHandle, nearby_err: Option<String>) -> Self {
         let url = crate::config::load().tikontrol_url;
-        App { shared, seen, tx, tray, nearby_err, url, path: String::new() }
+        App { shared, seen, tx, tray, nearby_err, url, path: String::new(), offer_auto: true, autostart: crate::autostart::is_on() }
     }
 }
 
 /// Opens an http(s) URL in the default browser; anything else is ignored.
 pub fn open_url(url: &str) {
-    if crate::net::url_addr(url).is_none() || url.contains(|c: char| c.is_whitespace() || c == '"' || c == '\'') {
+    if crate::net::url_parts(url).is_none() || url.contains(|c: char| c.is_whitespace() || c == '"' || c == '\'') {
         return;
     }
     let _ = if cfg!(target_os = "linux") {
@@ -93,7 +96,7 @@ impl eframe::App for App {
         // a .conf dropped on the window
         for f in ctx.input(|i| i.raw.dropped_files.clone()) {
             if !f.path().as_os_str().is_empty() {
-                let _ = self.tx.send(Cmd::ImportFile { path: f.path().to_path_buf(), remove: false });
+                let _ = self.tx.send(Cmd::ImportFile { path: f.path().to_path_buf(), remove: false, auto: false });
             }
         }
         ctx.request_repaint_after(std::time::Duration::from_secs(2));
@@ -118,17 +121,35 @@ impl App {
         });
         ui.add_space(8.0);
         if let Some(o) = &st.offer {
-            card(ui, "New VPN profile", |ui| {
-                ui.label(format!("{} was just downloaded from tikontrol.", o.name));
+            card(ui, "New VPN profile in Downloads", |ui| {
+                if o.other_router {
+                    ui.label(RichText::new("This profile is for a different home router than the one set up. Use it only if you set up a new router yourself.").color(Color32::from_rgb(0x9a, 0x34, 0x12)).strong());
+                }
+                row(ui, "Connects to", o.endpoint.clone());
+                row(ui, "Sends", if o.full { "all traffic" } else { "only traffic for home" });
+                ui.checkbox(&mut self.offer_auto, "Connect by itself when I'm away, and start with the computer");
                 ui.horizontal(|ui| {
                     if ui.button(RichText::new("Use it").strong()).clicked() {
-                        let _ = self.tx.send(Cmd::ImportFile { path: o.path.clone(), remove: true });
+                        let _ = self.tx.send(Cmd::ImportFile { path: o.path.clone(), remove: true, auto: self.offer_auto });
                     }
                     if ui.button("Not now").clicked() {
                         let _ = self.tx.send(Cmd::Dismiss(o.path.clone()));
                     }
                 });
-                ui.label(RichText::new("Using it removes the downloaded file, so the key isn't left in Downloads.").small().color(GREY));
+                ui.label(RichText::new("Only use a profile you just made in your tikontrol. Using it removes the downloaded file, so the key isn't left in Downloads.").small().color(GREY));
+            });
+        }
+        if st.home_hint {
+            card(ui, "Is this your home network?", |ui| {
+                ui.label("This network's router is a MikroTik. At home the VPN stays off; away it connects.");
+                ui.horizontal(|ui| {
+                    if ui.button(RichText::new("Yes, this is home").strong()).clicked() {
+                        let _ = self.tx.send(Cmd::SetHome);
+                    }
+                    if ui.button("No").clicked() {
+                        let _ = self.tx.send(Cmd::NotHome);
+                    }
+                });
             });
         }
         card(ui, "VPN home", |ui| match &st.cfg.tunnel {
@@ -149,13 +170,16 @@ impl App {
                 if ui.checkbox(&mut auto, "Connect by itself when I'm away from home").changed() {
                     let _ = self.tx.send(Cmd::Save(crate::config::Config { auto_connect: auto, ..st.cfg.clone() }));
                 }
+                if ui.checkbox(&mut self.autostart, "Start with the computer").changed() && crate::autostart::set(self.autostart).is_err() {
+                    self.autostart = crate::autostart::is_on();
+                }
             }
             None => {
                 ui.label("In tikontrol, open Settings > VPN > Connect a device and download the profile. It shows up here; or drop the .conf on this window.");
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut self.path).hint_text("…or the .conf file's path").desired_width(220.0));
                     if ui.add_enabled(!self.path.trim().is_empty(), egui::Button::new("Import")).clicked() {
-                        let _ = self.tx.send(Cmd::ImportFile { path: self.path.trim().into(), remove: false });
+                        let _ = self.tx.send(Cmd::ImportFile { path: self.path.trim().into(), remove: false, auto: false });
                         self.path.clear();
                     }
                 });
@@ -188,7 +212,7 @@ impl App {
                 ui.painter().circle_filled(rect.center(), 5.0, dot);
                 resp.on_hover_text(if st.tikontrol_ms.is_some() { "Reachable" } else { "Not reachable from here" });
                 ui.add(egui::TextEdit::singleline(&mut self.url).hint_text("https://192.168.88.2:8443/").desired_width(210.0));
-                let valid = crate::net::url_addr(&self.url).is_some();
+                let valid = crate::net::url_parts(&self.url).is_some();
                 if ui.add_enabled(valid, egui::Button::new("Open")).clicked() {
                     if self.url != st.cfg.tikontrol_url {
                         let _ = self.tx.send(Cmd::Save(crate::config::Config { tikontrol_url: self.url.trim().into(), ..st.cfg.clone() }));
