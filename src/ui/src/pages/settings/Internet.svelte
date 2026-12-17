@@ -43,6 +43,21 @@
   let ww = $state({ radio: free[0]?.name ?? '', ssid: '', pass: '', distance: 20 })
   const wwProblem = $derived(!ww.radio ? 'Pick a radio.' : !ww.ssid.trim() || new TextEncoder().encode(ww.ssid).length > 32 ? 'SSID: 1 to 32 bytes.' : ww.pass && (ww.pass.length < 8 || ww.pass.length > 63) ? 'Passphrase: 8 to 63 characters (or empty for an open network).' : !Number.isInteger(+ww.distance) || +ww.distance < 1 || +ww.distance > 50 ? 'Distance: 1 to 50.' : '')
   const serverList = () => d.servers.split(/[\s,]+/).filter(Boolean)
+
+  // ISP extras: MAC clone, PPPoE MTU and MSS clamping, DHCP options some ISPs require, IGMP proxy for IPTV
+  const eth: any = (raw.ethernet ?? []).find((e: any) => e.name === internet.wanIf)
+  const pppoe: any = (raw.pppoe ?? [])[0]
+  const outIf: string = pppoe?.name ?? internet.wanIf
+  const mssOn = (raw.mangle ?? []).some((m: any) => m.comment === `tik:mss:${outIf}`)
+  const dhcpc: any = (raw.wan ?? []).find((w: any) => w.interface === internet.wanIf)
+  const ourOpts: any[] = (raw.dhcpClientOptions ?? []).filter((o: any) => o.comment === `tik:dhcpc:${internet.wanIf}`)
+  const optText = (code: number) => String(ourOpts.find((o: any) => +o.code === code)?.value ?? '').replace(/^'(.*)'$/, '$1')
+  const igmp: any[] = (raw.igmpProxy ?? []).filter((i: any) => i.comment === 'tik:igmp')
+  const igmpUp = igmp.find((i: any) => i.upstream === true || i.upstream === 'true' || i.upstream === 'yes')
+  const MAC = /^[0-9a-f]{2}([:-][0-9a-f]{2}){5}$/i
+  let x = $state({ mac: eth?.['mac-address'] ?? '', mtu: +(pppoe?.['max-mtu'] ?? '') || 1492, mss: mssOn, vendor: optText(60), client: optText(61), user: optText(77), up: igmpUp?.interface ?? internet.wanIf, down: 'bridge' })
+  const macProblem = $derived(!MAC.test(x.mac.trim()) ? 'MAC: six hex pairs, e.g. 02:00:5E:10:00:01.' : parseInt(x.mac.trim().slice(0, 2), 16) & 1 ? 'That is a multicast MAC; use a unicast one.' : '')
+  const optProblem = $derived([x.vendor, x.client, x.user].some((v) => v.length > 64 || /['"\\\n]/.test(v)) ? 'Options: up to 64 characters, no quotes or backslashes.' : '')
 </script>
 
 <Section title="Primary WAN · Port {internet.wanPort}" desc="How this router reaches the internet." ros="/ip/dhcp-client/print; /ip/route/print where dst-address=0.0.0.0/0; /ip/cloud/print proplist=public-address; /interface/vlan/print where comment~&quot;tik:wanvlan:&quot;">
@@ -66,6 +81,47 @@
   {#if wan.type === 'pppoe'}<Field label="Username"><input type="text" bind:value={wan.user} autocomplete="off" /></Field><Field label="Password" help="Sent to the router only, never stored or shown"><input type="password" bind:value={wan.pass} autocomplete="new-password" /></Field>{/if}
   <div class="warnbox small"><Icon name="alert" size={14} /> High risk: a wrong setting cuts the internet until it reverts by itself after 5 minutes.</div>
   <div class="r"><button class="btn primary" onclick={() => review('WAN settings', wanCmds(), wanIntent())}>Review & apply</button></div>
+</Section>
+
+<Section title="ISP extras" desc="Only when your ISP asks for them. Each is its own change with an undo." ros="/interface/ethernet/print proplist=name,mac-address,orig-mac-address; /interface/pppoe-client/print proplist=name,max-mtu,max-mru; /ip/firewall/mangle/print where comment~&quot;tik:mss:&quot;; /ip/dhcp-client/option/print; /routing/igmp-proxy/interface/print">
+  {#if eth}
+    <Field label="WAN MAC address" help="Some ISPs only talk to the MAC of the device they registered. Copy it here, or go back to this port's own MAC. The connection drops for a moment.">
+      <input id="wan-mac" type="text" class="mono" bind:value={x.mac} spellcheck="false" autocomplete="off" />
+    </Field>
+    {#if macProblem && x.mac !== eth['mac-address']}<div class="muted small bad" role="alert">{macProblem}</div>{/if}
+    <div class="r">
+      <button class="btn" disabled={!eth['orig-mac-address'] || eth['mac-address'] === eth['orig-mac-address']} onclick={() => review(`Reset ${internet.wanIf} to its own MAC`, [`/interface/ethernet/set [find name=${internet.wanIf}] mac-address=${eth['orig-mac-address']}`], { kind: 'wan-mac', interface: internet.wanIf, mac: '' })}>Use the port's own MAC</button>
+      <button class="btn primary" disabled={!!macProblem || x.mac.trim().toUpperCase().replaceAll('-', ':') === String(eth['mac-address']).toUpperCase()} onclick={() => review(`Clone MAC on ${internet.wanIf}`, [`/interface/ethernet/set [find name=${internet.wanIf}] mac-address=${x.mac.trim().toUpperCase().replaceAll('-', ':')}`], { kind: 'wan-mac', interface: internet.wanIf, mac: x.mac.trim() })}>Review & apply</button>
+    </div>
+  {/if}
+  {#if pppoe}
+    <Field label="PPPoE MTU" help="1492 is the usual PPPoE size. 1500 only works when the ISP supports RFC 4638 (baby jumbo frames).">
+      <input id="pppoe-mtu" type="number" min="1280" max="1500" bind:value={x.mtu} />
+    </Field>
+    <div class="r"><button class="btn primary" disabled={!(Number.isInteger(+x.mtu) && +x.mtu >= 1280 && +x.mtu <= 1500)} onclick={() => review(`PPPoE MTU ${x.mtu}`, [`/interface/pppoe-client/set [find name=${pppoe.name}] max-mtu=${x.mtu} max-mru=${x.mtu}`], { kind: 'pppoe-mtu', interface: pppoe.name, mtu: +x.mtu })}>Review & apply</button></div>
+  {/if}
+  <Field label="Clamp TCP MSS on {outIf}" help="Fixes sites that hang on load behind PPPoE or a tunnel (a smaller MTU on the way out)."><Toggle bind:checked={x.mss} label="Clamp TCP MSS on {outIf}" /></Field>
+  {#if x.mss !== mssOn}<div class="r"><button class="btn primary" onclick={() => review(`${x.mss ? 'Clamp' : 'Stop clamping'} TCP MSS on ${outIf}`, [x.mss ? `/ip/firewall/mangle/add chain=forward protocol=tcp tcp-flags=syn out-interface=${outIf} action=change-mss new-mss=clamp-to-pmtu passthrough=yes comment=tik:mss:${outIf}` : `/ip/firewall/mangle/remove [find comment="tik:mss:${outIf}"]`], { kind: 'mss-clamp', interface: outIf, enabled: x.mss })}>Review & apply</button></div>{/if}
+  {#if dhcpc}
+    <h4>DHCP options for the ISP</h4>
+    <p class="muted small">Some ISPs only hand out an address when the router sends a vendor class (60), client ID (61) or user class (77). Leave empty what they don't ask for.</p>
+    <Field label="Vendor class (60)"><input id="opt60" type="text" bind:value={x.vendor} autocomplete="off" /></Field>
+    <Field label="Client ID (61)"><input id="opt61" type="text" bind:value={x.client} autocomplete="off" /></Field>
+    <Field label="User class (77)"><input id="opt77" type="text" bind:value={x.user} autocomplete="off" /></Field>
+    {#if optProblem}<div class="muted small bad" role="alert">{optProblem}</div>{/if}
+    <div class="r"><button class="btn primary" disabled={!!optProblem || (!x.vendor && !x.client && !x.user && !ourOpts.length)} onclick={() => review(`DHCP options on ${internet.wanIf}`, [`# wan-dhcp-options: tik-${internet.wanIf}-60/61/77 under /ip/dhcp-client/option, added to the DHCP client's options`], { kind: 'wan-dhcp-options', interface: internet.wanIf, vendor_class: x.vendor, client_id: x.client, user_class: x.user })}>Review & apply</button></div>
+  {/if}
+  <h4>IPTV (IGMP proxy)</h4>
+  {#if igmpUp}
+    <div class="muted small">On: multicast from <span class="mono">{igmpUp.interface}</span> to {igmp.filter((i) => i !== igmpUp).map((i) => i.interface).join(', ')}. <button class="btn small" onclick={() => review('Turn off IGMP proxy', ['# remove-igmp-proxy: the tik:igmp proxy interfaces and the tik:igmp firewall rules'], { kind: 'remove-igmp-proxy' })}>Turn off</button></div>
+  {:else}
+    <p class="muted small">For ISP TV over multicast: lets TV boxes on the LAN join channels from the WAN, and allows that traffic through the firewall.</p>
+    <div class="grid2">
+      <Field label="From (upstream)"><input id="igmp-up" type="text" class="mono" bind:value={x.up} /></Field>
+      <Field label="To (downstream)"><input id="igmp-down" type="text" class="mono" bind:value={x.down} /></Field>
+    </div>
+    <div class="r"><button class="btn primary" disabled={!x.up.trim() || !x.down.trim() || x.up.trim() === x.down.trim()} onclick={() => review('IGMP proxy for IPTV', [`/routing/igmp-proxy/interface/add interface=${x.up.trim()} upstream=yes alternative-subnets=0.0.0.0/0 comment=tik:igmp`, `/routing/igmp-proxy/interface/add interface=${x.down.trim()} comment=tik:igmp`, `/ip/firewall/filter/add chain=input in-interface=${x.up.trim()} protocol=igmp action=accept comment=tik:igmp:in`, `/ip/firewall/filter/add chain=forward in-interface=${x.up.trim()} protocol=udp dst-address=224.0.0.0/4 action=accept comment=tik:igmp:fwd`], { kind: 'igmp-proxy', upstream: x.up.trim(), downstream: x.down.trim() })}>Review & apply</button></div>
+  {/if}
 </Section>
 
 <Section title="Second WAN" desc="Failover to another port (e.g. a 4G/5G modem) when the primary gateway stops answering, or load balancing over both." ros="/ip/route/print where comment~&quot;tik:failover&quot;">
@@ -162,7 +218,9 @@
   .kv { display: grid; grid-template-columns: 110px 1fr 110px 1fr; gap: 6px 12px; margin-bottom: 12px; }
   @media (max-width: 760px) { .kv { grid-template-columns: 90px 1fr; } }
   .warnbox { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--warn) 14%, transparent); color: var(--warn); margin: 8px 0; }
-  .r { text-align: right; margin-top: 10px; }
+  .r { text-align: right; margin-top: 10px; display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+  h4 { margin: 16px 0 4px; font-size: 13px; }
   .small { font-size: 12px; }
   .btn.small { padding: 3px 9px; }
   .down { color: var(--down); } .up { color: var(--up); }

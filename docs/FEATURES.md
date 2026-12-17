@@ -13,7 +13,7 @@ Clean-room: we copy the behaviour, never the assets.
 **Backing:** `ROS` = RouterOS API on the router · `CMR` = MikroTik CMR server · `tik` = our own logic/DB · `✗` = nothing can back it
 
 <!-- progress:start -->
-**Progress:** 133 ✅ · 140 🟨 · 0 🎨 · 47 ⬜ · 18 ➖ (338 items, 42% done) · 140 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
+**Progress:** 133 ✅ · 144 🟨 · 0 🎨 · 43 ⬜ · 18 ➖ (338 items, 42% done) · 144 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
 <!-- progress:end -->
 
 ---
@@ -398,12 +398,12 @@ before building it. Each row names the RouterOS feature that could back it.
 | Networks | Ping conflict detection before handing out a lease (Edit network) 🔌 an address answering ping is skipped | ROS `/ip/dhcp-server` `conflict-detection=yes` | 3 | 🟨 |
 | Networks | Router as NTP server, handed out over DHCP (Network-wide options) 🔌 a device gets the gateway as NTP server and syncs from it | ROS `/system/ntp/server` + dhcp-server network `ntp-server` | 3 | 🟨 |
 | Networks | Internet access on/off per network, also for existing networks (Edit network) 🔌 a device there reaches the router and LAN but not the internet | ROS filter forward `out-interface-list=WAN` drop for that network | 3 | 🟨 |
-| Internet (WAN) | IGMP proxy for ISP IPTV (common with European ISPs) | ROS `/routing/igmp-proxy` (upstream = WAN or IPTV VLAN) | 4 | ⬜ |
-| Internet (WAN) | WAN MAC address clone | ROS `/interface/ethernet set mac-address=` | 3 | ⬜ |
-| Internet (WAN) | DHCP client options for the ISP: option 60 vendor class, 61 client-id, 77 user class, often with 802.1p CoS on the WAN VLAN (some EU fibre ISPs require them) | ROS `/ip/dhcp-client/option` + `dhcp-options=`; CoS via bridge filter or mangle `set-priority` on the WAN VLAN | 4 | ⬜ |
+| Internet (WAN) | IGMP proxy for ISP IPTV (common with European ISPs) (ISP extras) 🔌 a TV box on the LAN plays a multicast channel; turning it off removes the proxy and firewall rules | ROS `/routing/igmp-proxy` (upstream = WAN or IPTV VLAN) | 4 | 🟨 |
+| Internet (WAN) | WAN MAC address clone (ISP extras) 🔌 the ISP hands out an address to the cloned MAC; "use the port's own MAC" restores it | ROS `/interface/ethernet set mac-address=` | 3 | 🟨 |
+| Internet (WAN) | DHCP client options for the ISP: option 60 vendor class, 61 client-id, 77 user class, often with 802.1p CoS on the WAN VLAN (some EU fibre ISPs require them). Options done (ISP extras); CoS still to do 🔌 the ISP's DHCP server answers with the options set | ROS `/ip/dhcp-client/option` + `dhcp-options=`; CoS via bridge filter or mangle `set-priority` on the WAN VLAN | 4 |🟨 |
 | Internet (WAN) | Custom WAN SLA probes: target hosts, interval and loss/latency thresholds per WAN. The failover row uses netwatch/check-gateway, but the probes can't be configured. | ROS `/tool/netwatch` (icmp/tcp probes with thresholds) + route distance switch | 3 | ⬜ |
 | Internet (WAN) | Load-balancing weights per WAN, with sessions kept on one WAN | ROS PCC mangle (`per-connection-classifier` with weighted buckets) + routing marks. The ECMP row has no weights. | 4 | ⬜ |
-| Internet (WAN) | PPPoE MTU and MSS clamping | ROS pppoe-client `max-mtu`/`max-mru`, ppp profile `change-tcp-mss`, or mangle `change-mss` | 3 | ⬜ |
+| Internet (WAN) | PPPoE MTU and MSS clamping (ISP extras) 🔌 1500 with an RFC 4638 ISP; a site that hung on load now opens with clamping on | ROS pppoe-client `max-mtu`/`max-mru`, ppp profile `change-tcp-mss`, or mangle `change-mss` | 3 | 🟨 |
 | Internet (WAN) | Third-party Dynamic DNS (Cloudflare, DuckDNS, No-IP, dyndns2). `/ip/cloud` only gives `*.sn.mynetname.net`. | ✗ no native client: tik server update (token sealed like router credentials) or a ROS script + `/tool/fetch` (that puts the token on the router) | 3 | ⬜ |
 | Routing | Custom NAT rules page (source NAT/masquerade per network, 1:1 NAT, hairpin/NAT loopback for port forwards) | ROS `/ip/firewall/nat` srcnat/masquerade, `netmap`, hairpin srcnat | 3 | ⬜ |
 | Routing | DNS policies beyond A records: CNAME, MX, TXT, SRV and Forward Domain (conditional forwarding). Settings → Routing adds and removes them through Safe apply (`intents/dns.rs`, tested); forwarding warns that the other server sees those names 🔌 add each type on a CHR, resolve it from a client, remove it | ROS `/ip/dns/static` type CNAME, MX, TXT, SRV, FWD | 2 | 🟨 |
