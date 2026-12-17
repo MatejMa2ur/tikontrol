@@ -18,7 +18,9 @@ pub struct Config {
     pub auto_connect: bool,
     /// The home router's WireGuard public key, from the first profile: a profile for another router gets a warning.
     pub peer_key: Option<String>,
-    /// Computers at home to open with the OS's remote desktop app (labels and addresses only).
+    /// Computers at home to open with the OS's remote desktop app (labels and addresses only). Read entry by entry:
+    /// a bad entry is dropped on its own.
+    #[serde(deserialize_with = "crate::remote::deserialize_list")]
     pub remote: Vec<crate::remote::Computer>,
 }
 
@@ -35,7 +37,6 @@ impl Config {
     fn clean(mut self) -> Self {
         self.tunnel = self.tunnel.filter(|t| crate::profile::valid_name(t));
         self.home_gateway_mac = self.home_gateway_mac.and_then(|m| crate::net::norm_mac(&m));
-        self.remote = crate::remote::clean(std::mem::take(&mut self.remote));
         if crate::net::url_parts(&self.tikontrol_url).is_none() && !self.tikontrol_url.is_empty() {
             self.tikontrol_url.clear();
         }
@@ -59,5 +60,15 @@ mod tests {
         let c: Config = serde_json::from_str(r#"{"tunnel":"a b; rm","home_gateway_mac":"2:0:0:aa:bb:1","tikontrol_url":"javascript:x","auto_connect":true,"unknown":1}"#).unwrap();
         let c = c.clean();
         assert_eq!(c, Config { tikontrol_url: "".into(), tunnel: None, endpoint: None, home_gateway_mac: Some("02:00:00:AA:BB:01".into()), auto_connect: true, peer_key: None, remote: vec![] });
+    }
+
+    #[test]
+    fn one_bad_remote_desktop_entry_keeps_the_rest() {
+        let text = r#"{"tunnel":"tik-Laptop","auto_connect":true,"remote":[{"name":"Desk","address":"192.0.2.10","kind":"rdp"},{"name":"X","address":"192.0.2.11","kind":"nope"},{"name":"Y","port":-1}]}"#;
+        let c: Config = serde_json::from_str::<Config>(text).unwrap().clean();
+        assert_eq!((c.tunnel.as_deref(), c.auto_connect), (Some("tik-Laptop"), true));
+        assert_eq!(c.remote.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Desk"]);
+        let c: Config = serde_json::from_str(r#"{"tunnel":"tik-Laptop","remote":"oops"}"#).unwrap();
+        assert_eq!((c.tunnel.as_deref(), c.remote.len()), (Some("tik-Laptop"), 0));
     }
 }

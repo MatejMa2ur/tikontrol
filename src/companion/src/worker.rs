@@ -75,12 +75,6 @@ pub struct State {
     pub remote: Vec<bool>,
 }
 
-impl State {
-    /// Away from home with the VPN off: home computers can't be reached, and aren't probed.
-    pub fn away_without_vpn(&self) -> bool {
-        self.home == Some(false) && !self.vpn_up
-    }
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Offer {
@@ -191,21 +185,19 @@ fn run(shared: Shared, seen: Arc<Mutex<crate::mndp::Seen>>, rx: Receiver<Cmd>, w
                 autostart = crate::autostart::is_on();
             }
             Some(Cmd::RemoteAdd { name, address, kind, port }) => {
-                done = Some(remote::check_new(&cfg.remote, &name, &address, kind, &port).and_then(|c| {
+                done = Some(remote::check_new(&cfg.remote, &name, &address, kind, &port).map_err(|e| e.1).and_then(|c| {
                     cfg.remote.push(c);
                     cfg.save().map(|_| String::new())
                 }));
             }
             Some(Cmd::RemoteRemove(name)) => {
+                cfg.remote.iter().filter(|c| c.name == name).for_each(remote::forget);
                 cfg.remote.retain(|c| c.name != name);
                 done = Some(cfg.save().map(|_| String::new()));
             }
             Some(Cmd::RemoteOpen(name)) => {
                 let before = shared.lock().map(|s| s.clone()).unwrap_or_default();
-                if before.away_without_vpn() {
-                    manual = true; // brought up for this: auto-connect doesn't take it down again
-                }
-                done = Some(open_remote(&cfg, &name, &before, dir.as_deref(), &note));
+                done = Some(open_remote(&cfg, &name, &before, dir.as_deref(), &note, &mut manual));
             }
             Some(Cmd::Refresh) | None => {}
         }
@@ -251,8 +243,7 @@ fn run(shared: Shared, seen: Arc<Mutex<crate::mndp::Seen>>, rx: Receiver<Cmd>, w
         // the saved computers only, and only while the window is open or something was asked; never on someone
         // else's network with the VPN off
         let shown = now().saturating_sub(SHOWN.load(Ordering::Relaxed)) < 30;
-        let away_without_vpn = home == Some(false) && !up;
-        let remote_reach = if away_without_vpn || cfg.remote.is_empty() {
+        let remote_reach = if !remote::may_probe(home, up) || cfg.remote.is_empty() {
             Vec::new()
         } else if shown || cmd_seen {
             remote::probe_all(&cfg.remote)
@@ -269,32 +260,33 @@ fn run(shared: Shared, seen: Arc<Mutex<crate::mndp::Seen>>, rx: Receiver<Cmd>, w
     }
 }
 
-/// Opens a saved computer. Away from home with the VPN off, the VPN comes up first (and must be up within 30 s).
-fn open_remote(cfg: &Config, name: &str, before: &State, dir: Option<&Path>, note: &dyn Fn(&str)) -> Result<String, String> {
+/// Opens a saved computer. Away from home (or on a network not known as home) with the VPN off, the VPN comes up
+/// first and must be up within 30 s. `manual` is set while the VPN is up for this (auto-connect leaves it alone) and
+/// cleared again when it doesn't come up.
+fn open_remote(cfg: &Config, name: &str, before: &State, dir: Option<&Path>, note: &dyn Fn(&str), manual: &mut bool) -> Result<String, String> {
     let c = cfg.remote.iter().find(|c| c.name == name).ok_or("That computer isn't in the list any more.")?;
-    if before.away_without_vpn() {
+    if remote::needs_vpn(before.home, before.vpn_up, cfg.tunnel.is_some())? {
         let (Some(t), Some(d)) = (&cfg.tunnel, dir) else {
-            return Err("You're away from home: set up the VPN first.".into());
+            return Err("No folder for the VPN profile.".into());
         };
         note("Connecting the VPN…");
-        vpn::set(t, true, d)?;
-        let mut up = false;
-        for _ in 0..60 {
-            if vpn::is_up(t) {
-                up = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(500));
+        *manual = true;
+        if let Err(e) = vpn::set(t, true, d) {
+            *manual = false;
+            return Err(e);
         }
+        let up = (0..60).any(|i| {
+            if i > 0 {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            vpn::is_up(t)
+        });
         if !up {
+            *manual = false;
             return Err("The VPN didn't come up, so the computer can't be reached.".into());
         }
-        // a moment for the tunnel to pass traffic
-        for _ in 0..5 {
-            if remote::probe(c, Duration::from_secs(1)) {
-                break;
-            }
-        }
+        // a moment for the tunnel to pass traffic (each try gives up after about a second)
+        let _ = (0..5).any(|_| remote::probe(c));
     }
     note(&format!("Opening {}…", c.name));
     remote::open(c)?;

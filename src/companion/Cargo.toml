@@ -17,6 +17,10 @@ tray-icon = "0.28.0"
 # only to run as a menu bar app (no Dock icon); the same winit eframe uses
 winit = { version = "0.30", default-features = false }
 
+[target.'cfg(windows)'.dependencies]
+# ShellExecuteW (open a vnc:// link) and GetSystemDirectoryW (mstsc.exe's full path); already used by eframe and muda
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_SystemInformation"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"
 

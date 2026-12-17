@@ -83,18 +83,23 @@ is opened to the internet.
 
 | Opening from | RDP (a Windows PC) | VNC (a Mac, a Linux desktop) |
 |---|---|---|
-| Windows | Remote Desktop Connection (`mstsc /v:address:port`) | the VNC viewer set up for `vnc://` links (Windows has none built in, e.g. TigerVNC) |
+| Windows | Remote Desktop Connection (`mstsc.exe /v:address:port`, started from the System32 folder by its full path) | the VNC viewer set up for `vnc://` links, through the Windows shell (Windows has none built in, e.g. TigerVNC) |
 | macOS | a small `.rdp` file (address only, no user name or password) opened in Windows App or Microsoft Remote Desktop from the App Store | Screen Sharing (`vnc://address:port`), built in |
-| Linux | `xdg-open rdp://address:port`, usually Remmina | `xdg-open vnc://address:port`, usually Remmina |
+| Linux | `xdg-open rdp://address:port`, usually Remmina (only when `xdg-mime` names an app for `rdp://` links) | `xdg-open vnc://address:port`, usually Remmina (same check) |
 
 If no app is there, the companion says which one to install. The app asks for the user name and password; the
-companion never stores them.
+companion never stores them. A computer's `.rdp` file (macOS) is deleted when you remove the computer. Remove asks
+once more before it removes. In `companion.json`, an entry that is edited wrongly by hand is dropped on its own; the
+rest of the settings stay.
 
 - **It only works at home or over the VPN.** Away from home with the VPN off, a computer shows **VPN needed**, and
   **Open** connects the VPN first (and waits for it) before it starts the app.
 - **Reachable / Not reachable** comes from one TCP connection attempt to each saved computer's port (1 second at most),
-  only while the Settings window is open. Nothing else is tried and the network is never scanned. Away from home with
-  the VPN off, nothing is tried at all, so home addresses aren't probed on someone else's network.
+  only while the Settings window is open, and only at home or with the VPN up. A name is looked up for 1 second at
+  most. Nothing else is tried and the network is never scanned. On a network that isn't home with the VPN off,
+  nothing is tried at all (it shows **VPN needed**, or **Unknown network** when home isn't set or recognised), so home
+  addresses aren't probed on someone else's network. On an unknown network **Open** also connects the VPN first,
+  when there is one.
 - Addresses are checked strictly (an IP address or a name of letters, digits, dots and hyphens; no spaces, quotes,
   slashes or `rdp://`), and each app is started with separate arguments, never through a shell.
 - **Never forward port 3389 or 5900 to the internet** on your router. Both are attacked constantly; the VPN is the way
