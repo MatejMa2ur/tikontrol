@@ -320,7 +320,7 @@ fn wrong_code(app: &App, user: &str, ip: IpAddr, fails: u32) {
 
 /// `POST /api/v1/login/mfa`: the second sign-in step. Every limit is taken before the code is
 /// checked, under the same lock as its check, so parallel requests can't get more tries than allowed.
-pub fn login_step(app: &App, req: &Req) -> Resp {
+pub fn login_step(app: &Arc<App>, req: &Req) -> Resp {
     let b: CodeIn = match body(req) {
         Ok(b) => b,
         Err(r) => return r,
@@ -382,6 +382,7 @@ pub fn login_step(app: &App, req: &Req) -> Resp {
     } else {
         event(app, "info", format!("{user} signed in (tikontrol account, MFA) from {ip}"));
     }
+    crate::alerts::sign_in(app, &user, ip);
     if role == Role::Admin && app.claim().is_err() {
         return Resp::error(500, "could not save state");
     }
@@ -711,6 +712,7 @@ mod tests {
         assert_eq!(json_of(&r)["mfa"], true);
         assert!(cookie(&r, auth::COOKIE).is_none() && cookie(&r, auth::REMEMBER_COOKIE).is_none(), "the password alone opens no session");
         assert!(json_of(&r).get("csrf").is_none());
+        assert!(!lock(&app.store).state.alerts.logins.contains_key("admin"), "the password alone is no sign-in for the new-address alarm");
         let pending = cookie(&r, COOKIE).unwrap();
         assert!(r.headers.iter().any(|(k, v)| *k == "set-cookie" && v.starts_with(COOKIE) && v.contains("HttpOnly") && v.contains("Path=/api/v1/login")));
         // the pending cookie is no session
@@ -728,6 +730,15 @@ mod tests {
         assert_eq!(json_of(&ok)["recoveryLeft"], RECOVERY_CODES - 1);
         assert!(cookie(&ok, auth::COOKIE).is_some() && cookie(&ok, auth::REMEMBER_COOKIE).is_some());
         assert_eq!(cookie(&ok, COOKIE).as_deref(), Some(""), "pending cookie cleared");
+        assert_eq!(lock(&app.store).state.alerts.logins["admin"].addrs, ["192.0.2.50"], "remembered once the code passed");
+        // a "keep me signed in" cookie restored from another address is a sign-in from a new address
+        let remembered = cookie(&ok, auth::REMEMBER_COOKIE).unwrap();
+        lock(&app.sessions).clear();
+        let mut me = req("GET", "/api/v1/me", "");
+        me.peer = Some("198.51.100.30".parse().unwrap());
+        me.headers.push(("cookie".into(), format!("{}={remembered}", auth::REMEMBER_COOKIE)));
+        assert_eq!(handle(&app, me).status, 200);
+        assert!(lock(&app.store).state.alerts.history.iter().any(|a| a.rule == "adminNewAddress" && a.text.contains("198.51.100.30")));
         assert_eq!(handle(&app, with_pending(req("POST", "/api/v1/login/mfa", &format!(r#"{{"code":"{}"}}"#, rec[1])), &pending)).status, 401, "pending sign-in used up");
         let r = handle(&app, req("POST", "/api/v1/login", r#"{"name":"admin","password":"a long admin password"}"#));
         let pending = cookie(&r, COOKIE).unwrap();

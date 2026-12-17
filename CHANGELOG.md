@@ -28,7 +28,8 @@ still waiting for a test on real hardware.
 ### Added
 - **Alarm Manager: more triggers.** Rogue DHCP server (from the router's DHCP alert), IP conflict (one address on two
   devices, or a fixed address inside the DHCP pool), loop detected (loop protection turned a port off), PoE fault,
-  VPN user connected or disconnected (PPP sessions and WireGuard handshakes), sign-in to tikontrol from a new address,
+  VPN user connected or disconnected (PPP sessions and WireGuard handshakes), sign-in to tikontrol from a new address
+  (password, MFA or a restored "keep me signed in" session),
   and RouterBOOT firmware waiting next to the existing RouterOS update rule. All read-only over data tikontrol already
   polls (plus `/ip/dhcp-server/alert` and the ethernet loop-protect status); no outbound check for updates. Each new
   rule is on by default and can be turned off. Not yet checked on real hardware, except the sign-in rule.

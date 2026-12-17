@@ -33,6 +33,9 @@ pub fn handle(app: &Arc<App>, req: Req) -> Resp {
     if session.is_none() {
         if let Some((t, s)) = req.cookie(auth::REMEMBER_COOKIE).and_then(|t| restore(app, t)) {
             renewed = Some(auth::session_cookie(&t, app.tls));
+            if let Some(ip) = req.peer {
+                crate::alerts::sign_in(app, &s.user, ip);
+            }
             session = Some(s);
         }
     }
