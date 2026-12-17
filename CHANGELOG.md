@@ -16,7 +16,7 @@ still waiting for a test on real hardware.
   commands-by-hand way stays available.
 
 ### Added
-- **Hotspot › Guest portal: walled garden.** Hosts (`example.net` or `*.example.net`), networks and address lists
+- **Hotspot › Guest portal: walled garden.** Hosts (`example.net` or `*.example.net`), public networks (never LAN, CGNAT or the router's own addresses) and address lists
   guests reach before they log in, each added and removed through Safe apply with an exact undo. Entries made by
   hand are listed but left alone. Web UI only: an assistant over MCP can't propose them. Not yet checked on real hardware.
 - **Hotspot › Vouchers: data quota and speed limit.** A voucher batch can carry a quota (e.g. 1G, download and upload

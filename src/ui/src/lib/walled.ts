@@ -5,6 +5,10 @@ export type WgIntent = { kind: 'walled-garden'; host?: string; address?: string;
 export type WgRow = { key: string; what: string; type: 'host' | 'address' | 'list'; ours: boolean; disabled: boolean }
 
 const label = /^(?!-)[a-z0-9-]{1,63}$/
+// *.co.uk-style wildcards would cover a whole public suffix
+const suffix = new Set(['ac', 'co', 'com', 'edu', 'gov', 'go', 'ne', 'net', 'or', 'org', 'mil', 'gob', 'nic'])
+// guests must not reach the LAN side or the router before logging in (the server refuses the router's own addresses too)
+const notPublic: [number, number][] = [[0x00000000, 8], [0x0a000000, 8], [0x64400000, 10], [0x7f000000, 8], [0xa9fe0000, 16], [0xac100000, 12], [0xc0a80000, 16], [0xe0000000, 3]]
 
 /** A domain name, optionally `*.` for its subdomains, lower-cased; undefined if it isn't one. */
 export function wgHost(s: string): string | undefined {
@@ -12,7 +16,7 @@ export function wgHost(s: string): string | undefined {
   const star = t.startsWith('*.')
   const n = star ? t.slice(2) : t
   const parts = n.split('.')
-  if (!n || n.length > 253 || !parts.every((l) => label.test(l)) || (star && parts.length < 2)) return undefined
+  if (!n || n.length > 253 || !parts.every((l) => label.test(l)) || (star && (parts.length < 2 || (parts.length === 2 && suffix.has(parts[0]))))) return undefined
   return star ? `*.${n}` : n
 }
 
@@ -25,7 +29,9 @@ export function wgNet(s: string): string | undefined {
   if (o.some((x, i) => x > 255 || String(x) !== m[i + 1]) || n < 8 || n > 32) return undefined
   const a = ((o[0] << 24) | (o[1] << 16) | (o[2] << 8) | o[3]) >>> 0
   const mask = n === 32 ? 0xffffffff : (0xffffffff << (32 - n)) >>> 0
-  return (a & ~mask) >>> 0 ? undefined : `${o.join('.')}/${n}`
+  if ((a & ~mask) >>> 0) return undefined
+  const hit = notPublic.some(([r, rn]) => { const m = (0xffffffff << (32 - Math.min(n, rn))) >>> 0; return ((a & m) >>> 0) === ((r & m) >>> 0) })
+  return hit ? undefined : `${o.join('.')}/${n}`
 }
 
 /** The intent for what the user typed: a network, an address list (`list:<name>`) or a host. */
@@ -38,7 +44,7 @@ export function wgIntent(s: string): WgIntent | string {
   }
   if (/^[\d./]+$/.test(t)) {
     const a = wgNet(t)
-    return a ? { kind: 'walled-garden', address: a } : 'Use a network address of /8 or smaller, e.g. 198.51.100.0/24.'
+    return a ? { kind: 'walled-garden', address: a } : 'Use a public network address of /8 or smaller, e.g. 198.51.100.0/24 (never your LAN, private or CGNAT ranges).'
   }
   const h = wgHost(t)
   return h ? { kind: 'walled-garden', host: h } : 'Use a domain such as example.net or *.example.net (no http:// or path).'

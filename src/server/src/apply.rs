@@ -231,7 +231,7 @@ pub fn cidr(s: &str) -> Result<String, String> {
 pub fn rate(s: &str) -> Result<String, String> {
     let s = s.trim();
     let digits = s.trim_end_matches(['k', 'M', 'G']);
-    let ok = !digits.is_empty() && digits.len() <= 6 && digits.bytes().all(|b| b.is_ascii_digit()) && s.len() - digits.len() <= 1 && digits != "0";
+    let ok = !digits.is_empty() && digits.len() <= 6 && digits.bytes().all(|b| b.is_ascii_digit()) && s.len() - digits.len() <= 1 && digits.bytes().any(|b| b != b'0');
     ok.then(|| s.to_string()).ok_or_else(|| format!("invalid rate {s:?} (e.g. 10M)"))
 }
 
