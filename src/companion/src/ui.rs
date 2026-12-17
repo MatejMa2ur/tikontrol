@@ -36,13 +36,15 @@ pub struct App {
     rd_port: String,
     /// Computers were saved at start: the section starts open.
     rd_open: bool,
+    /// The computer whose Remove waits for a confirmation.
+    rd_confirm: Option<String>,
 }
 
 impl App {
     pub fn new(shared: Shared, seen: Arc<Mutex<Seen>>, tx: Sender<Cmd>, tray: TrayHandle, nearby_err: Option<String>) -> Self {
         let cfg = crate::config::load();
         let (url, rd_open) = (cfg.tikontrol_url, !cfg.remote.is_empty());
-        App { shared, seen, tx, tray, nearby_err, url, path: String::new(), offer_auto: true, copied: false, attention: false, rd_name: String::new(), rd_addr: String::new(), rd_kind: crate::remote::Kind::Rdp, rd_port: String::new(), rd_open }
+        App { shared, seen, tx, tray, nearby_err, url, path: String::new(), offer_auto: true, copied: false, attention: false, rd_name: String::new(), rd_addr: String::new(), rd_kind: crate::remote::Kind::Rdp, rd_port: String::new(), rd_open, rd_confirm: None }
     }
 }
 
@@ -364,11 +366,11 @@ impl App {
 impl App {
     /// Saved home computers, each opened in the OS's own remote desktop app over the VPN.
     fn remote_desktop(&mut self, ui: &mut Ui, st: &State) {
-        use crate::remote::{self, Kind, Reach};
+        use crate::remote::{self, Field, Kind, Reach};
         egui::CollapsingHeader::new(RichText::new("Remote desktop").strong()).id_salt("remote").default_open(self.rd_open).show(ui, |ui| {
             ui.label(RichText::new("Opens a computer at home in this computer's own remote desktop app, at home or over the VPN. Turn on Remote Desktop (Windows) or Screen Sharing (Mac) on that computer.").small().color(GREY));
             for (i, c) in st.cfg.remote.iter().enumerate() {
-                let r = remote::reach(st.remote.get(i).copied(), st.away_without_vpn());
+                let r = remote::reach(st.remote.get(i).copied(), st.home, st.vpn_up);
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&c.name).strong());
@@ -377,14 +379,33 @@ impl App {
                         pill(ui, r.text(), dot, tc);
                     });
                 });
+                // screen readers hear which computer a button is for
+                let named = |resp: egui::Response, name: String| {
+                    let enabled = resp.enabled();
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name.clone()));
+                    resp
+                };
                 ui.horizontal(|ui| {
+                    if self.rd_confirm.as_deref() == Some(c.name.as_str()) {
+                        ui.label(RichText::new(format!("Remove {}?", c.name)).color(ERR));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if named(ui.button("Keep"), format!("Keep {}", c.name)).clicked() {
+                                self.rd_confirm = None;
+                            }
+                            if named(ui.button(RichText::new("Remove").color(ERR)), format!("Yes, remove {}", c.name)).clicked() {
+                                let _ = self.tx.send(Cmd::RemoteRemove(c.name.clone()));
+                                self.rd_confirm = None;
+                            }
+                        });
+                        return;
+                    }
                     ui.label(RichText::new(format!("{} · {}", c.target(), if c.kind == Kind::Rdp { "RDP" } else { "VNC" })).color(GREY));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Remove").on_hover_text(format!("Remove {} from the list", c.name)).clicked() {
-                            let _ = self.tx.send(Cmd::RemoteRemove(c.name.clone()));
+                        if named(ui.button("Remove"), format!("Remove {}", c.name)).clicked() {
+                            self.rd_confirm = Some(c.name.clone());
                         }
-                        let open = ui.add_enabled(!st.busy, accent_button("Open")).on_hover_text(if r == Reach::VpnNeeded { "Connects the VPN first" } else { "Opens it in the remote desktop app" });
-                        if open.clicked() {
+                        let hint = match r { Reach::VpnNeeded | Reach::UnknownNetwork if st.cfg.tunnel.is_some() => "Connects the VPN first", _ => "Opens it in the remote desktop app" };
+                        if named(ui.add_enabled(!st.busy, accent_button("Open")), format!("Open {}", c.name)).on_hover_text(hint).clicked() {
                             let _ = self.tx.send(Cmd::RemoteOpen(c.name.clone()));
                         }
                     });
@@ -395,13 +416,26 @@ impl App {
             }
             ui.separator();
             ui.label(RichText::new("Add a computer").strong());
+            let checked = remote::check_new(&st.cfg.remote, &self.rd_name, &self.rd_addr, self.rd_kind, &self.rd_port);
+            // what's wrong, next to its field, once something is typed
+            let typed = !self.rd_name.trim().is_empty() || !self.rd_addr.trim().is_empty() || !self.rd_port.trim().is_empty();
+            let problem = match (&checked, typed) { (Err((f, e)), true) => Some((*f, e.clone())), _ => None };
+            let error_row = |ui: &mut Ui, field: Field| {
+                if let Some((_, e)) = problem.as_ref().filter(|(f, _)| *f == field) {
+                    ui.label("");
+                    ui.label(RichText::new(e.as_str()).color(ERR));
+                    ui.end_row();
+                }
+            };
             egui::Grid::new("rd_form").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
                 let l = ui.label("Name");
                 ui.add(egui::TextEdit::singleline(&mut self.rd_name).hint_text("Office PC").desired_width(210.0)).labelled_by(l.id);
                 ui.end_row();
+                error_row(ui, Field::Name);
                 let l = ui.label("Address");
-                ui.add(egui::TextEdit::singleline(&mut self.rd_addr).hint_text("192.168.88.20 or office-pc.lan").desired_width(210.0)).labelled_by(l.id);
+                ui.add(egui::TextEdit::singleline(&mut self.rd_addr).hint_text("192.0.2.20 or office-pc.lan").desired_width(210.0)).labelled_by(l.id);
                 ui.end_row();
+                error_row(ui, Field::Address);
                 let l = ui.label("Type");
                 egui::ComboBox::from_id_salt("rd_kind").selected_text(self.rd_kind.label()).show_ui(ui, |ui| {
                     for k in [Kind::Rdp, Kind::Vnc] {
@@ -412,18 +446,16 @@ impl App {
                 let l = ui.label("Port");
                 ui.add(egui::TextEdit::singleline(&mut self.rd_port).hint_text(self.rd_kind.default_port().to_string()).desired_width(70.0)).labelled_by(l.id);
                 ui.end_row();
+                error_row(ui, Field::Port);
             });
-            let checked = remote::check_new(&st.cfg.remote, &self.rd_name, &self.rd_addr, self.rd_kind, &self.rd_port);
+            if let Some((Field::List, e)) = &problem {
+                ui.label(RichText::new(e.as_str()).color(ERR));
+            }
             if ui.add_enabled(checked.is_ok(), egui::Button::new("Add")).clicked() {
                 let _ = self.tx.send(Cmd::RemoteAdd { name: self.rd_name.clone(), address: self.rd_addr.clone(), kind: self.rd_kind, port: self.rd_port.clone() });
                 self.rd_name.clear();
                 self.rd_addr.clear();
                 self.rd_port.clear();
-            }
-            // what's wrong, once something is typed
-            let typed = !self.rd_name.trim().is_empty() || !self.rd_addr.trim().is_empty();
-            if let (true, Err(e)) = (typed, &checked) {
-                ui.label(RichText::new(e.as_str()).color(ERR));
             }
         });
     }

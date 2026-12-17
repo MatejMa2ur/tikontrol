@@ -78,10 +78,10 @@ fn main() -> eframe::Result {
                         menu_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
                         ui::show(&menu_ctx, true);
                     }
-                    // a saved computer, looked up now (the list may have changed since the menu was built)
+                    // a saved computer, by name (the worker refuses a name no longer in the list)
                     _ => {
-                        if let Some(c) = tray::remote_index(id).and_then(|i| st.cfg.remote.get(i)) {
-                            send(worker::Cmd::RemoteOpen(c.name.clone()));
+                        if let Some(name) = tray::remote_name(id) {
+                            send(worker::Cmd::RemoteOpen(name.to_string()));
                         }
                     }
                 }

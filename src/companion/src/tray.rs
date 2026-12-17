@@ -14,12 +14,14 @@ pub const START: &str = "start";
 pub const SETTINGS: &str = "settings";
 pub const QUIT: &str = "quit";
 const STATUS: &str = "status";
-/// A remote desktop item's id is this plus its place in the list.
+/// A remote desktop item's id is this prefix plus the computer's name (names are unique in the list). The name, not
+/// its place, so a click on a menu built just before the list changed never opens a different computer; the worker
+/// looks the name up again and refuses one that is gone. No other id starts with it.
 const REMOTE: &str = "rd:";
 
-/// The place in the remote desktop list of a menu item id.
-pub fn remote_index(id: &str) -> Option<usize> {
-    id.strip_prefix(REMOTE)?.parse().ok()
+/// The computer's name in a remote desktop menu item's id.
+pub fn remote_name(id: &str) -> Option<&str> {
+    id.strip_prefix(REMOTE)
 }
 
 /// What the tray shows, taken from the worker's state.
@@ -137,8 +139,8 @@ impl Tray {
             return;
         }
         while self.remote.remove_at(0).is_some() {}
-        for (i, n) in names.iter().enumerate() {
-            let _ = self.remote.append(&MenuItem::with_id(format!("{REMOTE}{i}"), crate::remote::menu_text(n), true, None));
+        for n in names {
+            let _ = self.remote.append(&MenuItem::with_id(format!("{REMOTE}{n}"), crate::remote::menu_text(n), true, None));
         }
         match (self.remote_names.is_empty(), names.is_empty()) {
             // after "Connect VPN home": status, separator, open, toggle
@@ -195,7 +197,7 @@ pub fn on_menu(f: impl Fn(&str) + Send + Sync + 'static) {
 
 #[cfg(test)]
 mod tests {
-    use super::{remote_index, View};
+    use super::{remote_name, View};
 
     #[test]
     fn the_menu_says_where_things_stand() {
@@ -214,9 +216,9 @@ mod tests {
     }
 
     #[test]
-    fn remote_items_carry_their_place() {
-        assert_eq!(remote_index("rd:3"), Some(3));
-        assert_eq!(remote_index("rd:x"), None);
-        assert_eq!(remote_index("open"), None);
+    fn remote_items_carry_their_name() {
+        assert_eq!(remote_name("rd:Ann & Bob"), Some("Ann & Bob"));
+        assert_eq!(remote_name("rd:"), Some(""));
+        assert_eq!(remote_name("open"), None);
     }
 }
