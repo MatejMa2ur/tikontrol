@@ -26,6 +26,8 @@ fn main() {
         println!("tikontrol {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    // before any thread starts, so every thread inherits the mask and only the waiter below sees them
+    let stop = signals::block();
     let data = PathBuf::from(env("TIK_DATA").unwrap_or_else(|| "./data".into()));
     let st = store::Store::open(&data).unwrap_or_else(|e| die(&format!("cannot open {}: {e}", data.display())));
     let poll = env("TIK_POLL").and_then(|s| s.parse().ok()).unwrap_or(30u64).clamp(5, 3600);
@@ -82,6 +84,15 @@ fn main() {
         let app = app.clone();
         Arc::new(move |req| api::handle(&app, req))
     };
+    {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let sig = signals::wait(stop);
+            println!("tikontrol: signal {sig}, saving history and stopping");
+            let _store = app.shutdown();
+            std::process::exit(0)
+        });
+    }
     let mut threads = Vec::new();
     for (l, tls) in listeners {
         let h = handler.clone();
@@ -89,5 +100,65 @@ fn main() {
     }
     for t in threads {
         let _ = t.join();
+    }
+}
+
+/// Clean stop on SIGTERM (container runtimes, RouterOS `/container/stop`) and SIGINT (Ctrl-C). As PID 1 in a
+/// container tikontrol gets no default handler, so without this the runtime waits and then kills it.
+/// Blocked in every thread and taken with sigwait by one thread, so no work happens in a signal handler.
+mod signals {
+    pub type Set = [u64; 16]; // at least sizeof(sigset_t) everywhere: 128 bytes on Linux, 4 on macOS
+
+    #[cfg(unix)]
+    extern "C" {
+        fn sigemptyset(set: *mut Set) -> i32;
+        fn sigaddset(set: *mut Set, sig: i32) -> i32;
+        fn pthread_sigmask(how: i32, set: *const Set, old: *mut Set) -> i32;
+        fn sigwait(set: *const Set, sig: *mut i32) -> i32;
+        fn signal(sig: i32, handler: usize) -> usize;
+    }
+    const SIG_DFL: usize = 0;
+    #[cfg(target_os = "linux")]
+    const SIG_BLOCK: i32 = 0;
+    #[cfg(all(unix, not(target_os = "linux")))]
+    const SIG_BLOCK: i32 = 1;
+    const SIGINT: i32 = 2;
+    const SIGTERM: i32 = 15;
+
+    #[cfg(unix)]
+    pub fn block() -> Set {
+        let mut set: Set = [0; 16];
+        // SAFETY: `set` is a valid, large enough sigset_t for the duration of each call.
+        unsafe {
+            // an inherited "ignore" (a shell's background job ignores SIGINT) would discard the signal before sigwait
+            signal(SIGTERM, SIG_DFL);
+            signal(SIGINT, SIG_DFL);
+            sigemptyset(&mut set);
+            sigaddset(&mut set, SIGTERM);
+            sigaddset(&mut set, SIGINT);
+            pthread_sigmask(SIG_BLOCK, &set, std::ptr::null_mut());
+        }
+        set
+    }
+
+    /// Waits for SIGTERM or SIGINT and returns its number.
+    #[cfg(unix)]
+    pub fn wait(set: Set) -> i32 {
+        let mut sig = 0;
+        // SAFETY: `set` was filled by sigemptyset/sigaddset and `sig` is a valid out pointer.
+        while unsafe { sigwait(&set, &mut sig) } != 0 {}
+        sig
+    }
+
+    #[cfg(not(unix))]
+    pub fn block() -> Set {
+        [0; 16]
+    }
+
+    #[cfg(not(unix))]
+    pub fn wait(_: Set) -> i32 {
+        loop {
+            std::thread::park();
+        }
     }
 }

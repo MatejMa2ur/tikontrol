@@ -155,6 +155,16 @@ impl App {
         }
     }
 
+    /// Main App only, on SIGTERM/SIGINT: writes the history of every router (otherwise up to 5 minutes of it
+    /// would be lost) and returns holding the store lock, so no state save is cut off by the exit that follows.
+    pub fn shutdown(&self) -> MutexGuard<'_, Store> {
+        let sites: Vec<Arc<App>> = lock(&self.sites).values().cloned().collect();
+        for a in std::iter::once(self).chain(sites.iter().map(|a| &**a)) {
+            a.live.save(&a.history_path());
+        }
+        lock(&self.store)
+    }
+
     pub fn gone(&self) -> bool {
         self.gone.load(Ordering::Relaxed)
     }
