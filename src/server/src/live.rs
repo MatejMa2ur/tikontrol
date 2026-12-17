@@ -114,6 +114,8 @@ pub struct History {
     pub topo: VecDeque<TopoSnap>,
     /// port name -> last link state (the baseline for port events)
     pub ports: BTreeMap<String, PortState>,
+    /// radio name -> channel, width, tx power, noise and clients every 10 minutes (Time Machine, wifiwatch.rs)
+    pub radios: BTreeMap<String, VecDeque<crate::wifiwatch::RadioPoint>>,
     #[serde(skip)]
     acc: Vec<Point>,
 }
@@ -146,6 +148,7 @@ impl History {
             !q.is_empty()
         });
         self.seen.retain(|_, x| x.1 >= cutoff);
+        crate::wifiwatch::prune(&mut self.radios, cutoff);
         // keep the newest snapshot even when it is old: it is the network as it still is, and the baseline for the next diff
         let keep_last = self.topo.len().saturating_sub(1);
         let mut i = 0;
@@ -643,6 +646,7 @@ impl Live {
         if let Some(p) = ports_of(d) {
             h.port_states(t, p);
         }
+        crate::wifiwatch::record(&mut h.radios, t, crate::wifiwatch::radios_of(d));
     }
 
     /// Blocks until a frame newer than `after` exists (or the timeout passes).

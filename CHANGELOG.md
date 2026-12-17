@@ -28,6 +28,18 @@ still waiting for a test on real hardware.
 - **Safe apply:** a change that sets or removes one row by its `.id` fails (and is undone) when that row is gone.
 - **MCP:** turning DHCP Guarding off, choosing its trusted ports, turning a rule's traffic logging off, or logging an
   accept or fasttrack rule can't be proposed by an assistant.
+- **Wi-Fi: lock a client to an access point** (client drawer → Settings): the device is accepted on one interface
+  and refused on every other radio, band and virtual AP (`wifi-ap-lock` / `remove-wifi-ap-lock`, access-list entries
+  tagged `tik:aplock:<MAC>`, exact undo).
+- **Wi-Fi: WPA2/WPA3-Enterprise** (Settings → WiFi → WPA-Enterprise): 802.1X logins checked by a RADIUS server, which
+  can also hand out the VLAN (`wifi-enterprise`, High risk, both Wi-Fi packages; legacy wireless is WPA2-Enterprise
+  only). The RADIUS shared secret goes to the router once: masked in the review, never stored, logged or put in the
+  revert job, and an assistant can't propose it over MCP. `remove-wifi-enterprise` goes back to the stored password.
+- **Rogue AP watch** (Radios, Alarm Manager `rogueAp`): warns about an unknown access point with your Wi-Fi name or
+  one using your radio's address. tikontrol only looks at scans: the neighbour scan you run by hand, or an opt-in
+  background scan (off by default; read-write mode with a stored writer), with a list of your own other APs to ignore.
+- **Time Machine for Wi-Fi radios** (Radios): each radio's channel, width, transmit power, noise floor and clients
+  every 10 minutes for up to 7 days, with a time slider and the latest channel changes (`GET /api/v1/history/radios`).
 
 - **Routing:** NAT rules section: every `/ip/firewall/nat` rule in order, plus Safe-apply source NAT per network
   (`source-nat`), 1:1 NAT (`one-to-one-nat`, High risk) and NAT loopback for tikontrol port forwards (`hairpin-nat`,

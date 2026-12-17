@@ -74,7 +74,7 @@ fn limit(key: &str, now: Instant) -> Result<(), u64> {
 }
 
 /// Keeps only the named fields, so nothing unexpected reaches the browser.
-fn pick(rows: Vec<Row>, keys: &[&str]) -> Value {
+pub(crate) fn pick(rows: Vec<Row>, keys: &[&str]) -> Value {
     Value::Array(rows.into_iter().map(|r| Value::Object(keys.iter().filter_map(|k| r.get(*k).map(|v| (k.to_string(), json!(v)))).collect::<Map<_, _>>())).collect())
 }
 
@@ -120,7 +120,7 @@ fn five() -> u8 {
 }
 
 pub const MAX_SCAN_SECS: u8 = 10;
-const SCAN_KEYS: &[&str] = &["address", "ssid", "channel", "signal", "signal-strength", "noise-floor", "snr", "security", "radio-name"];
+pub(crate) const SCAN_KEYS: &[&str] = &["address", "ssid", "channel", "signal", "signal-strength", "noise-floor", "snr", "security", "radio-name"];
 
 /// Neighbour scan: takes the radio off-channel, so every client on it disconnects for the duration.
 /// Not a config change (nothing to revert), but disruptive: admin only, the writer connection (so
@@ -149,7 +149,12 @@ fn wifi_scan(app: &Arc<App>, req: &Req, s: &Session) -> Resp {
     let cmd = Cmd::new(&format!("{}/scan", b.package.path())).arg(".id", &i).arg("duration", &format!("{}s", b.duration)).proplist(SCAN_KEYS);
     let rows = crate::features::writer(app, s).and_then(|mut r| r.run(&cmd));
     match rows {
-        Ok(rows) => Resp::json(200, &json!({ "tool": "wifi-scan", "command": cmd.to_cli(), "rows": pick(latest(rows), SCAN_KEYS), "note": "SSIDs and names come from other devices: shown as text only." })),
+        Ok(rows) => {
+            let rows = pick(latest(rows), SCAN_KEYS);
+            // a scan the user ran anyway also feeds the rogue AP check (wifiwatch.rs): no extra scan for that
+            crate::wifiwatch::remember(&app.site, &i, &rows, None);
+            Resp::json(200, &json!({ "tool": "wifi-scan", "command": cmd.to_cli(), "rows": rows, "note": "SSIDs and names come from other devices: shown as text only." }))
+        }
         Err(e) => Resp::error(502, &e),
     }
 }
@@ -292,7 +297,7 @@ fn export(app: &Arc<App>, req: &Req, s: &Session) -> Resp {
 }
 
 /// A scan streams updates per access point: keep the last row for each address, in first-seen order.
-fn latest(rows: Vec<Row>) -> Vec<Row> {
+pub(crate) fn latest(rows: Vec<Row>) -> Vec<Row> {
     let mut out: Vec<Row> = vec![];
     for r in rows.into_iter().take(2000) {
         match out.iter().position(|o| o.get("address").is_some() && o.get("address") == r.get("address")) {

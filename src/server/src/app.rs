@@ -132,6 +132,7 @@ impl App {
         self.spawn_poller(self.every);
         crate::live::spawn(self.clone(), self.history_path());
         crate::alerts::spawn(self.clone(), Duration::from_secs(30));
+        crate::wifiwatch::spawn(self.clone());
     }
 
     /// Main App only: starts an App (and its threads) for every extra router in the store.
@@ -273,6 +274,11 @@ impl App {
                     if let (Some(lat), Some(o)) = (s.data.as_ref().and_then(|d| d.get("latency")), data.as_object_mut()) {
                         o.insert("latency".into(), lat.clone());
                     }
+                }
+                // the newest Wi-Fi scan, for the rogue AP check (wifiwatch.rs)
+                if let Some(o) = data.as_object_mut() {
+                    let cfg = lock(&self.store).state.rogue.get(&self.site).cloned();
+                    crate::wifiwatch::attach(&self.site, cfg.as_ref(), o);
                 }
                 if let Some(lat) = data.get("latency").and_then(Value::as_object) {
                     let worst = lat.values().filter_map(|v| v["ms"].as_f64()).fold(0.0, f64::max);

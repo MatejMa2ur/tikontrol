@@ -30,7 +30,7 @@ const MAX_VPN_EVENTS: usize = 10;
 /// sign-in addresses remembered per user, and users remembered, for "admin sign-in from a new address"
 const MAX_ADDRS_PER_USER: usize = 20;
 const MAX_LOGIN_USERS: usize = 100;
-const NO_THRESHOLD: &[&str] = &["wanDown", "unreachable", "newClient", "updateAvailable", "insecureService", "rogueDhcp", "ipConflict", "loopDetected", "poeFault", "vpnSession", "adminNewAddress", "stpChange"];
+const NO_THRESHOLD: &[&str] = &["wanDown", "unreachable", "newClient", "updateAvailable", "insecureService", "rogueDhcp", "ipConflict", "loopDetected", "poeFault", "vpnSession", "adminNewAddress", "stpChange", "rogueAp"];
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
@@ -72,6 +72,7 @@ pub struct Rules {
     pub vpn_session: Rule,
     pub admin_new_address: Rule,
     pub stp_change: Rule,
+    pub rogue_ap: Rule,
 }
 
 impl Default for Rules {
@@ -92,6 +93,7 @@ impl Default for Rules {
             vpn_session: rule(true, Info, None),
             admin_new_address: rule(true, Warning, None),
             stp_change: rule(true, Warning, None),
+            rogue_ap: rule(true, Warning, None),
         }
     }
 }
@@ -113,6 +115,7 @@ impl Rules {
             "vpnSession" => &self.vpn_session,
             "adminNewAddress" => &self.admin_new_address,
             "stpChange" => &self.stp_change,
+            "rogueAp" => &self.rogue_ap,
             _ => return None,
         })
     }
@@ -430,6 +433,13 @@ pub fn conditions(r: &Rules, i: &Inputs) -> (Vec<Cond>, BTreeSet<&'static str>) 
             for (p, st) in found.into_iter().filter(|_| r.poe_fault.enabled) {
                 let (p, st) = (clean(&p, 64), clean(&st, 32));
                 c(format!("poeFault:{p}"), "poeFault", format!("PoE fault on {p}: {st}"));
+            }
+        }
+        // only when a Wi-Fi scan ran (wifiwatch.rs): tikontrol never scans unless the admin turned it on
+        if let Some(found) = crate::wifiwatch::rogue_aps(s) {
+            evaluated.insert("rogueAp");
+            for x in found.into_iter().filter(|_| r.rogue_ap.enabled) {
+                c(format!("rogueAp:{}", x.bssid), "rogueAp", x.text());
             }
         }
         if r.insecure_service.enabled {
