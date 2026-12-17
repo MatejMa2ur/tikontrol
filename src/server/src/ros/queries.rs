@@ -142,7 +142,7 @@ const QUERIES: &[Q] = &[
     // never the RADIUS secret
     q("radius", "/radius/print", &["address", "service", "comment", "disabled"]).arrays(&["service"]),
     one("discovery", "/ip/neighbor/discovery-settings/print", &["discover-interface-list", "protocol", "lldp-med-net-policy-vlan"]).arrays(&["protocol"]),
-    q("bridgeVlans", "/interface/bridge/vlan/print", &["bridge", "vlan-ids", "tagged", "untagged"]).arrays(&["vlan-ids", "tagged", "untagged"]),
+    q("bridgeVlans", "/interface/bridge/vlan/print", &["bridge", "vlan-ids", "tagged", "untagged", "current-tagged", "current-untagged", "disabled", "dynamic"]).arrays(&["vlan-ids", "tagged", "untagged", "current-tagged", "current-untagged"]),
     q("listMembers", "/interface/list/member/print", &["list", "interface", "comment"]),
     q("netwatch", "/tool/netwatch/print", &["host", "status", "since", "interval", "type", "port", "loss-percent", "rtt-avg", "tcp-conn-time", "thr-loss-percent", "thr-avg", "thr-tcp-conn-time", "disabled", "comment"]),
     q("loggingRules", "/system/logging/print", &["topics", "action", "disabled"]).arrays(&["topics"]),

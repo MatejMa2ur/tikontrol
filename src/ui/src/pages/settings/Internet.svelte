@@ -90,7 +90,7 @@
     <span class="muted">Public IP</span><span class="mono">{internet.publicIp ?? '—'}</span>
     <span class="muted">Now</span><span><span class="down">↓ {bps(internet.rx)}</span> <span class="up">↑ {bps(internet.tx)}</span></span>
   </div>
-  <div class="pmap"><PortMap mini highlight={ports.filter((p) => p.wan).map((p) => p.name)} caption="Internet (WAN) port" /></div>
+  <div class="pmap"><PortMap mini wan caption="Internet (WAN) port" /></div>
   {#if internet.doubleNat}<div class="warnbox small"><Icon name="alert" size={14} /> Double NAT: the upstream device at {internet.gateway} also does NAT. Put it in bridge mode for working port forwards.</div>{/if}
   <Field label="VLAN tag" help="Some ISPs need a tagged WAN. Add the VLAN first, then set the connection type on it.">
     <input type="number" min="1" max="4094" bind:value={wan.vlan} placeholder="none" />

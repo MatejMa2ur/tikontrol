@@ -40,6 +40,9 @@ still waiting for a test on real hardware.
   neighbour panels, Networks (new "Ports by VLAN"), Internet and the Topology router node: coloured by link speed,
   native VLAN (tagged VLANs as dots) or PoE, with the page's port highlighted and a keyboard-usable port strip that
   opens a detail panel (comment, speed, PoE, PVID and tagged VLANs, learned clients, neighbour, traffic). Read-only.
+  Every port has a text badge next to its colour; WAN ports are found through PPPoE, VLAN and bond WANs (else the
+  default route or the WAN list); bond slaves show their bond's VLANs; a bridge with VLAN filtering off is flagged
+  "not enforced". The bridge VLAN read now includes `current-tagged`, `current-untagged`, `disabled` and `dynamic`.
 - **Companion:** the release can sign and notarise the macOS app with a Developer ID, and sign the Windows app
   through SignPath Foundation's free open-source signing, each when its optional secrets are set
   (docs/RELEASING.md, docs/CODE_SIGNING.md); without them the builds stay unsigned as before.
