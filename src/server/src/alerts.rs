@@ -10,6 +10,7 @@
 use crate::api::body;
 use crate::app::{lock, now, App};
 use crate::auth::Session;
+use crate::detect;
 use crate::http::{Req, Resp};
 use crate::outbound::{self, parse_url};
 use crate::store::{Role, Sealer};
@@ -24,6 +25,12 @@ pub const MAX_HISTORY: usize = 500;
 /// at most this many "new client" alerts per tick, so a flood of MACs can't flood a channel
 const MAX_NEW_CLIENTS: usize = 10;
 const INSECURE: &[&str] = &["telnet", "ftp", "www"];
+/// at most this many VPN connect/disconnect alerts per tick
+const MAX_VPN_EVENTS: usize = 10;
+/// sign-in addresses remembered per user, and users remembered, for "admin sign-in from a new address"
+const MAX_ADDRS_PER_USER: usize = 20;
+const MAX_LOGIN_USERS: usize = 100;
+const NO_THRESHOLD: &[&str] = &["wanDown", "unreachable", "newClient", "updateAvailable", "insecureService", "rogueDhcp", "ipConflict", "loopDetected", "poeFault", "vpnSession", "adminNewAddress"];
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
@@ -58,6 +65,12 @@ pub struct Rules {
     pub memory_high: Rule,
     pub update_available: Rule,
     pub insecure_service: Rule,
+    pub rogue_dhcp: Rule,
+    pub ip_conflict: Rule,
+    pub loop_detected: Rule,
+    pub poe_fault: Rule,
+    pub vpn_session: Rule,
+    pub admin_new_address: Rule,
 }
 
 impl Default for Rules {
@@ -71,6 +84,12 @@ impl Default for Rules {
             memory_high: rule(true, Warning, Some(90.0)),
             update_available: rule(true, Info, None),
             insecure_service: rule(true, Warning, None),
+            rogue_dhcp: rule(true, Critical, None),
+            ip_conflict: rule(true, Warning, None),
+            loop_detected: rule(true, Critical, None),
+            poe_fault: rule(true, Warning, None),
+            vpn_session: rule(true, Info, None),
+            admin_new_address: rule(true, Warning, None),
         }
     }
 }
@@ -85,6 +104,12 @@ impl Rules {
             "memoryHigh" => &self.memory_high,
             "updateAvailable" => &self.update_available,
             "insecureService" => &self.insecure_service,
+            "rogueDhcp" => &self.rogue_dhcp,
+            "ipConflict" => &self.ip_conflict,
+            "loopDetected" => &self.loop_detected,
+            "poeFault" => &self.poe_fault,
+            "vpnSession" => &self.vpn_session,
+            "adminNewAddress" => &self.admin_new_address,
             _ => return None,
         })
     }
@@ -95,7 +120,8 @@ impl Rules {
                 return Err(format!("{id}: threshold must be a percentage from 1 to 100"));
             }
         }
-        for (id, r) in [("wanDown", &self.wan_down), ("unreachable", &self.unreachable), ("newClient", &self.new_client), ("updateAvailable", &self.update_available), ("insecureService", &self.insecure_service)] {
+        for id in NO_THRESHOLD {
+            let r = self.get(id).ok_or("unknown rule")?;
             if r.threshold.is_some() {
                 return Err(format!("{id} has no threshold"));
             }
@@ -250,6 +276,11 @@ pub struct Alerts {
     pub next_id: u64,
     /// newest first-seen time already checked for the "new client" rule (0 = not started)
     pub seen_until: u64,
+    /// VPN sessions connected at the last tick (key -> label); None until the first baseline
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vpn: Option<BTreeMap<String, String>>,
+    /// tikontrol sign-in addresses seen per user, oldest first
+    pub logins: BTreeMap<String, Vec<String>>,
 }
 
 /// Older state files have `"alerts": null`; read that (or anything unreadable) as the defaults.
@@ -329,11 +360,37 @@ pub fn conditions(r: &Rules, i: &Inputs) -> (Vec<Cond>, BTreeSet<&'static str>) 
             }
         }
         if r.update_available.enabled {
-            let u = &s["update"];
-            let (inst, latest) = (u["installed-version"].as_str().unwrap_or(""), u["latest-version"].as_str().unwrap_or(""));
-            if !latest.is_empty() && !inst.is_empty() && inst != latest {
-                let (inst, latest) = (clean(inst, 32), clean(latest, 32));
-                c(format!("updateAvailable:{latest}"), "updateAvailable", format!("RouterOS {latest} is available (installed {inst})"));
+            for (k, text) in detect::updates(s) {
+                c(format!("updateAvailable:{}", clean(&k, 48)), "updateAvailable", clean(&text, 200));
+            }
+        }
+        // detectors over data that may be missing (older RouterOS, no PoE, query failed): a rule whose
+        // data wasn't read is not evaluated, so its alerts neither fire nor clear
+        if let Some(found) = detect::rogue_dhcp(s) {
+            evaluated.insert("rogueDhcp");
+            for (ifn, m) in found.into_iter().filter(|_| r.rogue_dhcp.enabled).take(MAX_NEW_CLIENTS) {
+                let (ifn, m) = (clean(&ifn, 64), clean(&m, 17));
+                c(format!("rogueDhcp:{ifn}/{m}"), "rogueDhcp", format!("Unknown DHCP server {m} answered on {ifn}"));
+            }
+        }
+        if let Some(found) = detect::ip_conflicts(s) {
+            evaluated.insert("ipConflict");
+            for (ip, text) in found.into_iter().filter(|_| r.ip_conflict.enabled).take(MAX_NEW_CLIENTS) {
+                c(format!("ipConflict:{}", clean(&ip, 15)), "ipConflict", format!("IP conflict: {}", clean(&text, 200)));
+            }
+        }
+        if let Some(found) = detect::loops(s) {
+            evaluated.insert("loopDetected");
+            for p in found.into_iter().filter(|_| r.loop_detected.enabled) {
+                let p = clean(&p, 64);
+                c(format!("loopDetected:{p}"), "loopDetected", format!("Loop detected: loop protection turned off port {p}"));
+            }
+        }
+        if let Some(found) = detect::poe_faults(s) {
+            evaluated.insert("poeFault");
+            for (p, st) in found.into_iter().filter(|_| r.poe_fault.enabled) {
+                let (p, st) = (clean(&p, 64), clean(&st, 32));
+                c(format!("poeFault:{p}"), "poeFault", format!("PoE fault on {p}: {st}"));
             }
         }
         if r.insecure_service.enabled {
@@ -402,6 +459,66 @@ impl Alerts {
         }
         changed |= !fired.is_empty();
         (fired, changed)
+    }
+
+    /// VPN sessions that connected or disconnected since the last tick, as one-shot alerts. The first
+    /// call only takes a baseline; it keeps tracking while the rule is off, so turning it on doesn't flood.
+    pub fn vpn_step(&mut self, t: u64, now: BTreeMap<String, String>) -> (Vec<u64>, bool) {
+        let now: BTreeMap<String, String> = now.into_iter().take(MAX_HISTORY).map(|(k, v)| (clean(&k, 200), clean(&v, 120))).collect();
+        let Some(before) = self.vpn.take() else {
+            self.vpn = Some(now);
+            return (vec![], true);
+        };
+        let changed = before != now;
+        let (up, down) = detect::vpn_changes(&before, &now);
+        self.vpn = Some(now);
+        let mut fired = vec![];
+        if self.rules.vpn_session.enabled {
+            let events = up.into_iter().map(|l| format!("VPN connected: {l}")).chain(down.into_iter().map(|l| format!("VPN disconnected: {l}")));
+            for text in events.take(MAX_VPN_EVENTS) {
+                fired.push(self.record(t, "vpnSession", text, None, Some(t)));
+            }
+        }
+        (fired, changed)
+    }
+
+    /// A successful tikontrol sign-in. Alerts when a user who has signed in before comes from an
+    /// address not seen for them; a user's first sign-in only remembers the address.
+    pub fn sign_in(&mut self, t: u64, user: &str, addr: &str) -> Option<u64> {
+        let (user, addr) = (clean(user, 64), clean(addr, 64));
+        if !self.logins.contains_key(&user) {
+            if self.logins.len() >= MAX_LOGIN_USERS {
+                let oldest = self.logins.keys().next().cloned().unwrap_or_default();
+                self.logins.remove(&oldest);
+            }
+            self.logins.insert(user, vec![addr]);
+            return None;
+        }
+        let known = self.logins.get_mut(&user)?;
+        if let Some(i) = known.iter().position(|a| *a == addr) {
+            let a = known.remove(i);
+            known.push(a); // most recent last, so the oldest ages out first
+            return None;
+        }
+        known.push(addr.clone());
+        if known.len() > MAX_ADDRS_PER_USER {
+            known.remove(0);
+        }
+        self.rules.admin_new_address.enabled.then(|| self.record(t, "adminNewAddress", format!("{user} signed in to tikontrol from a new address {addr}"), None, Some(t)))
+    }
+}
+
+/// Records a successful sign-in (api.rs) and notifies in the background, so the login isn't held up.
+pub fn sign_in(app: &Arc<App>, user: &str, addr: std::net::IpAddr) {
+    let id = {
+        let mut st = lock(&app.store);
+        let id = st.state.alerts.sign_in(now(), user, &addr.to_string());
+        let _ = st.save();
+        id
+    };
+    if let Some(id) = id {
+        let app = app.clone();
+        std::thread::spawn(move || notify(&app, &[id]));
     }
 }
 
@@ -559,7 +676,12 @@ pub fn tick(app: &App) {
     let inputs = Inputs { snap: data.as_deref(), error: error.as_deref(), wan_up, cpu_avg, new_clients };
     let mut st = lock(&app.store);
     let (conds, evaluated) = conditions(&st.state.alerts.rules, &inputs);
-    let (fired, changed) = st.state.alerts.step(t, conds, &evaluated, &inputs.new_clients);
+    let (mut fired, mut changed) = st.state.alerts.step(t, conds, &evaluated, &inputs.new_clients);
+    if let Some(v) = inputs.snap.filter(|_| inputs.error.is_none()).and_then(detect::vpn_sessions) {
+        let (f, c) = st.state.alerts.vpn_step(t, v);
+        fired.extend(f);
+        changed |= c;
+    }
     if changed {
         let _ = st.save();
     }
@@ -964,6 +1086,90 @@ mod tests {
         assert!(a.active.is_empty());
         assert_eq!(a.step(250, wan(), &all, &[]).0.len(), 1);
         assert_eq!(a.history.len(), 2);
+    }
+
+    #[test]
+    fn detector_rules_fire_and_are_only_evaluated_when_their_data_was_read() {
+        let r = Rules::default();
+        let mut s = sample();
+        let (_, ev) = conditions(&r, &Inputs { snap: Some(&s), ..Default::default() });
+        for id in ["rogueDhcp", "ipConflict", "loopDetected", "poeFault"] {
+            assert!(!ev.contains(id), "{id}: no data, keeps its state");
+        }
+        s["dhcpAlerts"] = json!([{ "interface": "bridge", "valid-server": ["02:00:00:00:00:01"], "unknown-server": ["02:00:00:00:00:66"] }]);
+        s["arp"] = json!([{ "address": "192.0.2.9", "mac-address": "02:00:00:00:00:07", "status": "reachable" }]);
+        s["leases"] = json!([{ "address": "192.0.2.9", "mac-address": "02:00:00:00:00:08", "status": "bound" }]);
+        s["ethernet"] = json!([{ "name": "ether3", "loop-protect-status": "disable" }]);
+        s["poeMon"] = json!([{ "name": "ether4", "poe-out-status": "short-circuit" }]);
+        s["routerboard"] = json!({ "current-firmware": "7.19", "upgrade-firmware": "7.20" });
+        let (c, ev) = conditions(&r, &Inputs { snap: Some(&s), ..Default::default() });
+        assert_eq!(keys(&c), ["updateAvailable:firmware:7.20", "rogueDhcp:bridge/02:00:00:00:00:66", "ipConflict:192.0.2.9", "loopDetected:ether3", "poeFault:ether4"]);
+        assert!(["rogueDhcp", "ipConflict", "loopDetected", "poeFault"].iter().all(|id| ev.contains(id)));
+        let mut off = r.clone();
+        off.rogue_dhcp.enabled = false;
+        off.poe_fault.enabled = false;
+        let (c, ev) = conditions(&off, &Inputs { snap: Some(&s), ..Default::default() });
+        assert_eq!(keys(&c).len(), 3);
+        assert!(ev.contains("rogueDhcp"), "a disabled rule clears its alerts");
+        assert!(off.validate().is_ok());
+        off.vpn_session.threshold = Some(5.0);
+        assert!(off.validate().unwrap_err().contains("vpnSession"));
+        // rules saved by an older version load with the new rules at their defaults
+        let old: Rules = serde_json::from_str(r#"{"wanDown":{"enabled":false,"severity":"info"}}"#).unwrap();
+        assert!(!old.wan_down.enabled && old.rogue_dhcp.enabled && old.rogue_dhcp.severity == Severity::Critical);
+    }
+
+    #[test]
+    fn vpn_sessions_baseline_then_connect_and_disconnect() {
+        let mut a = Alerts::default();
+        let m = |v: &[(&str, &str)]| v.iter().map(|(k, l)| (k.to_string(), l.to_string())).collect::<BTreeMap<_, _>>();
+        assert_eq!(a.vpn_step(10, m(&[("ppp:l2tp:alice", "alice (l2tp)")])), (vec![], true), "first run: baseline only");
+        assert!(a.history.is_empty());
+        assert_eq!(a.vpn_step(40, m(&[("ppp:l2tp:alice", "alice (l2tp)")])), (vec![], false));
+        let (f, _) = a.vpn_step(70, m(&[("wg:wg0:AAAA", "phone (WireGuard wg0)")]));
+        assert_eq!(f.len(), 2);
+        let texts: Vec<&str> = a.history.iter().map(|x| x.text.as_str()).collect();
+        assert_eq!(texts, ["VPN connected: phone (WireGuard wg0)", "VPN disconnected: alice (l2tp)"]);
+        assert!(a.history.iter().all(|x| x.rule == "vpnSession" && x.severity == Severity::Info && x.cleared == Some(70)));
+        // off: still tracked, so turning it back on doesn't replay
+        a.rules.vpn_session.enabled = false;
+        assert!(a.vpn_step(100, m(&[])).0.is_empty());
+        a.rules.vpn_session.enabled = true;
+        assert!(a.vpn_step(130, m(&[])).0.is_empty());
+    }
+
+    #[test]
+    fn sign_in_from_a_new_address() {
+        let mut a = Alerts::default();
+        assert_eq!(a.sign_in(10, "admin", "192.0.2.50"), None, "first sign-in only remembers");
+        assert_eq!(a.sign_in(20, "admin", "192.0.2.50"), None);
+        let id = a.sign_in(30, "admin", "198.51.100.7").unwrap();
+        let al = a.history.iter().find(|x| x.id == id).unwrap();
+        assert_eq!((al.rule.as_str(), al.severity), ("adminNewAddress", Severity::Warning));
+        assert!(al.text.contains("admin") && al.text.contains("198.51.100.7"));
+        assert_eq!(a.sign_in(40, "admin", "198.51.100.7"), None, "known now");
+        assert_eq!(a.sign_in(50, "viewer\u{7}", "198.51.100.7"), None, "another user's first sign-in");
+        assert!(a.logins.contains_key("viewer"), "control characters stripped");
+        for i in 0..30 {
+            a.sign_in(60 + i, "admin", &format!("203.0.113.{i}"));
+        }
+        assert_eq!(a.logins["admin"].len(), MAX_ADDRS_PER_USER);
+        a.rules.admin_new_address.enabled = false;
+        assert_eq!(a.sign_in(100, "admin", "192.0.2.99"), None);
+    }
+
+    #[test]
+    fn signing_in_through_the_api_records_the_address() {
+        let app = new_app();
+        admin_session(&app);
+        assert_eq!(handle(&app, req("POST", "/api/v1/login", r#"{"name":"admin","password":"a long admin password"}"#)).status, 200);
+        assert_eq!(lock(&app.store).state.alerts.logins["admin"], ["192.0.2.50"]);
+        assert!(lock(&app.store).state.alerts.history.is_empty());
+        let mut r = req("POST", "/api/v1/login", r#"{"name":"admin","password":"a long admin password"}"#);
+        r.peer = Some("198.51.100.20".parse().unwrap());
+        assert_eq!(handle(&app, r).status, 200);
+        let st = lock(&app.store);
+        assert!(st.state.alerts.history.iter().any(|a| a.rule == "adminNewAddress" && a.text.contains("198.51.100.20")));
     }
 
     #[test]

@@ -435,7 +435,7 @@ fn who(name: &str) -> String {
     name.chars().filter(|c| !c.is_control()).take(64).collect()
 }
 
-fn login(app: &App, req: &Req) -> Resp {
+fn login(app: &Arc<App>, req: &Req) -> Resp {
     let b: Login = match body(req) {
         Ok(b) => b,
         Err(r) => return r,
@@ -452,6 +452,7 @@ fn login(app: &App, req: &Req) -> Resp {
         }
         lock(&app.limiter).success(ip);
         admin_event(app, "info", format!("{} signed in (tikontrol account) from {ip}", who(&a.name)));
+        crate::alerts::sign_in(app, &a.name, ip);
         if a.role == Role::Admin && app.claim().is_err() {
             return Resp::error(500, "could not save state");
         }
@@ -463,6 +464,7 @@ fn login(app: &App, req: &Req) -> Resp {
         if let Some((role, ros)) = router_login(app, &b.name, &b.password) {
             lock(&app.limiter).success(ip);
             admin_event(app, "info", format!("{} signed in (MikroTik account) from {ip}", who(&b.name)));
+            crate::alerts::sign_in(app, &b.name, ip);
             if role == Role::Admin && app.claim().is_err() {
                 return Resp::error(500, "could not save state");
             }

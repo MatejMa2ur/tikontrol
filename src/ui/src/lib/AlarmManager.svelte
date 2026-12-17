@@ -31,8 +31,14 @@
     newClient: 'New client joins the network',
     cpuHigh: 'CPU load above threshold (5-minute average)',
     memoryHigh: 'Memory use above threshold',
-    updateAvailable: 'RouterOS update available',
+    updateAvailable: 'RouterOS or RouterBOOT firmware update available (never checks online itself)',
     insecureService: 'Insecure service enabled (telnet, ftp, www)',
+    rogueDhcp: 'Unknown DHCP server on a network (needs the DHCP alert, Settings → Networks)',
+    ipConflict: 'IP conflict: one address on two devices, or a fixed address inside the DHCP pool',
+    loopDetected: 'Loop detected: loop protection turned a port off',
+    poeFault: 'PoE fault: short circuit, overload or bad voltage on a port',
+    vpnSession: 'VPN user connected or disconnected (PPP and WireGuard)',
+    adminNewAddress: 'Sign-in to tikontrol from a new address',
   }
   const order = Object.keys(labels)
   const hours = Array.from({ length: 24 }, (_, h) => h)

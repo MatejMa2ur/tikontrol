@@ -24,6 +24,9 @@
   const v6srv: any[] = raw.ipv6DhcpServers ?? []
   const fw: any[] = raw.filter ?? []
   const relays: any[] = raw.dhcpRelays ?? []
+  // rogue DHCP detection (read-only); undefined when this RouterOS or the reader can't read the alert table
+  const dhcpAlerts: any[] | undefined = raw.dhcpAlerts
+  const macList = (v: unknown): string[] => (Array.isArray(v) ? v : String(v ?? '').split(',')).map((x) => String(x).trim()).filter(Boolean)
   const ntpOn = raw.ntpServer?.enabled === true || raw.ntpServer?.enabled === 'true'
   const ntpSupported = !!raw.ntpServer && Object.keys(raw.ntpServer).length > 0
   let ntpDhcp = $state(true)
@@ -55,6 +58,8 @@
     // internet off: our own rule, or the one a network created without internet carries in its tik:net tag
     const wanDrop = fw.filter((r) => r.chain === 'forward' && r['in-interface'] === a.interface && r['out-interface-list'] === 'WAN' && r.action === 'drop')
     const relay = relays.find((x) => x.interface === a.interface)
+    const alert = dhcpAlerts?.find((x) => x.interface === a.interface)
+    const valid = macList(alert?.['valid-server']).map((m) => m.toUpperCase())
     return {
       name: a.interface === 'bridge' ? 'Default' : tikName || a.interface, iface: a.interface, vlan: v ? String(v['vlan-id']) : '—', tikName,
       subnet: net?.address ?? a.address, gateway: gw, dhcp: srv ? ranges.join(', ') : 'Off', lease: String(srv?.['lease-time'] ?? ''),
@@ -66,6 +71,8 @@
       noWanWhy: wanDrop.some((r) => r.comment === `tik:nowan:${a.interface}`) ? '' : wanDrop.some((r) => String(r.comment ?? '').startsWith('tik:net:')) ? 'Off since the network was created; remove and create it again to change that' : wanDrop.length ? 'Off by a firewall rule made outside tikontrol' : '',
       conflict: srv?.['conflict-detection'] === true || srv?.['conflict-detection'] === 'true',
       relay: relay ? String(relay['dhcp-server'] ?? '') : '', relayTik: relay?.comment === `tik:relay:${a.interface}`,
+      alertOn: !!alert && alert.disabled !== true && alert.disabled !== 'true', alertTik: alert?.comment === `tik:dhcp-alert:${a.interface}`,
+      rogue: macList(alert?.['unknown-server']).filter((m) => !valid.includes(m.toUpperCase())),
     }
   })
   type Net = (typeof existing)[number]
@@ -77,6 +84,7 @@
   const setInternet = (e: Net, on: boolean) => review(`Internet ${on ? 'on' : 'off'} for ${e.name}`, [on ? `/ip/firewall/filter/remove [find comment="tik:nowan:${e.iface}"]` : `/ip/firewall/filter/add chain=forward in-interface=${e.iface} out-interface-list=WAN connection-state=new action=drop place-before=(first forward rule) comment=tik:nowan:${e.iface}`], { kind: 'set-internet-access', interface: e.iface, enabled: on })
   const setConflict = (e: Net, on: boolean) => review(`Conflict detection ${on ? 'on' : 'off'} on ${e.server}`, [`/ip/dhcp-server/set [find name="${e.server}"] conflict-detection=${on ? 'yes' : 'no'}`], { kind: 'set-dhcp-conflict-detection', server: e.server, enabled: on })
   const addRelay = (e: Net) => review(`DHCP relay on ${e.iface} to ${relayTo.trim()}`, [`/ip/dhcp-relay/add name=tik-relay-${e.iface} interface=${e.iface} dhcp-server=${relayTo.trim()} local-address=${e.gateway} comment=tik:relay:${e.iface}`], { kind: 'dhcp-relay', interface: e.iface, server: relayTo.trim() })
+  const setDhcpAlert = (e: Net, on: boolean) => review(`Rogue DHCP alert ${on ? 'on' : 'off'} on ${e.iface}`, [on ? `/ip/dhcp-server/alert/add interface=${e.iface} valid-server=(this router's MAC on ${e.iface}) disabled=no comment=tik:dhcp-alert:${e.iface}` : `/ip/dhcp-server/alert/remove [find comment="tik:dhcp-alert:${e.iface}"]`], { kind: 'dhcp-alert', interface: e.iface, enabled: on })
   const dropRelay = (e: Net) => review(`Remove DHCP relay on ${e.iface}`, [`/ip/dhcp-relay/remove [find comment="tik:relay:${e.iface}"]`], { kind: 'remove-dhcp-relay', interface: e.iface })
   const setNtp = (on: boolean) => review(on ? 'NTP server on' : 'NTP server off', [`/system/ntp/server/set enabled=${on ? 'yes' : 'no'}`, ...(on && ntpDhcp ? ['# and each DHCP network without an NTP server hands out its gateway'] : [])], { kind: 'ntp-server', enabled: on, dhcp: on && ntpDhcp })
 
@@ -357,6 +365,14 @@
     </Field>
     <Field label="Conflict detection" help="Pings an address before handing it out and skips it when something answers" na={ed.server ? undefined : 'No DHCP server on this network'}>
       {#if ed.server}<span class="pill" class:ok={ed.conflict}>{ed.conflict ? 'On' : 'Off'}</span><button class="btn small" onclick={() => { setConflict(ed!, !ed!.conflict); ed = null }}>{ed.conflict ? 'Turn off' : 'Turn on'}</button>{/if}
+    </Field>
+    <Field label="Rogue DHCP alert" help="The router reports DHCP servers other than itself on this network (Alarm Manager raises an alert). Detection only" na={dhcpAlerts === undefined ? 'Not readable on this router' : ed.server ? undefined : 'No DHCP server on this network'}>
+      {#if dhcpAlerts !== undefined && ed.server}
+        <span class="pill" class:ok={ed.alertOn && !ed.rogue.length} class:bad={ed.rogue.length > 0}>{ed.rogue.length ? `${ed.rogue.length} unknown server${ed.rogue.length > 1 ? 's' : ''}` : ed.alertOn ? 'On' : 'Off'}</span>
+        {#if ed.rogue.length}<span class="mono small">{ed.rogue.join(', ')}</span>{/if}
+        {#if !ed.alertOn && !ed.alertTik}<button class="btn small" onclick={() => { setDhcpAlert(ed!, true); ed = null }}>Turn on</button>
+        {:else if ed.alertTik}<button class="btn small" onclick={() => { setDhcpAlert(ed!, false); ed = null }}>Turn off</button>{/if}
+      {/if}
     </Field>
     <Field label="DHCP relay" help="Forwards DHCP to a server elsewhere; the router is the relay agent" na={ed.server ? 'This router serves DHCP here' : undefined}>
       {#if !ed.server}
