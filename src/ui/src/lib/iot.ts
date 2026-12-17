@@ -19,7 +19,9 @@ const states = (r: Rule) => (Array.isArray(r['connection-state']) ? r['connectio
 
 /** The isolation of a tikontrol network on `ifn` (its tik:net:<name> / tik:netiso:<name> rules), like the server reads it. */
 export function isolationOf(rules: Rule[], ifn: string, name: string): Isolation {
-  const ours = rules.filter((r) => (s(r.comment) === `tik:net:${name}` || s(r.comment) === `tik:netiso:${name}`) && isIsoRule(r, ifn))
+  // disabled rules block nothing; dynamic ones aren't ours
+  const off = (v: unknown) => v === true || v === 'true' || v === 'yes'
+  const ours = rules.filter((r) => (s(r.comment) === `tik:net:${name}` || s(r.comment) === `tik:netiso:${name}`) && isIsoRule(r, ifn) && !off(r.disabled) && !off(r.dynamic))
   if (!ours.length) return 'none'
   const newOnly = (r: Rule) => { const st = states(r); return st.length > 0 && st.every((x) => x === 'new') }
   return ours.some((r) => s(r['out-interface']) === ifn || !newOnly(r)) ? 'both' : 'one-way'
@@ -65,6 +67,22 @@ export function iotBatch(f: IotForm): Intent {
 }
 
 export type Net = { name: string; vlan: number }
+
+/** RouterOS CLI text for a quoted value: backslash, quote and $ escaped. Preview only; the server sends values as API words. */
+export const rosQuote = (v: string) => `"${v.replace(/[\\"$]/g, (ch) => `\\${ch}`)}"`
+
+/**
+ * Networks a device can move to: the VLAN interfaces on the bridge its port belongs to, and that bridge's own
+ * untagged network (its PVID) as Default. Keyed by name. Empty when the device's bridge isn't known.
+ */
+export function moveTargets(port: string | undefined, bridges: Rule[], bridgePorts: Rule[], vlans: Rule[]): Net[] {
+  const br = s(bridgePorts.find((p) => s(p.interface) === port)?.bridge)
+  if (!br) return []
+  const pvid = Number(bridges.find((b) => s(b.name) === br)?.pvid ?? 1) || 1
+  const named = (v: Rule) => (s(v.comment).startsWith('tik:net:') ? s(v.comment).slice(8) : s(v.name))
+  const list: Net[] = [{ name: 'Default', vlan: pvid }, ...vlans.filter((v) => s(v.interface) === br).map((v) => ({ name: named(v), vlan: Number(v['vlan-id']) }))]
+  return list.filter((n, i) => list.findIndex((x) => x.name === n.name) === i)
+}
 export type Mover = { mac: string; wired: boolean; port?: string }
 export type Move = { title: string; cmds: string[]; intent: Intent } | { why: string }
 
@@ -73,8 +91,10 @@ export type Move = { title: string; cmds: string[]; intent: Intent } | { why: st
  * Wired: the PVID of the bridge port it sits on, only when nothing else is behind that port (a switch or AP
  * there would move every device behind it).
  */
-export function moveDevice(c: Mover, to: Net, ctx: { bridgePorts: Rule[]; macsOnPort: (port: string) => string[]; wifiPorts?: string[] }): Move {
+export function moveDevice(c: Mover, to: Net, ctx: { bridgePorts: Rule[]; macsOnPort: (port: string) => string[]; wifiPorts?: string[]; selfMacs?: string[] }): Move {
   if (!Number.isInteger(to.vlan) || to.vlan < 1 || to.vlan > 4094) return { why: `${to.name} has no VLAN to move devices to.` }
+  // the browser running tikontrol: moving it would cut it off before it could press Keep
+  if (ctx.selfMacs?.some((m) => m.toUpperCase() === c.mac.toUpperCase())) return { why: "This looks like the device you're using right now: moving it would cut this browser off before you could keep the change. Do it from another device." }
   if (!c.wired) {
     return { title: `Move ${c.mac} to ${to.name}`, cmds: [`# Wi-Fi access-list entry: ${c.mac} on VLAN ${to.vlan} (tik:vlan:${c.mac})`], intent: { kind: 'wifi-client-vlan', mac: c.mac, vlan_id: to.vlan } }
   }

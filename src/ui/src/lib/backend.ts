@@ -15,6 +15,8 @@ export type Me = {
   routerHint?: string | null
   /** signed in with a MikroTik account */
   mikrotik?: boolean
+  /** the address this browser connects from, as the server sees it (a proxy's, behind a reverse proxy) */
+  you?: string | null
 }
 
 export type Boot =
