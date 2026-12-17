@@ -8,6 +8,7 @@
   import { poolUsage, ip4, span } from '../lib/pool'
   import Section from '../lib/ui/Section.svelte'
   import Icon from '../lib/Icon.svelte'
+  import PortMap from '../lib/PortMap.svelte'
   import Ros from '../lib/Ros.svelte'
   import { api, session } from '../lib/backend'
   import { disc, identity, loadDiscovery } from '../lib/discovery.svelte'
@@ -44,6 +45,8 @@
   // tag filter ('' = any); tags are the user's own labels from prefs.tags
   let tag = $state(kept('clients.tag', ''))
   const allTags = $derived([...new Set(Object.values(prefs.tags).flat())].sort((a, b) => a.localeCompare(b)))
+  // Wired view: the router's ports with the wired clients' ports highlighted; picking one filters the list to it
+  let port = $state<string | null>(null)
   let sort = $state<{ key: string; dir: 1 | -1 }>(kept('clients.sort', { key: 'name', dir: 1 }))
 
   const keyOf: Record<string, (c: Client) => string | number> = {
@@ -56,10 +59,12 @@
   }
   // a static lease or ARP entry alone is no proof the device is there: those are in Offline
   const online = $derived(clients.filter((c) => c.online))
+  const wiredPorts = $derived([...new Set(online.filter((c) => c.wired && c.port).map((c) => c.port!))])
   const rows = $derived(
     online
       .filter((c) => filter === 'all' || (filter === 'guest' ? c.guest : (filter === 'wifi') === !c.wired))
       .filter((c) => !tag || tagsOf(c.mac).includes(tag))
+      .filter((c) => !port || (c.wired && c.port === port))
       .filter((c) => !q || `${displayName(c)} ${c.ip} ${c.mac} ${c.vendor ?? ''} ${c.type ?? ''} ${c.os ?? ''} ${c.hostname ?? ''} ${tagsOf(c.mac).join(' ')}`.toLowerCase().includes(q.toLowerCase()))
       .sort((a, b) => (keyOf[sort.key](a) > keyOf[sort.key](b) ? 1 : -1) * sort.dir),
   )
@@ -153,6 +158,13 @@
       {#if isAdmin && disc.ident}<button class="btn" disabled={disc.running || disc.wait > 0} onclick={discover} title="Asks devices on your LAN over mDNS and SSDP; nothing leaves your network">{disc.running ? 'Asking…' : 'Identify clients'}</button>{/if}
     </div>
   </div>
+
+  {#if filter === 'wired' || port}
+    <section class="card ports" aria-label="Router ports">
+      <PortMap mini highlight={wiredPorts} caption="Has wired clients" selected={port} onpick={(p) => (port = port === p ? null : p)} />
+      {#if port}<p class="small">Showing clients on <b>{port}</b> · <button class="plain showall" onclick={() => (port = null)}>Show all ports</button></p>{:else}<p class="small muted">Pick a port to list only the clients on it.</p>{/if}
+    </section>
+  {/if}
 
   <section class="card flush">
     <table>
@@ -287,6 +299,9 @@
 
 
 <style>
+  .ports { padding: 12px 14px; }
+  .ports p { margin: 8px 0 0; }
+  .showall { color: var(--accent); text-decoration: underline; }
   .lease-bar { gap: 10px; margin-bottom: 12px; }
   .lease-bar .row { gap: 6px; flex-wrap: wrap; }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

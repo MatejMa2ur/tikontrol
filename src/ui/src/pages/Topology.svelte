@@ -4,6 +4,7 @@
   import { clients, internet, router, raw, signalQuality, bps, isBackend, type Client } from '../lib/data'
   import { live, displayName, prefs } from '../lib/live.svelte'
   import Icon from '../lib/Icon.svelte'
+  import PortMap from '../lib/PortMap.svelte'
   import Ros from '../lib/Ros.svelte'
   import { groupByNeighbor, type Downstream } from '../lib/topology'
   import { api, ApiError } from '../lib/backend'
@@ -194,7 +195,8 @@
           {#each all as n}
             <a class="node {n.kind}" href={n.href} style="left:{n.x}px;top:{n.y}px" class:dim={lit && !lit.has(n.id)} class:hit={q && match(n)}
               onmouseenter={() => (hover = n.id)} onmouseleave={() => (hover = null)} onclick={() => (hover = null)}>
-              <span class="ic {n.level ?? ''}"><Icon name={n.icon} size={n.kind === 'client' ? 18 : 22} /></span>
+              {#if n.id === 'gw'}<span class="ic gwface"><PortMap mini still /></span>
+              {:else}<span class="ic {n.level ?? ''}"><Icon name={n.icon} size={n.kind === 'client' ? 18 : 22} /></span>{/if}
               <b>{n.label}</b>
               {#if n.sub}<small>{n.sub}</small>{/if}
               {#if n.kind === 'client'}<small class="rate">↓ {bps(live.rate[n.id]?.rx ?? 0)}</small>{/if}
@@ -241,6 +243,7 @@
   .node small { font-size: 10.5px; color: var(--muted); }
   .node .rate { color: var(--down); }
   .ic { width: 60px; height: 60px; border-radius: 14px; display: grid; place-items: center; background: var(--panel); border: 1.5px solid var(--line); margin-bottom: 4px; }
+  .ic.gwface { width: 150px; height: auto; min-height: 60px; padding: 4px 6px; display: block; }
   .client .ic { width: 46px; height: 46px; border-radius: 50%; }
   .dev .ic { border-color: var(--accent); color: var(--accent); }
   .net .ic { border-style: dashed; }

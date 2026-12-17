@@ -36,6 +36,10 @@ still waiting for a test on real hardware.
   turned on later. An assistant
   over MCP can't propose loosening isolation or a Wi-Fi on a VLAN without client isolation: those are made in the
   web UI. Not yet checked on real hardware.
+- **Port map:** the router's ports are shown in context on Dashboard, Ports, Clients (Wired), the client, device and
+  neighbour panels, Networks (new "Ports by VLAN"), Internet and the Topology router node: coloured by link speed,
+  native VLAN (tagged VLANs as dots) or PoE, with the page's port highlighted and a keyboard-usable port strip that
+  opens a detail panel (comment, speed, PoE, PVID and tagged VLANs, learned clients, neighbour, traffic). Read-only.
 - **Companion:** the release can sign and notarise the macOS app with a Developer ID, and sign the Windows app
   through SignPath Foundation's free open-source signing, each when its optional secrets are set
   (docs/RELEASING.md, docs/CODE_SIGNING.md); without them the builds stay unsigned as before.

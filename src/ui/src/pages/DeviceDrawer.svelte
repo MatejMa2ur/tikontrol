@@ -8,7 +8,7 @@
   import { review, type Intent } from '../lib/apply.svelte'
   import { cmpVersion } from '../lib/security'
   import Icon from '../lib/Icon.svelte'
-  import DeviceFace from '../lib/DeviceFace.svelte'
+  import PortMap from '../lib/PortMap.svelte'
   import Field from '../lib/ui/Field.svelte'
   import Toggle from '../lib/ui/Toggle.svelte'
   import Modal from '../lib/ui/Modal.svelte'
@@ -112,7 +112,7 @@
         {#each issues as i}<li class={i.level}><Icon name="alert" size={14} /><span>{i.text}</span>{#if i.href}<a class="btn small" href={i.href}>{i.act}</a>{/if}</li>{/each}
       </ul>
     {/if}
-    <div class="face"><DeviceFace /></div>
+    <div class="face"><PortMap mini choose /></div>
     <dl>
       <dt>Model</dt><dd>{router.board} <span class="muted mono">{router.model}</span></dd>
       <dt>Hardware</dt><dd>{hw.specs}</dd>

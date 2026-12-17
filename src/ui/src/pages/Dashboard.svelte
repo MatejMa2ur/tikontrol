@@ -3,11 +3,11 @@
   import { live, displayName, activity, health, isp, type Range } from '../lib/live.svelte'
   import ActivityChart from '../lib/ActivityChart.svelte'
   import Donut from '../lib/Donut.svelte'
-  import DeviceFace from '../lib/DeviceFace.svelte'
+  import PortMap from '../lib/PortMap.svelte'
   import Icon from '../lib/Icon.svelte'
   import Ros from '../lib/Ros.svelte'
   import { prefs } from '../lib/live.svelte'
-  import { isBackend } from '../lib/data'
+  import { isBackend, ports } from '../lib/data'
   import { api, session } from '../lib/backend'
   import { cmr, loadCmr } from '../lib/cmr.svelte'
   import { apply } from '../lib/apply.svelte'
@@ -112,7 +112,7 @@
   <!-- ===== left: gateway column ===== -->
   <aside class="side">
     <div class="clock muted">{now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })}</div>
-    <div class="hw"><DeviceFace /></div>
+    <div class="hw"><PortMap mini highlight={ports.filter((p) => p.wan).map((p) => p.name)} caption="Internet (WAN)" /></div>
     <b class="dev">{router.identity} <span class="muted">· {router.board}</span></b>
     <div class="muted tiny">{hw.specs}</div>
     <div class="muted tiny">RouterOS {router.version} ({router.channel})</div>
