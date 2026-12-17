@@ -84,7 +84,7 @@ const DNS_KEYS: &[&str] = &["name", "type", "data", "ttl"];
 
 pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
     let tool = req.path.strip_prefix("/api/v1/tools/")?;
-    if !matches!(tool, "ping" | "traceroute" | "dns" | "console" | "wifi-scan" | "export") {
+    if !matches!(tool, "ping" | "traceroute" | "dns" | "console" | "wifi-scan" | "cable-test" | "export") {
         return None;
     }
     if tool == "export" {
@@ -98,6 +98,9 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
     }
     if tool == "wifi-scan" {
         return Some(wifi_scan(app, req, s));
+    }
+    if tool == "cable-test" {
+        return Some(cable_test(app, req, s));
     }
     Some(run(app, req, s, tool))
 }
@@ -147,6 +150,45 @@ fn wifi_scan(app: &Arc<App>, req: &Req, s: &Session) -> Resp {
     let rows = crate::features::writer(app, s).and_then(|mut r| r.run(&cmd));
     match rows {
         Ok(rows) => Resp::json(200, &json!({ "tool": "wifi-scan", "command": cmd.to_cli(), "rows": pick(latest(rows), SCAN_KEYS), "note": "SSIDs and names come from other devices: shown as text only." })),
+        Err(e) => Resp::error(502, &e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CableTest {
+    interface: String,
+    /// the browser showed the "link goes down" warning and the user agreed
+    confirm: bool,
+}
+
+const CABLE_KEYS: &[&str] = &["name", "status", "cable-pairs"];
+
+/// Cable test on one copper port: the PHY sends test pulses, so the link drops for a few seconds and everything on
+/// the port loses the network. Same guard as the Wi-Fi scan: admin, read-write mode, the writer connection (which
+/// RouterOS policy it needs is unverified: write and test cover it), an explicit confirm, one run with `once`.
+fn cable_test(app: &Arc<App>, req: &Req, s: &Session) -> Resp {
+    let b: CableTest = match body(req) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    if !b.confirm {
+        return Resp::error(400, "a cable test takes the port's link down for a few seconds: confirm it first");
+    }
+    let i = match crate::intents::networks::ifname(&b.interface) {
+        Ok(i) if !crate::ros::queries::is_sfp(&i) => i,
+        Ok(_) => return Resp::error(400, "cable tests are for copper ports: an SFP cage reports its module under transceiver details"),
+        Err(_) => return Resp::error(400, "invalid interface name"),
+    };
+    if let Err(e) = crate::features::can_write(app, s) {
+        return Resp::error(403, e);
+    }
+    if let Err(wait) = limit(&s.csrf, Instant::now()) {
+        return Resp::error(429, "one diagnostic at a time: wait a moment").with("retry-after", wait.to_string());
+    }
+    let cmd = Cmd::new("/interface/ethernet/cable-test").arg("numbers", &i).arg("once", "").proplist(CABLE_KEYS);
+    match crate::features::writer(app, s).and_then(|mut r| r.run(&cmd)) {
+        Ok(rows) => Resp::json(200, &json!({ "tool": "cable-test", "command": cmd.to_cli(), "rows": pick(rows, CABLE_KEYS), "note": "Pair results depend on the port's PHY: some ports only report link-ok or no-link." })),
         Err(e) => Resp::error(502, &e),
     }
 }
@@ -356,6 +398,23 @@ mod tests {
         assert_eq!(call(r#"{"package":"other","interface":"wlan1","confirm":true}"#), 400);
         // read-only mode: refused before anything reaches the router
         assert_eq!(call(r#"{"package":"wireless","interface":"wlan1","confirm":true}"#), 403);
+    }
+
+    #[test]
+    fn cable_test_needs_confirm_a_copper_port_and_write_access() {
+        let app = Arc::new(app_with_router("read,api,test", Mode::ReadOnly));
+        let (c, csrf) = admin_session(&app);
+        let call = |b: &str| handle(&app, with_session(req("POST", "/api/v1/tools/cable-test", b), &c, &csrf)).status;
+        assert_eq!(call(r#"{"interface":"ether2","confirm":false}"#), 400);
+        assert_eq!(call(r#"{"interface":"ether2"}"#), 400);
+        assert_eq!(call(r#"{"interface":"ether2\"; /system/reboot","confirm":true}"#), 400);
+        assert_eq!(call(r#"{"interface":"ether2 once","confirm":true}"#), 400);
+        assert_eq!(call(r#"{"interface":"sfp-sfpplus1","confirm":true}"#), 400);
+        assert_eq!(call(r#"{"interface":"ether2","confirm":true,"extra":1}"#), 400);
+        // read-only mode: refused before anything reaches the router
+        assert_eq!(call(r#"{"interface":"ether2","confirm":true}"#), 403);
+        assert_eq!(handle(&app, with_session(req("GET", "/api/v1/tools/cable-test", ""), &c, &csrf)).status, 405);
+        assert_eq!(handle(&app, req("POST", "/api/v1/tools/cable-test", r#"{"interface":"ether2","confirm":true}"#)).status, 401);
     }
 
     #[test]

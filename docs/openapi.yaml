@@ -376,6 +376,12 @@ paths:
       summary: 'Neighbour Wi-Fi scan, one shot. High risk: every client on the radio disconnects for the duration. Admin only, read-write mode, runs as the writer (or your MikroTik account); confirm must be true; 1-10 s. Rows are deduplicated per access point (max 200) and are untrusted text from other devices'
       requestBody: { content: { application/json: { schema: { type: object, required: [package, interface, confirm], additionalProperties: false, properties: { package: { enum: [wireless, wifi] }, interface: { type: string }, duration: { type: integer, minimum: 1, maximum: 10, default: 5 }, confirm: { type: boolean } } } } } }
       responses: { '200': { description: '{ tool, command, rows[{ address, ssid, channel, signal | signal-strength, noise-floor, snr, security, radio-name }], note }' }, '400': { description: not confirmed, bad duration or interface }, '403': { description: not admin or read-only mode }, '429': { description: too soon }, '502': { description: the router refused (e.g. no such interface) } }
+  /api/v1/tools/cable-test:
+    post:
+      security: [{ session: [], csrf: [] }]
+      summary: "Cable test on one copper ethernet port, one shot (`/interface/ethernet/cable-test <port> once`). High risk: the port's link drops for a few seconds. Admin only, read-write mode, runs as the writer (or your MikroTik account); confirm must be true; SFP and combo ports are refused. Rate limited with the other tools"
+      requestBody: { content: { application/json: { schema: { type: object, required: [interface, confirm], additionalProperties: false, properties: { interface: { type: string }, confirm: { type: boolean } } } } } }
+      responses: { '200': { description: '{ tool, command, rows[{ name, status, cable-pairs }], note }' }, '400': { description: not confirmed, bad or SFP interface }, '403': { description: not admin or read-only mode }, '429': { description: too soon }, '502': { description: the router refused (e.g. no such port, or the chip has no cable test) } }
   /api/v1/tools/export:
     get:
       summary: "Download one of tikontrol's own configuration exports (tik-*.rsc, no secrets) or exactly the public certificate of tikontrol's OpenVPN CA (cert_export_tik-ovpn-ca.crt, written by the ovpn-certificates / export-ovpn-ca intents without a passphrase) from the router (admin). Full .backup files, .key and .p12 files are never downloaded; the .crt is only handed out if it holds nothing but PEM certificates"

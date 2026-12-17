@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ports, clients, raw, bytes, router, isBackend } from '../lib/data'
   import { api, ApiError } from '../lib/backend'
+  import { framesError, framesIntent, isSfp, sfpInfo, type Frames } from '../lib/sfp'
   import { drops24h, dropsSince, isDrop, portHistory, type PortEv } from '../lib/porthistory'
   import { displayName, prefs } from '../lib/live.svelte'
   import { review, type Intent } from '../lib/apply.svelte'
@@ -31,6 +32,10 @@
     f = { enabled: !eth(p).disabled, profile: bp ? (bp['frame-types'] === 'admit-only-vlan-tagged' ? 'trunk' : 'all') : 'wan', pvid: bp?.pvid ?? 1, tagged: '', speed: speedOf(p), poe: String(poeOf(p)?.['poe-out'] ?? 'auto-on') }
     start = { enabled: f.enabled, profile: f.profile, pvid: f.pvid, tagged: f.tagged, speed: f.speed }
     const others = ports.map((x) => x.name).filter((n) => n !== p)
+    const e = eth(p), n = (v: unknown) => (Number.isFinite(Number(v)) && v !== '' && v != null ? Number(v) : undefined)
+    framesWas = { mtu: n(e.mtu), l2mtu: n(e.l2mtu), rx: e['rx-flow-control'] ?? undefined, tx: e['tx-flow-control'] ?? undefined }
+    fr = { mtu: framesWas.mtu ?? 1500, l2mtu: framesWas.l2mtu ?? 1598, rx: framesWas.rx ?? 'off', tx: framesWas.tx ?? 'off' }
+    cable = { open: false, agree: false, busy: false, error: '', rows: null }
     a = { mirrorTo: sw['mirror-target'] && sw['mirror-target'] !== 'none' ? sw['mirror-target'] : others.at(-1) ?? '', bondWith: others[0] ?? '', bondMode: '802.3ad', edge: bp?.edge ?? 'auto', bpduGuard: !!bp?.['bpdu-guard'], storm: swp(p)?.['storm-rate'] ?? 100 }
     edit = p
   }
@@ -83,6 +88,22 @@
   const nowS = Math.floor(Date.now() / 1000)
   const drops = $derived(drops24h(pev.list, nowS))
   const when = (t: number) => new Date(t * 1000).toLocaleString()
+  // SFP cages: transceiver details from `sfpMon` (lib/sfp.ts); vendor and part number come from the module: text only
+  const sfpOf = (p: string) => (isSfp(p) ? sfpInfo(list(raw.sfpMon).find((x) => x?.name === p)) : null)
+  // jumbo frames and flow control (set-port-frames): only the fields the router reported are offered
+  let framesWas = $state<Partial<Frames>>({})
+  let fr = $state<Frames>({ mtu: 1500, l2mtu: 1598, rx: 'off', tx: 'off' })
+  const maxL2 = (p: string) => { const v = Number(eth(p)['max-l2mtu']); return Number.isFinite(v) && v > 0 ? v : undefined }
+  const frErr = $derived(edit ? framesError(fr, maxL2(edit)) : '')
+  const frIntent = $derived(edit ? framesIntent(edit, framesWas, fr) : null)
+  const frCmd = (p: string, i: Record<string, unknown>) => `/interface/ethernet/set [find name="${p}"]` + [['l2mtu', 'l2mtu'], ['mtu', 'mtu'], ['rx_flow_control', 'rx-flow-control'], ['tx_flow_control', 'tx-flow-control']].filter(([k]) => k in i).map(([k, r]) => ` ${r}=${i[k]}`).join('')
+  // cable test: one run, confirmed, admin + write access (server: POST /tools/cable-test); the link drops while it runs
+  let cable = $state({ open: false, agree: false, busy: false, error: '', rows: null as Record<string, string>[] | null })
+  async function runCable(p: string) {
+    cable.busy = true; cable.error = ''
+    try { cable.rows = (await api<{ rows: Record<string, string>[] }>('/tools/cable-test', { method: 'POST', body: { interface: p, confirm: true } })).rows }
+    catch (e) { cable.error = (e as Error).message } finally { cable.busy = false }
+  }
   const lockCmds = (p: string, mac: string) => ['forward', 'input'].map((c) => `/interface/bridge/filter/add chain=${c} in-interface=${p} src-mac-address=!${mac}/FF:FF:FF:FF:FF:FF action=drop comment=tik:portlock:${p}`)
 </script>
 
@@ -99,7 +120,7 @@
           {@const bp = bports.find((b) => b.interface === p.name)}
           <tr onclick={() => open(p.name)}>
             <td class="row"><Icon name="ports" size={14} /> <button class="plain" onclick={(e) => { e.stopPropagation(); open(p.name) }}><b>{p.name}</b></button>{#if lockOf(p.name)}<span class="pill lock" title="Locked to {name(lockedTo(p.name))}"><Icon name="lock" size={11} /> Locked</span>{/if}</td>
-            <td><span class="pill {p.up ? 'ok' : ''}">{p.up ? 'Link up' : 'No link'}</span>{#if drops[p.name]} <span class="pill warn" title="Link went down {drops[p.name]} time{drops[p.name] === 1 ? '' : 's'} in the last 24 hours">{drops[p.name]} drop{drops[p.name] === 1 ? '' : 's'} / 24 h</span>{/if}</td>
+            <td><span class="pill {p.up ? 'ok' : ''}">{p.up ? 'Link up' : 'No link'}</span>{#if sfpOf(p.name)?.warnings.length} <span class="pill warn" title={sfpOf(p.name)?.warnings.join(' ')}>SFP warning</span>{/if}{#if drops[p.name]} <span class="pill warn" title="Link went down {drops[p.name]} time{drops[p.name] === 1 ? '' : 's'} in the last 24 hours">{drops[p.name]} drop{drops[p.name] === 1 ? '' : 's'} / 24 h</span>{/if}</td>
             <!-- virtual NICs (CHR) report no rate or duplex -->
             <td>{p.up && m(p.name).rate ? `${m(p.name).rate}${m(p.name)['full-duplex'] ? ' FD' : ' HD'}` : p.up ? 'Unknown' : '—'}</td>
             {#if !compact && poeRows.length}<td class="muted">{poeText(p.name) || '—'}</td>{/if}
@@ -144,6 +165,24 @@
         {:else if seen.length === 1}<button class="btn" onclick={() => go(`Lock ${edit} to ${name(seen[0])}`, lockCmds(edit ?? "", seen[0]), { kind: 'lock-port', interface: edit, mac: seen[0] })}><Icon name="lock" size={14} /> Lock to {name(seen[0])}</button>
         {:else}<span class="muted small">Needs exactly one device seen on this port ({seen.length} now)</span>{/if}
       </Field>
+    {/if}
+    {#if edit && isSfp(edit)}
+      {@const t = sfpOf(edit)}
+      <div class="hist">
+        <b class="small">Transceiver</b>
+        {#if !t}<p class="muted small">{isBackend ? 'This router reported no module details for this port.' : 'No module details in this preview.'}</p>
+        {:else if !t.present}<p class="muted small">No module in this cage.</p>
+        {:else}
+          <dl class="sfp small">
+            <dt>Module</dt><dd>{t.vendor ?? 'Unknown vendor'}{t.part ? ` · ${t.part}` : ''}{t.type ? ` · ${t.type}` : ''}</dd>
+            {#if t.wavelengthNm != null}<dt>Wavelength</dt><dd>{t.wavelengthNm} nm</dd>{/if}
+            {#if t.tempC != null}<dt>Temperature</dt><dd>{t.tempC} °C</dd>{/if}
+            {#if t.voltageV != null}<dt>Supply</dt><dd>{t.voltageV} V</dd>{/if}
+            {#if t.txDbm != null || t.rxDbm != null}<dt>Optical power</dt><dd>tx {t.txDbm ?? '—'} dBm · rx <span class:warn={t.rxDbm != null && t.rxDbm < -20}>{t.rxDbm ?? '—'} dBm</span></dd>{/if}
+          </dl>
+          {#each t.warnings as w}<p class="small warn">{w}</p>{/each}
+        {/if}
+      </div>
     {/if}
     {#if edit}
       {@const hist = portHistory(pev.list, edit)}
@@ -196,6 +235,39 @@
           <button class="btn" onclick={() => go(`Storm control on ${edit}`, `/interface/ethernet/switch/port/set ${edit} storm-rate=${a.storm}`, { kind: 'set-storm-rate', interface: edit, percent: a.storm })}>Review</button>
         </Field>
       {:else}<Field label="Storm control" na="This router's switch chip reports no storm-rate (CRS3xx switches have it). STP still stops loops."><span></span></Field>{/if}
+      {#if edit && (framesWas.mtu != null || framesWas.rx != null)}
+        <Field label="Jumbo frames and flow control" help="MTU {framesWas.mtu ?? '?'} · L2 MTU {framesWas.l2mtu ?? '?'}{maxL2(edit) ? ` (max ${maxL2(edit)})` : ''}{framesWas.rx != null ? ` · flow control rx ${framesWas.rx}, tx ${framesWas.tx ?? '?'}` : ''}. Every device on the network must agree on jumbo frames.">
+          {#if framesWas.mtu != null}
+            <label class="small">MTU <input type="number" min="1280" max={fr.l2mtu} bind:value={fr.mtu} /></label>
+            {#if framesWas.l2mtu != null}<label class="small">L2 MTU <input type="number" min="1280" max={maxL2(edit) ?? 16000} bind:value={fr.l2mtu} /></label>{/if}
+          {/if}
+          {#if framesWas.rx != null}<label class="small">Flow control rx <select bind:value={fr.rx}><option>auto</option><option>on</option><option>off</option></select></label>{/if}
+          {#if framesWas.tx != null}<label class="small">tx <select bind:value={fr.tx}><option>auto</option><option>on</option><option>off</option></select></label>{/if}
+          <button class="btn" disabled={!!frErr || !frIntent} onclick={() => frIntent && go(`Frames on ${edit}`, frCmd(edit ?? '', frIntent), frIntent as Intent)}>Review</button>
+          <p class="small bad" aria-live="polite">{frErr}</p>
+        </Field>
+      {/if}
+      {#if edit && !isSfp(edit)}
+        <Field label="Cable test" help="Checks the copper pairs for faults and their distance (if the port's chip supports it)">
+          {#if !cable.open}<button class="btn" onclick={() => (cable.open = true)}>Cable test…</button>
+          {:else}
+            <div class="cable">
+              <p class="small warn">The test takes {edit}'s link down for a few seconds: <b>every device on {edit} loses the network</b>, including this browser if it connects through {edit}. tikontrol never runs it on its own; it runs once, as the writer, when you confirm.</p>
+              <label class="small"><input type="checkbox" bind:checked={cable.agree} /> Devices on {edit} may lose the network for a few seconds</label>
+              <div class="row">
+                <button class="btn" onclick={() => review(`Cable test on ${edit} (drops its link)`, `/interface/ethernet/cable-test ${edit} once`)}>Show command</button>
+                {#if isBackend}<button class="btn danger" disabled={!cable.agree || cable.busy} onclick={() => runCable(edit ?? '')}>{cable.busy ? 'Testing…' : 'Run test'}</button>{/if}
+              </div>
+              <div aria-live="polite">
+                {#if cable.error}<p class="small bad" role="alert">{cable.error}</p>{/if}
+                {#if cable.rows}
+                  {#each cable.rows as c}<p class="small">{c.status ?? 'No status'}{c['cable-pairs'] ? ` · pairs: ${c['cable-pairs']}` : ''}</p>{:else}<p class="small muted">No result reported.</p>{/each}
+                {/if}
+              </div>
+            </div>
+          {/if}
+        </Field>
+      {/if}
       {#if dot1x.some((d) => d.interface === edit)}
         <Field label="802.1X authentication" help="On: devices log in through RADIUS">
           {#if dot1x.some((d) => d.interface === edit && String(d.comment ?? '').startsWith('tik:dot1x:'))}<button class="btn" onclick={() => go(`Stop 802.1X on ${edit}`, `/interface/dot1x/server/remove [find interface=${edit}]`, { kind: 'remove-dot1x-port', interface: edit })}>Turn off</button>{:else}<span class="muted small">Set up outside tikontrol</span>{/if}
@@ -231,4 +303,8 @@
   .hist { padding: 10px 0; border-top: 1px solid var(--line); }
   .evs { list-style: none; margin: 6px 0 0; padding: 0; max-height: 180px; overflow-y: auto; line-height: 1.7; }
   .small { font-size: 12px; }
+  .sfp { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 6px 0 0; }
+  .sfp dt { color: var(--muted); }
+  .sfp dd { margin: 0; }
+  .cable { display: grid; gap: 6px; }
 </style>
