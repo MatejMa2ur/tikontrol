@@ -1,6 +1,8 @@
 // Works out what we're running on from what the router reports, so no model needs configuring.
 // Pure on purpose: tests/hardware.test.ts runs it under plain node.
 
+import { BODY, deviceOf } from './devices.ts'
+
 // snapshot.py stores an error string when a menu doesn't exist on this router
 const list = (v: unknown): any[] => (Array.isArray(v) ? v : [])
 
@@ -93,14 +95,31 @@ export function detectHardware(raw: any) {
   }
 }
 
-// What the port side of the box looks like, for our own drawing (DeviceFace.svelte). Known models from MikroTik's
-// spec pages (docs/research/device_look.md); anything else is a neutral grey box with the ports the router reports.
-// ponytail: matched on the model code; add a row per model once someone has the spec sheet for it
-const FACES = [
-  { model: /^RBD52G/, body: '#f2f2ef', usb: ['A'], sd: false, poeIn: true, speed: '1G' }, // hAP ac²
-  { model: /^MA53UG/, body: '#f2f2ef', usb: ['C', 'A', 'A'], sd: true, poeIn: true, speed: '2.5G' }, // hAP be³ Media
-]
+// What the port side of the box looks like, for our own drawing (DeviceFace.svelte). Known models come from the
+// catalogue in devices.ts (docs/research/devices.md); anything else is a neutral grey box with the ports the router
+// reports. Only ever add fields here: pages read the older ones (known, body, usb, sd, poeIn, speed, ports).
 export function faceOf(hw: { model?: string; ports: number }) {
-  const k = FACES.find((f) => f.model.test(hw.model ?? ''))
-  return { known: !!k, body: k?.body ?? '#c9ccd1', usb: k?.usb ?? [], sd: k?.sd ?? false, poeIn: k?.poeIn ?? false, speed: k?.speed, ports: hw.ports }
+  const d = deviceOf(hw.model)
+  const ether = d?.groups.find((g) => g.kind === 'ether')
+  return {
+    known: !!d,
+    body: d ? BODY[d.body] : '#c9ccd1',
+    usb: d?.usb ?? [],
+    sd: d?.sd ?? false,
+    poeIn: d?.groups.some((g) => [g.poe, ...Object.values(g.poeAt ?? {})].some((p) => p === 'in' || p === 'io')) ?? false,
+    speed: ether?.speed,
+    ports: hw.ports, // what the router reports
+    device: d,
+    name: d?.name,
+    form: d?.form ?? ('desk' as const),
+    dark: d?.body === 'black',
+    groups: d?.groups,
+    console: d?.console ?? false,
+    lcd: d?.lcd ?? false,
+    m2: d?.m2 ?? false,
+    sim: d?.sim ?? false,
+    power: d?.power ?? ['dc'],
+    unsure: d?.unsure,
+  }
 }
+export type Face = ReturnType<typeof faceOf>

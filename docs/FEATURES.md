@@ -13,7 +13,7 @@ Clean-room: we copy the behaviour, never the assets.
 **Backing:** `ROS` = RouterOS API on the router · `CMR` = MikroTik CMR server · `tik` = our own logic/DB · `✗` = nothing can back it
 
 <!-- progress:start -->
-**Progress:** 137 ✅ · 166 🟨 · 0 🎨 · 25 ⬜ · 18 ➖ (346 items, 42% done) · 166 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
+**Progress:** 137 ✅ · 167 🟨 · 0 🎨 · 25 ⬜ · 18 ➖ (347 items, 42% done) · 167 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
 <!-- progress:end -->
 
 ---
@@ -81,6 +81,7 @@ Clean-room: we copy the behaviour, never the assets.
 | Guided setup for a newly found MikroTik (update, API-SSL certificate, add as router; RouterOS 6/SwOS get a "RouterOS 7 needed" note) (API-SSL commands run on a fresh CHR, then added as a router; the firmware step needs a RouterBOARD) | tik + `policy::api_ssl_commands` · ROS `/ip/neighbor` | 3 | ✅ |
 | Auto-detect make, model, CPU, memory and WiFi capabilities | ROS `/system/resource`, `/system/routerboard` | 1 | ✅ |
 | Device drawing: our own SVG of the port side per detected model (case colour, ports, USB, live link LEDs; generic box for unknown models) | tik (`hardware.ts` faceOf) | 2 | ✅ |
+| Device drawing for the whole MikroTik range: a catalogue of 176 models (port groups in panel order, two-row blocks, SFP/SFP+/SFP28/QSFP cages, combo ports, PoE in/out, USB, microSD, console, LCD, rack ears), ports mapped to RouterOS default-names, clickable by keyboard, coloured by link state, speed, PoE and VLAN 🔌 layouts from spec memory, confirm against devices: case colour, panel order, two-row blocks and management port per model (docs/research/devices.md lists the unsure rows) | tik (`devices.ts` portsOf, DeviceFace) | 2 | 🟨 |
 | Device detail: CPU/RAM/temperature history (this router; temperature only where `/system/health` has a sensor) 🔌 temperature history on a board with a sensor | tik history · CMR dashboard for others | 3 | 🟨 |
 | Device restart / locate (blink LED) 🔌 the LED blinks on a real RouterBOARD; restart through CMR | CMR reboot · ROS `/system/routerboard` LED | 3 | 🟨 |
 | Firmware update per device 🔌 CMR upgrade of a real managed device | CMR / ROS | 3 | 🟨 |

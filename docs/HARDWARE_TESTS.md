@@ -38,6 +38,7 @@ Cross-cutting questions (dotted proplists, Safe apply under device mode or after
 
 ## UniFi Devices / Topology
 
+- [ ] **Device drawing for the whole MikroTik range: a catalogue of 176 models (port groups in panel order, two-row blocks, SFP/SFP+/SFP28/QSFP cages, combo ports, PoE in/out, USB, microSD, console, LCD, rack ears), ports mapped to RouterOS default-names, clickable by keyboard, coloured by link state, speed, PoE and VLAN** 🟨: layouts from spec memory, confirm against devices: case colour, panel order, two-row blocks and management port per model (docs/research/devices.md lists the unsure rows)
 - [ ] **Device detail: CPU/RAM/temperature history (this router; temperature only where `/system/health` has a sensor)** 🟨: temperature history on a board with a sensor
 - [ ] **Device restart / locate (blink LED)** 🟨: the LED blinks on a real RouterBOARD; restart through CMR
 - [ ] **Firmware update per device** 🟨: CMR upgrade of a real managed device

@@ -43,6 +43,12 @@ still waiting for a test on real hardware.
   Every port has a text badge next to its colour; WAN ports are found through PPPoE, VLAN and bond WANs (else the
   default route or the WAN list); bond slaves show their bond's VLANs; a bridge with VLAN filtering off is flagged
   "not enforced". The bridge VLAN read now includes `current-tagged`, `current-untagged`, `disabled` and `dynamic`.
+- **Device drawing:** the port-side drawing now knows 176 MikroTik models (hAP, hEX, Chateau, cAP, wAP, RB, L009,
+  CCR, CRS, CSS, netPower and outdoor CPEs; docs/research/devices.md): rack ears, two-row port blocks, SFP and QSFP
+  cages, combo ports, PoE marks, USB, microSD, console and LCD, drawn as our own flat schematic. Ports follow the
+  router's default names (a renamed port still lands in its slot), and pages can pass per-port state (link, speed,
+  PoE, VLAN colour) and get keyboard-accessible clicks. Unknown models keep the generic box. Case colour and panel
+  order are not yet checked on real devices.
 - **Companion:** the release can sign and notarise the macOS app with a Developer ID, and sign the Windows app
   through SignPath Foundation's free open-source signing, each when its optional secrets are set
   (docs/RELEASING.md, docs/CODE_SIGNING.md); without them the builds stay unsigned as before.

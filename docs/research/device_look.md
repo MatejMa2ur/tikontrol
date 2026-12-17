@@ -3,6 +3,9 @@
 Notes behind `faceOf()` in `src/ui/src/lib/hardware.ts` and `src/ui/src/lib/DeviceFace.svelte`. Text sources only:
 no images, logos or artwork were copied. The drawing is original and simplified.
 
+The full model catalogue (176 models, port groups, PoE, extras and what is unsure) is in [devices.md](devices.md),
+generated from `src/ui/src/lib/devices.ts`. The two models below were the first ones and keep their notes.
+
 ## hAP ac² (RBD52G-5HacD2HnD)
 
 - Case: light/white plastic "universal" case, used flat (desktop) or upright (tower) on the included base; wall-mount kit. 34 × 119 × 98 mm, passive cooling.
@@ -22,8 +25,8 @@ no images, logos or artwork were copied. The drawing is original and simplified.
 ## Generic fallback
 
 Any other model gets a neutral grey rounded box with the Ethernet ports the router reports, power jack, reset and
-power LED, and no USB or speed label (we don't guess hardware we can't detect). Add a row to `FACES` once a model's
-spec page is checked.
+power LED, and no USB or speed label (we don't guess hardware we can't detect). Add a row to `ROWS` in
+`devices.ts` once a model's spec page is checked, then regenerate devices.md.
 
 ## Sources
 
