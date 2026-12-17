@@ -185,15 +185,15 @@
     <p class="muted small">No probes from tikontrol yet.</p>
   {/if}
   <Field label="WAN"><select bind:value={pf.iface}>{#each wanList.length ? wanList : [internet.wanIf] as w}<option>{w}</option>{/each}</select></Field>
-  <Field label="Target" help="An IPv4 address on the internet that answers, and that nobody on your network depends on"><input type="text" bind:value={pf.host} placeholder="192.0.2.1" spellcheck="false" /></Field>
-  <Field label="Through gateway" help="Optional: pins the target to this WAN with a /32 route, so the probe measures this WAN and not whichever is active"><input type="text" bind:value={pf.gateway} placeholder={gwOf(pf.iface) || '198.51.100.1'} spellcheck="false" /></Field>
+  <Field label="Target" help="A public IPv4 address that answers, and that nobody on your network depends on"><input type="text" bind:value={pf.host} placeholder="192.0.2.1" spellcheck="false" /></Field>
+  <Field label="Through gateway" help="Optional: an address in this WAN's network, or the WAN itself for PPPoE/LTE. Pins the target to this WAN with a /32 route (and a blackhole if it is down), so the probe measures this WAN and not whichever is active"><input type="text" bind:value={pf.gateway} placeholder={gwOf(pf.iface) || '198.51.100.1'} spellcheck="false" /></Field>
   <Field label="Check"><div class="seg" role="group" aria-label="Check type"><button aria-pressed={pf.type === 'icmp'} class:on={pf.type === 'icmp'} onclick={() => (pf.type = 'icmp')}>Ping</button><button aria-pressed={pf.type === 'tcp-conn'} class:on={pf.type === 'tcp-conn'} onclick={() => (pf.type = 'tcp-conn')}>TCP connect</button></div></Field>
   {#if pf.type === 'tcp-conn'}<Field label="Port"><input type="number" min="1" max="65535" bind:value={pf.port} placeholder="443" /></Field>{/if}
   <Field label="Interval" help="5s to 1h, e.g. 10s or 1m"><input type="text" bind:value={pf.interval} spellcheck="false" /></Field>
   {#if pf.type === 'icmp'}<Field label="Fail above loss (%)" help="Empty: RouterOS default"><input type="number" min="1" max="100" bind:value={pf.loss} /></Field>{/if}
   <Field label={pf.type === 'icmp' ? 'Fail above average latency (ms)' : 'Fail above connect time (ms)'} help="Empty: RouterOS default"><input type="number" min="1" max="5000" bind:value={pf.latency} /></Field>
   {#if pfProblem && pf.host}<p class="bad small" role="alert">{pfProblem}</p>{/if}
-  <div class="r"><button class="btn primary" disabled={!!pfProblem} onclick={() => review(`SLA probe on ${pf.iface}`, [...(pf.gateway.trim() ? [`/ip/route/add dst-address=${pf.host.trim()}/32 gateway=${pf.gateway.trim()}`] : []), `/tool/netwatch/add host=${pf.host.trim()} type=${pf.type} interval=${pf.interval.trim()}${pf.type === 'tcp-conn' ? ` port=${pf.port}` : ''} …`], probeIntent(pf))}>Review & apply</button></div>
+  <div class="r"><button class="btn primary" disabled={!!pfProblem} onclick={() => review(`SLA probe on ${pf.iface}`, [...(pf.gateway.trim() ? [`/ip/route/add dst-address=${pf.host.trim()}/32 gateway=${pf.gateway.trim() === pf.iface ? pf.iface : `${pf.gateway.trim()}%${pf.iface}`}`, `/ip/route/add dst-address=${pf.host.trim()}/32 blackhole=yes distance=254`] : []), `/tool/netwatch/add host=${pf.host.trim()} type=${pf.type} interval=${pf.interval.trim()}${pf.type === 'tcp-conn' ? ` port=${pf.port}` : ''} …`], probeIntent(pf))}>Review & apply</button></div>
 </Section>
 
 <Section title="Load-balancing weights" desc="Share new connections over several WANs by weight. Each connection stays on one WAN, so logins and downloads don't jump between public IPs." ros="/ip/firewall/mangle/print where comment=tik:pcc; /routing/table/print where comment=tik:pcc">

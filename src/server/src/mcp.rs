@@ -758,7 +758,7 @@ fn has_secret_field(v: &Value) -> bool {
 /// Intent kinds that open a way into the network or the router: a VPN peer, server or user, a port forward, a
 /// management service, UPnP, a DHCP relay (the outside server then decides gateway and DNS), a walled-garden entry (guests reach it without logging in). An assistant could be steered (prompt injection through a device name or SSID) into
 /// proposing its controller's own WireGuard key, and a busy admin might apply it. These are made in the web UI only.
-const ACCESS_KINDS: &[&str] = &["wireguard-peer", "wireguard-server", "wireguard-peer-enabled", "vpn-server", "vpn-user", "site-to-site", "back-to-home", "port-forward", "one-to-one-nat", "set-service", "set-upnp", "dhcp-relay", "igmp-proxy", "walled-garden"];
+const ACCESS_KINDS: &[&str] = &["wireguard-peer", "wireguard-server", "wireguard-peer-enabled", "vpn-server", "vpn-user", "site-to-site", "back-to-home", "port-forward", "one-to-one-nat", "set-service", "set-upnp", "dhcp-relay", "igmp-proxy", "walled-garden", "wan-failover", "wan-balance", "wan-weights"];
 
 /// Whether the intent, or any intent inside a batch, grants access (or takes DNS protection away).
 fn grants_access(v: &Value) -> bool {
@@ -775,7 +775,9 @@ fn grants_access(v: &Value) -> bool {
                 || (m.get("kind").and_then(Value::as_str) == Some("safe-search") && m.get("youtube").and_then(Value::as_str) != Some("strict"))
                 // and so does turning rogue DHCP detection off: a rogue server would then go unnoticed
                 || (m.get("kind").and_then(Value::as_str) == Some("dhcp-alert") && m.get("enabled").and_then(Value::as_bool) != Some(true));
-            fwd || widen || weaken || m.get("kind").and_then(Value::as_str).is_some_and(|k| ACCESS_KINDS.contains(&k)) || m.values().any(grants_access)
+            // a pinned SLA probe routes a host through a WAN of the caller's choosing
+            let pinned = m.get("kind").and_then(Value::as_str) == Some("wan-probe") && m.get("gateway").and_then(Value::as_str).is_some_and(|g| !g.trim().is_empty());
+            fwd || widen || weaken || pinned || m.get("kind").and_then(Value::as_str).is_some_and(|k| ACCESS_KINDS.contains(&k)) || m.values().any(grants_access)
         }
         Value::Array(a) => a.iter().any(grants_access),
         _ => false,
@@ -1083,6 +1085,15 @@ mod tests {
         assert!(!grants_access(&json!({ "kind": "wireguard-peer-access", "public_key": k, "internet_only": true })));
         assert!(grants_access(&json!({ "kind": "igmp-proxy", "upstream": "ether1", "downstream": "bridge" })));
         assert!(!grants_access(&json!({ "kind": "remove-igmp-proxy" })));
+        // routing traffic over a WAN is web-only too
+        for k in ["wan-failover", "wan-balance", "wan-weights"] {
+            assert!(grants_access(&json!({ "kind": k })), "{k}");
+        }
+        assert!(grants_access(&json!({ "kind": "wan-probe", "interface": "ether2", "host": "192.0.2.53", "gateway": "198.51.100.1" })));
+        assert!(!grants_access(&json!({ "kind": "wan-probe", "interface": "ether2", "host": "192.0.2.53" })));
+        assert!(!grants_access(&json!({ "kind": "wan-probe", "interface": "ether2", "host": "192.0.2.53", "gateway": " " })));
+        assert!(grants_access(&json!({ "kind": "batch", "intents": [{ "kind": "wan-probe", "gateway": "ether2" }] })));
+        assert!(!grants_access(&json!({ "kind": "remove-wan-weights" })));
         assert!(grants_access(&json!({ "kind": "walled-garden", "address": "198.51.100.0/24" })));
         assert!(!grants_access(&json!({ "kind": "remove-walled-garden", "key": "198.51.100.0/24" })));
     }

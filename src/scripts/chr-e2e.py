@@ -95,8 +95,9 @@ CASES = [
     ({"kind": "wan-vlan", "interface": "ether1", "vlan_id": 35}, {"kind": "remove-wan-vlan", "vlan_id": 35}, "ok"),
     ({"kind": "wan-failover", "interface": "ether4", "gateway": "203.0.113.1"}, {"kind": "remove-wan-failover", "interface": "ether4"}, "ok"),
     ({"kind": "wan-balance", "interface": "ether4", "gateway": "203.0.113.1"}, None, "ok"),
-    ({"kind": "wan-probe", "interface": "ether4", "host": "192.0.2.53", "gateway": "203.0.113.1", "loss_pct": 20, "latency_ms": 150}, {"kind": "remove-wan-probe", "interface": "ether4", "host": "192.0.2.53"}, "ok"),
-    ({"kind": "wan-probe", "interface": "ether4", "host": "192.0.2.54", "type": "tcp-conn", "port": 443, "latency_ms": 300}, {"kind": "remove-wan-probe", "interface": "ether4", "host": "192.0.2.54"}, "ok"),
+    # SLA probes need a WAN-list member with an address: scenario "multiwan"; here ether4 is no WAN, so refused
+    ({"kind": "wan-probe", "interface": "ether4", "host": "192.0.2.54", "type": "tcp-conn", "port": 443, "latency_ms": 300}, None, "error"),
+    ({"kind": "remove-wan-weights"}, None, "error"),
     ({"kind": "smart-queue", "interface": "ether1", "down": "100M", "up": "20M"}, {"kind": "remove-smart-queue"}, "ok"),
     # never ether1: it is the management link (QEMU NAT), and a WAN change on it cuts tikontrol off
     ({"kind": "wan-type", "interface": "ether5", "type": "pppoe", "user": "test@isp", "password": "not-a-real-secret"}, None, "ok"),
@@ -983,6 +984,27 @@ def sc_webfig(c, data):
     return f.done()
 
 
+def sc_multiwan(c, data):
+    """ether4 as a second WAN (203.0.113.2/24): pinned and tcp-conn SLA probes applied, reverted and removed with their
+    undo; weighted load balancing refused while ether1 (the management link) isn't a WAN with an address it can use."""
+    ros(':if ([:len [/ip/address find comment="test: e2e wan"]] = 0) do={ /ip/address add address=203.0.113.2/24 interface=ether4 comment="test: e2e wan" }')
+    f = Flow(c, "scenario multi-WAN: SLA probes, remove and its undo", ROWS.get("wan-probe", "Custom WAN SLA probes"))
+    pinned = {"kind": "wan-probe", "interface": "ether4", "host": "192.0.2.53", "gateway": "203.0.113.1", "loss_pct": 20, "latency_ms": 150}
+    tcp = {"kind": "wan-probe", "interface": "ether4", "host": "192.0.2.54", "type": "tcp-conn", "port": 443, "latency_ms": 300}
+    if f.keep({"kind": "wan-failover", "interface": "ether4", "gateway": "203.0.113.1"}):
+        f.refuse({**pinned, "host": "10.1.2.3"}, "a private pinned target")
+        f.refuse({**pinned, "gateway": "198.51.100.1"}, "a gateway outside ether4's network")
+        for probe in (pinned, tcp):
+            f.apply_revert(probe, lambda: f.need(any("tik:probe:ether4:" in l for l in export()), "no tik:probe row while applied"))
+            if f.keep(probe):
+                rmv = {"kind": "remove-wan-probe", "interface": "ether4", "host": probe["host"]}
+                f.apply_revert(rmv)  # the undo of the removal puts the check and both routes back as they were
+                f.keep(rmv)
+    out = f.done([{"kind": "remove-wan-probe", "interface": "ether4", "host": "192.0.2.53"}, {"kind": "remove-wan-probe", "interface": "ether4", "host": "192.0.2.54"}, {"kind": "remove-wan-failover", "interface": "ether4"}])
+    ros('/ip/address/remove [find comment="test: e2e wan"]')
+    return out
+
+
 # name for --only, function, kinds it covers (for the coverage list)
 SCENARIOS = [
     ("backups", sc_backups, ["export-config", "save-backup", "remove-backup-file"]),
@@ -996,6 +1018,7 @@ SCENARIOS = [
     ("mcp", sc_mcp, ["dns-record"]),
     ("switch-mode", sc_switch_mode, ["switch-mode", "leave-switch-mode"]),
     ("webfig", sc_webfig, ["webfig-key", "webfig-https"]),
+    ("multiwan", sc_multiwan, ["wan-probe", "remove-wan-probe"]),
 ]
 
 

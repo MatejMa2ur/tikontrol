@@ -11,6 +11,7 @@ use crate::ros::cmd::Cmd;
 use crate::ros::conn::{Router, Row};
 use serde::Deserialize;
 use serde_json::Value;
+use std::net::Ipv4Addr;
 
 const NETWATCH: &str = "/tool/netwatch";
 const ROUTE: &str = "/ip/route";
@@ -19,6 +20,7 @@ const FILTER: &str = "/ip/firewall/filter";
 const ADDR_LIST: &str = "/ip/firewall/address-list";
 const TABLE: &str = "/routing/table";
 const MEMBER: &str = "/interface/list/member";
+const ADDRESS: &str = "/ip/address";
 /// Everything weighted load balancing adds carries this one tag.
 pub const PCC: &str = "tik:pcc";
 /// Destinations that never go through the WAN tables: LANs, VPNs and the ISP's CGNAT range.
@@ -102,7 +104,14 @@ fn back(r: &mut dyn Router, path: &'static str, keys: &[&'static str], c: &str) 
         .iter()
         .filter(|x| x.get("comment").is_some_and(|v| v == c))
         .map(|row| {
-            let mut a: Vec<(&'static str, String)> = keys.iter().filter_map(|k| row.get(*k).filter(|x| !x.is_empty()).map(|x| (*k, if x == "true" || x == "false" { yn(x == "true") } else { x.clone() }))).collect();
+            let mut a: Vec<(&'static str, String)> = keys
+                .iter()
+                .filter_map(|k| {
+                    let x = row.get(*k).filter(|x| !x.is_empty())?;
+                    // the router prints the loss threshold as "20%" (or "20.0%"); it is written without the sign
+                    Some((*k, if x == "true" || x == "false" { yn(x == "true") } else if *k == "thr-loss-percent" { x.trim_end_matches('%').to_string() } else { x.clone() }))
+                })
+                .collect();
             a.push(("comment", c.to_string()));
             Op::add(path, a)
         })
@@ -117,18 +126,74 @@ fn off(x: &Row) -> bool {
     x.get("disabled").is_some_and(|v| v == "true" || v == "yes")
 }
 
-fn gateway(g: &str) -> Result<(String, bool), String> {
-    match ipv4(g) {
-        Ok(ip) => Ok((ip.to_string(), true)),
-        Err(_) => ros_name(g).map(|n| (n, false)).map_err(|_| format!("invalid gateway {g:?}: an IPv4 address, or the interface of a PPPoE/LTE WAN")),
+/// A WAN interface name for these intents: a RouterOS name without spaces (it goes into tags and table names).
+fn wan_name(s: &str) -> Result<String, String> {
+    let n = ros_name(s)?;
+    if n.contains(' ') {
+        return Err(format!("{n:?}: WAN names with spaces aren't supported here"));
     }
+    Ok(n)
+}
+
+/// The router's IPv4 addresses: (network, prefix length, interface), enabled ones only.
+fn addresses(r: &mut dyn Router) -> Result<Vec<(Ipv4Addr, u8, String)>, String> {
+    Ok(r.run(&Cmd::new(&format!("{ADDRESS}/print")).proplist(&["address", "interface", "disabled"]))?
+        .iter()
+        .filter(|x| !off(x))
+        .filter_map(|x| {
+            let (a, len) = x.get("address")?.split_once('/')?;
+            let (a, len) = (a.parse::<Ipv4Addr>().ok()?, len.parse::<u8>().ok().filter(|l| *l <= 32)?);
+            Some((net(a, len), len, x.get("interface")?.clone()))
+        })
+        .collect())
+}
+
+fn net(a: Ipv4Addr, len: u8) -> Ipv4Addr {
+    let mask = if len == 0 { 0 } else { u32::MAX << (32 - u32::from(len)) };
+    Ipv4Addr::from(u32::from(a) & mask)
+}
+
+fn inside(a: Ipv4Addr, n: Ipv4Addr, len: u8) -> bool {
+    net(a, len) == n
+}
+
+/// The enabled members of the WAN interface list.
+fn wan_members(r: &mut dyn Router) -> Result<Vec<String>, String> {
+    Ok(r.run(&Cmd::new(&format!("{MEMBER}/print")).proplist(&["list", "interface", "disabled"]))?
+        .iter()
+        .filter(|m| m.get("list").is_some_and(|l| l == "WAN") && !off(m))
+        .filter_map(|m| m.get("interface").cloned())
+        .collect())
+}
+
+/// A WAN's gateway as a route takes it, bound to that WAN: `<ip>%<interface>` for an IPv4 gateway, which must be
+/// inside an address network on that interface; the interface itself for a point-to-point WAN (PPPoE, LTE).
+/// Also whether it is an address (check-gateway=ping only works there).
+fn gateway(g: &str, ifn: &str, addrs: &[(Ipv4Addr, u8, String)]) -> Result<(String, Option<Ipv4Addr>), String> {
+    let g = g.trim();
+    if let Ok(ip) = ipv4(g) {
+        if !addrs.iter().any(|(n, len, i)| i == ifn && inside(ip, *n, *len)) {
+            return Err(format!("gateway {ip} isn't in a network {ifn} has an address in"));
+        }
+        return Ok((format!("{ip}%{ifn}"), Some(ip)));
+    }
+    if g == ifn {
+        return Ok((ifn.to_string(), None));
+    }
+    Err(format!("invalid gateway {g:?} for {ifn}: an IPv4 address in its network, or {ifn} itself for a PPPoE/LTE WAN"))
+}
+
+/// Not a target a probe pinned to one WAN may take: it would send local or shared-address traffic out that WAN.
+fn public(h: Ipv4Addr) -> bool {
+    let o = h.octets();
+    !(h.is_private() || h.is_link_local() || h.is_loopback() || h.is_unspecified() || h.is_broadcast() || h.is_multicast() || (o[0] == 100 && (64..128).contains(&o[1])) || o[0] == 0 || o[0] >= 240)
 }
 
 fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
     use I::*;
     Ok(match i {
         WanProbe { interface, host, gateway: gw, probe, port, interval, loss_pct, latency_ms } => {
-            let ifn = ros_name(&interface)?;
+            let ifn = wan_name(&interface)?;
             let host = ipv4(&host)?;
             if host.is_unspecified() || host.is_broadcast() || host.is_multicast() || host.is_loopback() {
                 return Err("the probe target must be a unicast address".into());
@@ -136,6 +201,9 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
             let interval = duration(&interval)?;
             if !secs(&interval).is_some_and(|s| (5..=3600).contains(&s)) {
                 return Err("interval must be 5s to 1h".into());
+            }
+            if !wan_members(r)?.contains(&ifn) {
+                return Err(format!("{ifn} is not in the WAN interface list"));
             }
             let c = probe_tag(&ifn, &host.to_string());
             if tagged(r, NETWATCH, &c)? {
@@ -186,13 +254,22 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
             let mut undo = vec![rm(NETWATCH, "comment", &c)];
             let pinned = !gw.trim().is_empty();
             if pinned {
-                let (g, _) = gateway(gw.trim())?;
+                let addrs = addresses(r)?;
+                let (g, gip) = gateway(&gw, &ifn, &addrs)?;
+                if !public(host) || addrs.iter().any(|(n, len, _)| inside(host, *n, *len)) {
+                    return Err(format!("{host} is a local, private or shared (CGNAT) address: a pinned probe needs a public target"));
+                }
+                if gip == Some(host) {
+                    return Err("the target can't be the gateway itself: probe something beyond it".into());
+                }
                 let dst = format!("{host}/32");
                 // a second /32 next to someone's own would make the two share the traffic (ECMP)
                 if rows(r, ROUTE, &["dst-address", "routing-table"], "dst-address", &dst)?.iter().any(|x| x.get("dst-address") == Some(&dst) && x.get("routing-table").is_none_or(|t| t.is_empty() || t == "main")) {
                     return Err(format!("a route to {dst} exists already: pick another probe target"));
                 }
-                ops.push(Op::add(ROUTE, vec![("dst-address", dst), ("gateway", g), ("comment", c.clone())]));
+                ops.push(Op::add(ROUTE, vec![("dst-address", dst.clone()), ("gateway", g), ("comment", c.clone())]));
+                // when the WAN is down the probe must fail, not find its way out of another WAN
+                ops.push(Op::add(ROUTE, vec![("dst-address", dst), ("blackhole", "yes".into()), ("distance", "254".into()), ("comment", c.clone())]));
                 undo.push(rm(ROUTE, "comment", &c));
             }
             ops.push(Op::add(NETWATCH, a));
@@ -207,7 +284,7 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
             p
         }
         RemoveWanProbe { interface, host } => {
-            let (ifn, host) = (ros_name(&interface)?, ipv4(&host)?);
+            let (ifn, host) = (wan_name(&interface)?, ipv4(&host)?);
             let c = probe_tag(&ifn, &host.to_string());
             let kind = rows(r, NETWATCH, &["type", "comment"], "comment", &c)?.into_iter().find(|x| x.get("comment") == Some(&c)).ok_or("only probes set up by tikontrol can be removed here")?;
             // only the fields of its own type: RouterOS refuses a tcp-conn field on an icmp check
@@ -215,7 +292,7 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
                 Some("tcp-conn") => &["host", "type", "interval", "port", "thr-tcp-conn-time", "disabled"],
                 _ => &["host", "type", "interval", "thr-loss-percent", "thr-avg", "disabled"],
             };
-            let mut undo = back(r, ROUTE, &["dst-address", "gateway", "disabled"], &c)?;
+            let mut undo = back(r, ROUTE, &["dst-address", "gateway", "blackhole", "distance", "disabled"], &c)?;
             undo.extend(back(r, NETWATCH, keys, &c)?);
             plan(format!("Remove SLA probe {host} on {ifn}"), Risk::Low, vec![rm(NETWATCH, "comment", &c), rm(ROUTE, "comment", &c)], undo)
         }
@@ -249,7 +326,7 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
     })
 }
 
-const MANGLE_KEYS: &[&str] = &["chain", "in-interface", "in-interface-list", "connection-mark", "dst-address-type", "dst-address-list", "per-connection-classifier", "action", "new-connection-mark", "new-routing-mark", "passthrough", "disabled"];
+const MANGLE_KEYS: &[&str] = &["chain", "in-interface", "in-interface-list", "connection-state", "connection-mark", "dst-address-type", "dst-address-list", "per-connection-classifier", "action", "new-connection-mark", "new-routing-mark", "passthrough", "disabled"];
 
 /// Marking stops first; a routing table goes last, once nothing points at it.
 fn removal() -> Vec<Op> {
@@ -267,15 +344,19 @@ fn weights(wans: Vec<Wan>, r: &mut dyn Router) -> Result<Plan, String> {
     }
     let mut w = vec![];
     for x in &wans {
-        let ifn = ros_name(&x.interface)?;
+        let ifn = wan_name(&x.interface)?;
         if !(1..=10).contains(&x.weight) {
             return Err(format!("weight of {ifn} must be 1-10"));
         }
         if w.iter().any(|(n, _, _, _): &(String, String, bool, u8)| *n == ifn) {
             return Err(format!("{ifn} is listed twice"));
         }
-        let (g, ip) = gateway(x.gateway.trim())?;
-        w.push((ifn, g, ip, x.weight));
+        w.push((ifn, x.gateway.clone(), false, x.weight));
+    }
+    let addrs = addresses(r)?;
+    for x in &mut w {
+        let (g, ip) = gateway(&x.1, &x.0, &addrs)?;
+        (x.1, x.2) = (g, ip.is_some());
     }
     // what is there already
     for path in [MANGLE, ROUTE, TABLE, FILTER, ADDR_LIST] {
@@ -283,14 +364,23 @@ fn weights(wans: Vec<Wan>, r: &mut dyn Router) -> Result<Plan, String> {
             return Err("weighted load balancing is already set up by tikontrol: turn it off first".into());
         }
     }
-    let mangle = r.run(&Cmd::new(&format!("{MANGLE}/print")).proplist(&["action", "per-connection-classifier", "disabled", "dynamic", "comment"]))?;
-    let clash = mangle.iter().filter(|x| !off(x) && x.get("dynamic").is_none_or(|d| d != "true") && x.get("comment").is_none_or(|c| !c.starts_with("tik:"))).filter(|x| matches!(x.get("action").map(String::as_str), Some("mark-connection" | "mark-routing")) || x.get("per-connection-classifier").is_some_and(|v| !v.is_empty())).count();
+    let mangle = r.run(&Cmd::new(&format!("{MANGLE}/print")).proplist(&["chain", "action", "passthrough", "per-connection-classifier", "disabled", "dynamic", "comment"]))?;
+    // ours go at the end of mangle: a rule that marks too, or ends prerouting before them (accept, passthrough=no), fights them
+    let clash = mangle
+        .iter()
+        .filter(|x| !off(x) && x.get("dynamic").is_none_or(|d| d != "true") && x.get("comment").is_none_or(|c| c != PCC))
+        .filter(|x| {
+            let act = x.get("action").map(String::as_str);
+            let stops = x.get("chain").is_some_and(|c| c == "prerouting") && (act == Some("accept") || x.get("passthrough").is_some_and(|p| p == "false" || p == "no"));
+            stops || matches!(act, Some("mark-connection" | "mark-routing")) || x.get("per-connection-classifier").is_some_and(|v| !v.is_empty())
+        })
+        .count();
     if clash > 0 {
-        return Err(format!("{clash} mangle rule{} not made by tikontrol already mark{} connections or routing: two sets of marks would fight. Remove or disable {} first", if clash == 1 { "" } else { "s" }, if clash == 1 { "s" } else { "" }, if clash == 1 { "it" } else { "them" }));
+        return Err(format!("{clash} mangle rule{} already mark{} connections or routing, or end prerouting before tikontrol's rules would run: two sets of marks would fight. Remove or disable {} first", if clash == 1 { "" } else { "s" }, if clash == 1 { "s" } else { "" }, if clash == 1 { "it" } else { "them" }));
     }
-    let members = r.run(&Cmd::new(&format!("{MEMBER}/print")).proplist(&["list", "interface", "disabled"]))?;
+    let members = wan_members(r)?;
     for (ifn, ..) in &w {
-        if !members.iter().any(|m| m.get("list").is_some_and(|l| l == "WAN") && m.get("interface") == Some(ifn) && !off(m)) {
+        if !members.contains(ifn) {
             return Err(format!("{ifn} is not in the WAN interface list: without it its traffic isn't masqueraded or firewalled as WAN. Add it first (Second WAN)"));
         }
     }
@@ -311,8 +401,7 @@ fn weights(wans: Vec<Wan>, r: &mut dyn Router) -> Result<Plan, String> {
     for (i, t) in names.iter().enumerate() {
         for (j, (_, g, ip, _)) in w.iter().enumerate() {
             // an IPv4 gateway is resolved in the main table, where the WAN's connected route is (RouterOS 7 `@main`)
-            let g = if *ip { format!("{g}@main") } else { g.clone() };
-            let mut a = vec![("dst-address", "0.0.0.0/0".to_string()), ("gateway", g), ("distance", if i == j { "1" } else { "2" }.to_string()), ("routing-table", t.clone())];
+            let mut a = vec![("dst-address", "0.0.0.0/0".to_string()), ("gateway", g.clone()), ("distance", if i == j { 1 } else { 2 + j }.to_string()), ("routing-table", t.clone())];
             if *ip {
                 a.push(("check-gateway", "ping".into()));
             }
@@ -320,8 +409,17 @@ fn weights(wans: Vec<Wan>, r: &mut dyn Router) -> Result<Plan, String> {
             ops.push(Op::add(ROUTE, a));
         }
     }
-    for d in LOCAL {
-        ops.push(Op::add(ADDR_LIST, vec![("list", LOCAL_LIST.into()), ("address", d.into()), tag()]));
+    // plus the networks of every address not on a WAN (a LAN with public addresses), unless a range above covers them
+    let ranges: Vec<(Ipv4Addr, u8)> = LOCAL.iter().filter_map(|d| d.split_once('/')).filter_map(|(a, l)| Some((a.parse().ok()?, l.parse().ok()?))).collect();
+    let mut local: Vec<String> = LOCAL.iter().map(|d| d.to_string()).collect();
+    for (n, len, i) in &addrs {
+        let d = format!("{n}/{len}");
+        if !members.contains(i) && !ranges.iter().any(|(rn, rl)| len >= rl && inside(*n, *rn, *rl)) && !local.contains(&d) {
+            local.push(d);
+        }
+    }
+    for d in local {
+        ops.push(Op::add(ADDR_LIST, vec![("list", LOCAL_LIST.into()), ("address", d), tag()]));
     }
     // FastTracked packets skip mangle and would leave by the main table: keep marked connections out of FastTrack
     let filter = r.run(&Cmd::new(&format!("{FILTER}/print")).proplist(&[".id", "chain", "action", "disabled"]))?;
@@ -334,12 +432,12 @@ fn weights(wans: Vec<Wan>, r: &mut dyn Router) -> Result<Plan, String> {
     let total = w.iter().map(|x| u32::from(x.3)).sum::<u32>();
     // connections that come in on a WAN answer through it
     for ((ifn, ..), t) in w.iter().zip(&names) {
-        ops.push(Op::add(MANGLE, vec![("chain", "prerouting".into()), ("in-interface", ifn.clone()), ("connection-mark", "no-mark".into()), ("action", "mark-connection".into()), ("new-connection-mark", t.clone()), ("passthrough", "yes".into()), tag()]));
+        ops.push(Op::add(MANGLE, vec![("chain", "prerouting".into()), ("in-interface", ifn.clone()), ("connection-state", "new".into()), ("connection-mark", "no-mark".into()), ("action", "mark-connection".into()), ("new-connection-mark", t.clone()), ("passthrough", "yes".into()), tag()]));
     }
     // new connections from the LAN to the internet, spread by weight; both-addresses keeps a device and a server on one WAN
     for (k, i) in buckets(&w.iter().map(|x| x.3).collect::<Vec<_>>()).into_iter().enumerate() {
         ops.push(Op::add(MANGLE, vec![
-            ("chain", "prerouting".into()), ("in-interface-list", "!WAN".into()), ("connection-mark", "no-mark".into()), ("dst-address-type", "!local".into()), ("dst-address-list", format!("!{LOCAL_LIST}")),
+            ("chain", "prerouting".into()), ("in-interface-list", "!WAN".into()), ("connection-state", "new".into()), ("connection-mark", "no-mark".into()), ("dst-address-type", "!local".into()), ("dst-address-list", format!("!{LOCAL_LIST}")),
             ("per-connection-classifier", format!("both-addresses:{total}/{k}")), ("action", "mark-connection".into()), ("new-connection-mark", names[i].clone()), ("passthrough", "yes".into()), tag(),
         ]));
     }
@@ -352,11 +450,12 @@ fn weights(wans: Vec<Wan>, r: &mut dyn Router) -> Result<Plan, String> {
         HIGH_WAN,
         "Per connection: every connection between a device and a server stays on one WAN, so logins and downloads don't jump between public IPs. One download still uses one WAN.",
         "If a WAN's gateway changes (DHCP from the ISP), its routes keep the old one: turn this off and on again with the new gateway.",
+        "IPv4 only: IPv6 connections keep using the main routing table.",
     ]);
     if fasttrack.is_some() {
         p.warnings.push("Balanced connections are kept out of FastTrack (the rules go right before it), which costs CPU on fast lines.".into());
     }
-    if rows(r, ROUTE, &["comment"], "comment", "tik:failover:")?.iter().any(|x| x.get("comment").is_some_and(|c| c.starts_with("tik:failover:"))) {
+    if r.run(&Cmd::new(&format!("{ROUTE}/print")).proplist(&["comment"]))?.iter().any(|x| x.get("comment").is_some_and(|c| c.starts_with("tik:failover:"))) {
         p.warnings.push("A second WAN (failover or load balancing) from tikontrol is still set: it keeps deciding for the router's own traffic and for LAN traffic that isn't balanced.".into());
     }
     Ok(p)
@@ -375,49 +474,89 @@ mod tests {
         compile(&v, f).expect("own kind").expect_err("refused")
     }
 
+    /// Two WANs (ether1 198.51.100.0/24, ether2 203.0.113.0/24, pppoe-out1), a LAN bridge, FastTrack on.
+    fn wans() -> Fake {
+        let mut f = Fake::default();
+        f.answers.insert("/interface/list/member/print".into(), Ok(vec![
+            row(&[("list", "WAN"), ("interface", "ether1")]), row(&[("list", "WAN"), ("interface", "ether2")]), row(&[("list", "WAN"), ("interface", "pppoe-out1")]),
+            row(&[("list", "WAN"), ("interface", "ether9"), ("disabled", "true")]), row(&[("list", "LAN"), ("interface", "bridge")]),
+        ]));
+        f.answers.insert("/ip/address/print".into(), Ok(vec![
+            row(&[("address", "198.51.100.10/24"), ("interface", "ether1")]), row(&[("address", "203.0.113.20/24"), ("interface", "ether2")]),
+            row(&[("address", "192.168.88.1/24"), ("interface", "bridge")]), row(&[("address", "192.0.2.1/28"), ("interface", "vlan30")]),
+            row(&[("address", "192.0.2.129/25"), ("interface", "vlan40"), ("disabled", "true")]),
+        ]));
+        f.answers.insert("/ip/firewall/filter/print".into(), Ok(vec![row(&[(".id", "*3"), ("chain", "forward"), ("action", "accept")]), row(&[(".id", "*4"), ("chain", "forward"), ("action", "fasttrack-connection")])]));
+        f.answers.insert("/ip/firewall/mangle/print".into(), Ok(vec![
+            row(&[("chain", "forward"), ("action", "change-mss"), ("passthrough", "true"), ("comment", "tik:mss:ether1")]),
+            row(&[("chain", "prerouting"), ("action", "mark-routing"), ("disabled", "true"), ("comment", "old")]),
+        ]));
+        f
+    }
+
     #[test]
     fn probe_icmp_pinned_and_removed_exactly() {
-        let mut f = Fake::default();
-        let p = ok(json!({"kind":"wan-probe","interface":"ether2","host":"192.0.2.53","gateway":"198.51.100.1","loss_pct":20,"latency_ms":150}), &mut f);
+        let mut f = wans();
+        let p = ok(json!({"kind":"wan-probe","interface":"ether2","host":"192.0.2.200","gateway":"203.0.113.1","loss_pct":20,"latency_ms":150}), &mut f);
         assert_eq!(p.cli(), [
-            "/ip/route/add dst-address=192.0.2.53/32 gateway=198.51.100.1 comment=tik:probe:ether2:192.0.2.53",
-            "/tool/netwatch/add host=192.0.2.53 type=icmp interval=10s thr-loss-percent=20 thr-avg=150ms comment=tik:probe:ether2:192.0.2.53",
+            "/ip/route/add dst-address=192.0.2.200/32 gateway=\"203.0.113.1%ether2\" comment=tik:probe:ether2:192.0.2.200",
+            "/ip/route/add dst-address=192.0.2.200/32 blackhole=yes distance=254 comment=tik:probe:ether2:192.0.2.200",
+            "/tool/netwatch/add host=192.0.2.200 type=icmp interval=10s thr-loss-percent=20 thr-avg=150ms comment=tik:probe:ether2:192.0.2.200",
         ]);
-        assert_eq!(p.undo_cli(), [r#"/tool/netwatch/remove [find comment="tik:probe:ether2:192.0.2.53"]"#, r#"/ip/route/remove [find comment="tik:probe:ether2:192.0.2.53"]"#]);
+        assert_eq!(p.undo_cli(), [r#"/tool/netwatch/remove [find comment="tik:probe:ether2:192.0.2.200"]"#, r#"/ip/route/remove [find comment="tik:probe:ether2:192.0.2.200"]"#]);
         assert_eq!(p.risk, Risk::Low);
-        assert!(p.warnings.iter().any(|w| w.contains("All traffic to 192.0.2.53")));
-        // unpinned: no route, and the warning says what it measures
+        assert!(p.warnings.iter().any(|w| w.contains("All traffic to 192.0.2.200")));
+        // unpinned: no route, any target, and the warning says what it measures
         let u = ok(json!({"kind":"wan-probe","interface":"ether1","host":"192.0.2.1","interval":"30s"}), &mut f);
         assert_eq!(u.cli(), ["/tool/netwatch/add host=192.0.2.1 type=icmp interval=30s comment=tik:probe:ether1:192.0.2.1"]);
         assert!(u.warnings.iter().any(|w| w.contains("main routing table")));
-        // remove: the route and the check come back with their own fields only
+        // remove: both routes and the check come back with their own fields only, the loss threshold without its %
         f.answers.insert("/tool/netwatch/print".into(), Ok(vec![
-            row(&[("host", "192.0.2.53"), ("type", "icmp"), ("interval", "10s"), ("thr-loss-percent", "20"), ("thr-avg", "150ms"), ("thr-tcp-conn-time", "10s"), ("disabled", "false"), ("comment", "tik:probe:ether2:192.0.2.53")]),
+            row(&[("host", "192.0.2.200"), ("type", "icmp"), ("interval", "10s"), ("thr-loss-percent", "20%"), ("thr-avg", "150ms"), ("thr-tcp-conn-time", "10s"), ("disabled", "false"), ("comment", "tik:probe:ether2:192.0.2.200")]),
             row(&[("host", "192.0.2.9"), ("type", "icmp"), ("comment", "user's own")]),
         ]));
-        f.answers.insert("/ip/route/print".into(), Ok(vec![row(&[("dst-address", "192.0.2.53/32"), ("gateway", "198.51.100.1"), ("disabled", "false"), ("comment", "tik:probe:ether2:192.0.2.53")])]));
-        let rmv = ok(json!({"kind":"remove-wan-probe","interface":"ether2","host":"192.0.2.53"}), &mut f);
-        assert_eq!(rmv.cli(), [r#"/tool/netwatch/remove [find comment="tik:probe:ether2:192.0.2.53"]"#, r#"/ip/route/remove [find comment="tik:probe:ether2:192.0.2.53"]"#]);
+        f.answers.insert("/ip/route/print".into(), Ok(vec![
+            row(&[("dst-address", "192.0.2.200/32"), ("gateway", "203.0.113.1%ether2"), ("distance", "1"), ("disabled", "false"), ("comment", "tik:probe:ether2:192.0.2.200")]),
+            row(&[("dst-address", "192.0.2.200/32"), ("blackhole", "true"), ("distance", "254"), ("disabled", "false"), ("comment", "tik:probe:ether2:192.0.2.200")]),
+        ]));
+        let rmv = ok(json!({"kind":"remove-wan-probe","interface":"ether2","host":"192.0.2.200"}), &mut f);
+        assert_eq!(rmv.cli(), [r#"/tool/netwatch/remove [find comment="tik:probe:ether2:192.0.2.200"]"#, r#"/ip/route/remove [find comment="tik:probe:ether2:192.0.2.200"]"#]);
         assert_eq!(rmv.undo_cli(), [
-            "/ip/route/add dst-address=192.0.2.53/32 gateway=198.51.100.1 disabled=no comment=tik:probe:ether2:192.0.2.53",
-            "/tool/netwatch/add host=192.0.2.53 type=icmp interval=10s thr-loss-percent=20 thr-avg=150ms disabled=no comment=tik:probe:ether2:192.0.2.53",
+            "/ip/route/add dst-address=192.0.2.200/32 gateway=\"203.0.113.1%ether2\" distance=1 disabled=no comment=tik:probe:ether2:192.0.2.200",
+            "/ip/route/add dst-address=192.0.2.200/32 blackhole=yes distance=254 disabled=no comment=tik:probe:ether2:192.0.2.200",
+            "/tool/netwatch/add host=192.0.2.200 type=icmp interval=10s thr-loss-percent=20 thr-avg=150ms disabled=no comment=tik:probe:ether2:192.0.2.200",
         ]);
         // the same probe twice, and a /32 someone else routes
-        assert!(err(json!({"kind":"wan-probe","interface":"ether2","host":"192.0.2.53"}), &mut f).contains("exists already"));
-        assert!(err(json!({"kind":"wan-probe","interface":"ether3","host":"192.0.2.53","gateway":"198.51.100.1"}), &mut f).contains("route to 192.0.2.53/32"));
+        assert!(err(json!({"kind":"wan-probe","interface":"ether2","host":"192.0.2.200"}), &mut f).contains("exists already"));
+        assert!(err(json!({"kind":"wan-probe","interface":"ether1","host":"192.0.2.200","gateway":"198.51.100.1"}), &mut f).contains("route to 192.0.2.200/32"));
         assert!(err(json!({"kind":"remove-wan-probe","interface":"ether2","host":"192.0.2.9"}), &mut f).contains("only probes"));
     }
 
     #[test]
+    fn pinned_probe_targets_and_gateways_are_checked() {
+        let mut f = wans();
+        let probe = |host: &str, gw: &str| json!({"kind":"wan-probe","interface":"ether2","host":host,"gateway":gw});
+        for host in ["10.1.2.3", "172.16.0.1", "192.168.1.1", "100.64.1.1", "169.254.1.1", "192.0.2.5"] {
+            assert!(err(probe(host, "203.0.113.1"), &mut f).contains("public target"), "{host}");
+        }
+        assert!(err(probe("203.0.113.1", "203.0.113.1"), &mut f).contains("public target"), "inside its own network");
+        assert!(err(probe("192.0.2.201", "198.51.100.1"), &mut f).contains("isn't in a network ether2"));
+        assert!(err(probe("192.0.2.201", "ether1"), &mut f).contains("invalid gateway"));
+        assert!(err(json!({"kind":"wan-probe","interface":"bridge","host":"192.0.2.201"}), &mut f).contains("not in the WAN interface list"));
+        assert!(err(json!({"kind":"wan-probe","interface":"ether9","host":"192.0.2.201"}), &mut f).contains("not in the WAN interface list"), "a disabled member");
+        // a point-to-point WAN by its own name, with a tcp-conn check
+        let p = ok(json!({"kind":"wan-probe","interface":"pppoe-out1","host":"192.0.2.201","gateway":"pppoe-out1","type":"tcp-conn","port":443,"interval":"1m","latency_ms":300}), &mut f);
+        assert_eq!(p.cli()[0], "/ip/route/add dst-address=192.0.2.201/32 gateway=pppoe-out1 comment=tik:probe:pppoe-out1:192.0.2.201");
+        assert_eq!(p.cli()[2], "/tool/netwatch/add host=192.0.2.201 type=tcp-conn interval=1m port=443 thr-tcp-conn-time=300ms comment=tik:probe:pppoe-out1:192.0.2.201");
+    }
+
+    #[test]
     fn probe_tcp_and_validation() {
-        let mut f = Fake::default();
-        let p = ok(json!({"kind":"wan-probe","interface":"pppoe-out1","host":"203.0.113.7","gateway":"pppoe-out1","type":"tcp-conn","port":443,"interval":"1m","latency_ms":300}), &mut f);
-        assert_eq!(p.cli()[0], "/ip/route/add dst-address=203.0.113.7/32 gateway=pppoe-out1 comment=tik:probe:pppoe-out1:203.0.113.7");
-        assert_eq!(p.cli()[1], "/tool/netwatch/add host=203.0.113.7 type=tcp-conn interval=1m port=443 thr-tcp-conn-time=300ms comment=tik:probe:pppoe-out1:203.0.113.7");
+        let mut f = wans();
         f.answers.insert("/tool/netwatch/print".into(), Ok(vec![row(&[("host", "203.0.113.7"), ("type", "tcp-conn"), ("interval", "1m"), ("port", "443"), ("thr-avg", "100ms"), ("thr-tcp-conn-time", "300ms"), ("comment", "tik:probe:ether1:203.0.113.7")])]));
         let rmv = ok(json!({"kind":"remove-wan-probe","interface":"ether1","host":"203.0.113.7"}), &mut f);
         assert_eq!(rmv.undo_cli(), ["/tool/netwatch/add host=203.0.113.7 type=tcp-conn interval=1m port=443 thr-tcp-conn-time=300ms comment=tik:probe:ether1:203.0.113.7"], "no icmp field on a tcp-conn check");
-        let g = &mut Fake::default();
+        let g = &mut wans();
         for bad in [
             json!({"kind":"wan-probe","interface":"ether1","host":"203.0.113.7","type":"tcp-conn"}),
             json!({"kind":"wan-probe","interface":"ether1","host":"203.0.113.7","type":"tcp-conn","port":443,"loss_pct":10}),
@@ -431,18 +570,11 @@ mod tests {
             json!({"kind":"wan-probe","interface":"ether1","host":"example.net"}),
             json!({"kind":"wan-probe","interface":"ether1","host":"203.0.113.7","gateway":"a;b"}),
             json!({"kind":"wan-probe","interface":"ether/1","host":"203.0.113.7"}),
+            json!({"kind":"wan-probe","interface":"ether 1","host":"203.0.113.7"}),
             json!({"kind":"wan-probe","interface":"ether1","host":"203.0.113.7","up_script":"x"}),
         ] {
             assert!(compile(&bad, g).unwrap().is_err(), "{bad}");
         }
-    }
-
-    fn wans() -> Fake {
-        let mut f = Fake::default();
-        f.answers.insert("/interface/list/member/print".into(), Ok(vec![row(&[("list", "WAN"), ("interface", "ether1")]), row(&[("list", "WAN"), ("interface", "ether2")]), row(&[("list", "LAN"), ("interface", "bridge")])]));
-        f.answers.insert("/ip/firewall/filter/print".into(), Ok(vec![row(&[(".id", "*3"), ("chain", "forward"), ("action", "accept")]), row(&[(".id", "*4"), ("chain", "forward"), ("action", "fasttrack-connection")])]));
-        f.answers.insert("/ip/firewall/mangle/print".into(), Ok(vec![row(&[("action", "change-mss"), ("comment", "tik:mss:ether1")]), row(&[("action", "mark-routing"), ("disabled", "true"), ("comment", "old")])]));
-        f
     }
 
     #[test]
@@ -453,41 +585,54 @@ mod tests {
         let p = ok(json!({"kind":"wan-weights","wans":[{"interface":"ether1","gateway":"198.51.100.1","weight":2},{"interface":"ether2","gateway":"203.0.113.1","weight":1}]}), &mut f);
         assert_eq!(p.risk, Risk::High);
         let cli = p.cli();
+        let has = |c: &str| cli.iter().any(|x| x == c);
         assert_eq!(cli[0], "/routing/table/add name=tik-pcc-ether1 fib=\"\" comment=tik:pcc");
-        assert!(cli.contains(&"/ip/route/add dst-address=0.0.0.0/0 gateway=\"198.51.100.1@main\" distance=1 routing-table=tik-pcc-ether1 check-gateway=ping comment=tik:pcc".to_string()));
-        assert!(cli.contains(&"/ip/route/add dst-address=0.0.0.0/0 gateway=\"203.0.113.1@main\" distance=2 routing-table=tik-pcc-ether1 check-gateway=ping comment=tik:pcc".to_string()), "a backup in each table");
-        assert!(cli.contains(&"/ip/firewall/filter/add chain=forward connection-state=established,related connection-mark=tik-pcc-ether2 action=accept place-before=*4 comment=tik:pcc".to_string()), "before FastTrack");
+        assert!(has("/ip/route/add dst-address=0.0.0.0/0 gateway=\"198.51.100.1%ether1\" distance=1 routing-table=tik-pcc-ether1 check-gateway=ping comment=tik:pcc"));
+        assert!(has("/ip/route/add dst-address=0.0.0.0/0 gateway=\"203.0.113.1%ether2\" distance=3 routing-table=tik-pcc-ether1 check-gateway=ping comment=tik:pcc"), "a backup in each table, 2 + its index");
+        assert!(has("/ip/route/add dst-address=0.0.0.0/0 gateway=\"198.51.100.1%ether1\" distance=2 routing-table=tik-pcc-ether2 check-gateway=ping comment=tik:pcc"));
+        assert!(has("/ip/firewall/filter/add chain=forward connection-state=established,related connection-mark=tik-pcc-ether2 action=accept place-before=*4 comment=tik:pcc"), "before FastTrack");
         let pcc: Vec<&String> = cli.iter().filter(|c| c.contains("per-connection-classifier")).collect();
         assert_eq!(pcc.len(), 3);
         assert!(pcc[0].contains("per-connection-classifier=both-addresses:3/0") && pcc[0].ends_with("new-connection-mark=tik-pcc-ether1 passthrough=yes comment=tik:pcc"));
         assert!(pcc[1].contains("both-addresses:3/1") && pcc[1].contains("new-connection-mark=tik-pcc-ether1"));
         assert!(pcc[2].contains("both-addresses:3/2") && pcc[2].contains("new-connection-mark=tik-pcc-ether2"));
-        assert!(pcc[0].contains("in-interface-list=\"!WAN\" connection-mark=no-mark dst-address-type=\"!local\" dst-address-list=\"!tik-pcc-local\""));
-        assert!(cli.contains(&"/ip/firewall/mangle/add chain=prerouting in-interface=ether2 connection-mark=no-mark action=mark-connection new-connection-mark=tik-pcc-ether2 passthrough=yes comment=tik:pcc".to_string()), "inbound stays on its WAN");
-        assert!(cli.contains(&"/ip/firewall/mangle/add chain=output connection-mark=tik-pcc-ether1 action=mark-routing new-routing-mark=tik-pcc-ether1 passthrough=no comment=tik:pcc".to_string()));
-        assert_eq!(cli.iter().filter(|c| c.starts_with("/ip/firewall/address-list/add list=tik-pcc-local")).count(), 4);
+        assert!(pcc[0].contains("in-interface-list=\"!WAN\" connection-state=new connection-mark=no-mark dst-address-type=\"!local\" dst-address-list=\"!tik-pcc-local\""));
+        assert!(has("/ip/firewall/mangle/add chain=prerouting in-interface=ether2 connection-state=new connection-mark=no-mark action=mark-connection new-connection-mark=tik-pcc-ether2 passthrough=yes comment=tik:pcc"), "inbound stays on its WAN");
+        assert!(has("/ip/firewall/mangle/add chain=output connection-mark=tik-pcc-ether1 action=mark-routing new-routing-mark=tik-pcc-ether1 passthrough=no comment=tik:pcc"));
+        // private ranges, plus the public LAN 192.0.2.0/28 (not WAN, enabled); the WAN networks and a disabled address are not
+        let list: Vec<&str> = cli.iter().filter_map(|c| c.strip_prefix("/ip/firewall/address-list/add list=tik-pcc-local address=")).map(|c| c.trim_end_matches(" comment=tik:pcc")).collect();
+        assert_eq!(list, ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "192.0.2.0/28"]);
         // tables come first and go last
         assert_eq!(p.undo_cli(), [
             r#"/ip/firewall/mangle/remove [find comment="tik:pcc"]"#, r#"/ip/firewall/filter/remove [find comment="tik:pcc"]"#, r#"/ip/firewall/address-list/remove [find comment="tik:pcc"]"#,
             r#"/ip/route/remove [find comment="tik:pcc"]"#, r#"/routing/table/remove [find comment="tik:pcc"]"#,
         ]);
         assert!(p.warnings.iter().any(|w| w.contains("FastTrack")));
+        assert!(p.warnings.iter().any(|w| w.contains("IPv6")));
         // a PPPoE WAN by its interface: no check-gateway
-        let q = ok(json!({"kind":"wan-weights","wans":[{"interface":"ether1","gateway":"198.51.100.1","weight":1},{"interface":"ether2","gateway":"ether2","weight":1}]}), &mut wans());
-        assert!(q.cli().contains(&"/ip/route/add dst-address=0.0.0.0/0 gateway=ether2 distance=1 routing-table=tik-pcc-ether2 comment=tik:pcc".to_string()));
+        let q = ok(json!({"kind":"wan-weights","wans":[{"interface":"ether1","gateway":"198.51.100.1","weight":1},{"interface":"pppoe-out1","gateway":"pppoe-out1","weight":1}]}), &mut wans());
+        assert!(q.cli().contains(&"/ip/route/add dst-address=0.0.0.0/0 gateway=pppoe-out1 distance=1 routing-table=tik-pcc-pppoe-out1 comment=tik:pcc".to_string()));
     }
 
     #[test]
     fn weights_refuse_conflicts_and_bad_input() {
         let two = |a: &str, b: &str| json!({"kind":"wan-weights","wans":[{"interface":a,"gateway":"198.51.100.1","weight":1},{"interface":b,"gateway":"203.0.113.1","weight":1}]});
+        let with_mangle = |r: Vec<crate::ros::conn::Row>| {
+            let mut f = wans();
+            f.answers.insert("/ip/firewall/mangle/print".into(), Ok(r));
+            f
+        };
+        assert!(err(two("ether1", "ether2"), &mut with_mangle(vec![row(&[("chain", "prerouting"), ("action", "mark-connection"), ("comment", "my vpn split")])])).contains("1 mangle rule already marks"));
+        assert!(err(two("ether1", "ether2"), &mut with_mangle(vec![row(&[("chain", "prerouting"), ("action", "accept"), ("per-connection-classifier", "src-address:2/0")])])).contains("mangle rule"));
+        assert!(err(two("ether1", "ether2"), &mut with_mangle(vec![row(&[("chain", "prerouting"), ("action", "accept"), ("comment", "skip lan")])])).contains("end prerouting"));
+        assert!(err(two("ether1", "ether2"), &mut with_mangle(vec![row(&[("chain", "prerouting"), ("action", "mark-packet"), ("passthrough", "false")])])).contains("end prerouting"));
+        assert!(err(two("ether1", "ether2"), &mut with_mangle(vec![row(&[("chain", "prerouting"), ("action", "mark-routing"), ("comment", "tik:pbr:x")])])).contains("mangle rule"), "only tik:pcc is exempt");
+        assert!(ok(two("ether1", "ether2"), &mut with_mangle(vec![row(&[("chain", "forward"), ("action", "accept"), ("passthrough", "false")])])).risk == Risk::High, "forward rules don't stop prerouting");
         let mut f = wans();
-        f.answers.insert("/ip/firewall/mangle/print".into(), Ok(vec![row(&[("action", "mark-connection"), ("comment", "my vpn split")])]));
-        assert!(err(two("ether1", "ether2"), &mut f).contains("1 mangle rule not made by tikontrol"));
-        let mut f = wans();
-        f.answers.insert("/ip/firewall/mangle/print".into(), Ok(vec![row(&[("action", "accept"), ("per-connection-classifier", "src-address:2/0")])]));
-        assert!(err(two("ether1", "ether2"), &mut f).contains("mangle rule"));
-        assert!(err(two("ether1", "ether3"), &mut wans()).contains("ether3 is not in the WAN interface list"));
+        f.answers.insert("/interface/list/member/print".into(), Ok(vec![row(&[("list", "WAN"), ("interface", "ether1")])]));
+        assert!(err(two("ether1", "ether2"), &mut f).contains("ether2 is not in the WAN interface list"));
         assert!(err(two("ether1", "ether1"), &mut wans()).contains("twice"));
+        assert!(err(two("ether2", "ether1"), &mut wans()).contains("isn't in a network ether2"), "gateways checked against their own WAN");
         let mut f = wans();
         f.answers.insert("/routing/table/print".into(), Ok(vec![row(&[("name", "tik-pcc-ether2")])]));
         assert!(err(two("ether1", "ether2"), &mut f).contains("routing table tik-pcc-ether2"));
@@ -501,12 +646,15 @@ mod tests {
             json!({"kind":"wan-weights","wans":[{"interface":"ether1","gateway":"198.51.100.1","weight":11},{"interface":"ether2","gateway":"203.0.113.1","weight":1}]}),
             json!({"kind":"wan-weights","wans":[{"interface":"ether1","gateway":"a\"b","weight":1},{"interface":"ether2","gateway":"203.0.113.1","weight":1}]}),
             json!({"kind":"wan-weights","wans":[{"interface":"ether1","gateway":"198.51.100.1","weight":1,"x":1},{"interface":"ether2","gateway":"203.0.113.1","weight":1}]}),
+            json!({"kind":"wan-weights","wans":[{"interface":"ether 1","gateway":"198.51.100.1","weight":1},{"interface":"ether2","gateway":"203.0.113.1","weight":1}]}),
         ] {
             assert!(compile(&bad, g).unwrap().is_err(), "{bad}");
         }
-        // an earlier tikontrol second WAN still decides for unbalanced traffic
+        // an earlier tikontrol second WAN still decides for unbalanced traffic; the route query isn't trusted to filter
         let mut f = wans();
-        f.answers.insert("/ip/route/print".into(), Ok(vec![row(&[("comment", "tik:failover:ether2")])]));
+        f.answers.insert("/ip/route/print".into(), Ok(vec![row(&[("comment", "defconf")])]));
+        assert!(!ok(two("ether1", "ether2"), &mut f).warnings.iter().any(|w| w.contains("second WAN")), "a non-matching row");
+        f.answers.insert("/ip/route/print".into(), Ok(vec![row(&[("comment", "defconf")]), row(&[("comment", "tik:failover:ether2")])]));
         assert!(ok(two("ether1", "ether2"), &mut f).warnings.iter().any(|w| w.contains("second WAN")));
     }
 
@@ -514,22 +662,22 @@ mod tests {
     fn weights_removed_with_exact_undo() {
         let mut f = Fake::default();
         f.answers.insert("/routing/table/print".into(), Ok(vec![row(&[("name", "main")]), row(&[("name", "tik-pcc-ether1"), ("comment", "tik:pcc")])]));
-        f.answers.insert("/ip/route/print".into(), Ok(vec![row(&[("dst-address", "0.0.0.0/0"), ("gateway", "198.51.100.1@main"), ("distance", "1"), ("routing-table", "tik-pcc-ether1"), ("check-gateway", "ping"), ("disabled", "false"), ("comment", "tik:pcc")]), row(&[("dst-address", "0.0.0.0/0"), ("comment", "defconf")])]));
+        f.answers.insert("/ip/route/print".into(), Ok(vec![row(&[("dst-address", "0.0.0.0/0"), ("gateway", "198.51.100.1%ether1"), ("distance", "1"), ("routing-table", "tik-pcc-ether1"), ("check-gateway", "ping"), ("disabled", "false"), ("comment", "tik:pcc")]), row(&[("dst-address", "0.0.0.0/0"), ("comment", "defconf")])]));
         f.answers.insert("/ip/firewall/address-list/print".into(), Ok(vec![row(&[("list", "tik-pcc-local"), ("address", "10.0.0.0/8"), ("comment", "tik:pcc")])]));
         f.answers.insert("/ip/firewall/filter/print".into(), Ok(vec![
             row(&[(".id", "*1"), ("chain", "forward"), ("action", "accept"), ("comment", "defconf")]),
             row(&[(".id", "*9"), ("chain", "forward"), ("connection-state", "established,related"), ("connection-mark", "tik-pcc-ether1"), ("action", "accept"), ("disabled", "false"), ("comment", "tik:pcc")]),
             row(&[(".id", "*4"), ("chain", "forward"), ("action", "fasttrack-connection"), ("comment", "defconf")]),
         ]));
-        f.answers.insert("/ip/firewall/mangle/print".into(), Ok(vec![row(&[("chain", "prerouting"), ("in-interface-list", "!WAN"), ("connection-mark", "no-mark"), ("per-connection-classifier", "both-addresses:2/0"), ("action", "mark-connection"), ("new-connection-mark", "tik-pcc-ether1"), ("passthrough", "true"), ("comment", "tik:pcc")])]));
+        f.answers.insert("/ip/firewall/mangle/print".into(), Ok(vec![row(&[("chain", "prerouting"), ("in-interface-list", "!WAN"), ("connection-state", "new"), ("connection-mark", "no-mark"), ("per-connection-classifier", "both-addresses:2/0"), ("action", "mark-connection"), ("new-connection-mark", "tik-pcc-ether1"), ("passthrough", "true"), ("comment", "tik:pcc")])]));
         let p = ok(json!({"kind":"remove-wan-weights"}), &mut f);
         assert_eq!(p.cli()[0], r#"/ip/firewall/mangle/remove [find comment="tik:pcc"]"#);
         assert_eq!(p.undo_cli(), [
             "/routing/table/add name=tik-pcc-ether1 fib=\"\" comment=tik:pcc",
-            "/ip/route/add dst-address=0.0.0.0/0 gateway=\"198.51.100.1@main\" distance=1 routing-table=tik-pcc-ether1 check-gateway=ping disabled=no comment=tik:pcc",
+            "/ip/route/add dst-address=0.0.0.0/0 gateway=\"198.51.100.1%ether1\" distance=1 routing-table=tik-pcc-ether1 check-gateway=ping disabled=no comment=tik:pcc",
             "/ip/firewall/address-list/add list=tik-pcc-local address=10.0.0.0/8 comment=tik:pcc",
             "/ip/firewall/filter/add chain=forward connection-state=established,related connection-mark=tik-pcc-ether1 action=accept disabled=no place-before=*4 comment=tik:pcc",
-            "/ip/firewall/mangle/add chain=prerouting in-interface-list=\"!WAN\" connection-mark=no-mark per-connection-classifier=both-addresses:2/0 action=mark-connection new-connection-mark=tik-pcc-ether1 passthrough=yes comment=tik:pcc",
+            "/ip/firewall/mangle/add chain=prerouting in-interface-list=\"!WAN\" connection-state=new connection-mark=no-mark per-connection-classifier=both-addresses:2/0 action=mark-connection new-connection-mark=tik-pcc-ether1 passthrough=yes comment=tik:pcc",
         ]);
         assert!(err(json!({"kind":"remove-wan-weights"}), &mut Fake::default()).contains("isn't set up"));
     }
@@ -538,7 +686,7 @@ mod tests {
     fn plans_pass_the_final_checks() {
         let p = crate::apply::compile_value(&json!({"kind":"wan-weights","wans":[{"interface":"ether1","gateway":"198.51.100.1","weight":3},{"interface":"ether2","gateway":"203.0.113.1","weight":2}]}), &mut wans()).unwrap();
         assert!(crate::apply::revert_script("t1", &p).is_ok());
-        let p = crate::apply::compile_value(&json!({"kind":"wan-probe","interface":"ether2","host":"192.0.2.53","gateway":"198.51.100.1"}), &mut Fake::default()).unwrap();
+        let p = crate::apply::compile_value(&json!({"kind":"wan-probe","interface":"ether2","host":"192.0.2.200","gateway":"203.0.113.1"}), &mut wans()).unwrap();
         assert!(crate::apply::revert_script("t2", &p).is_ok());
         assert!(compile(&json!({"kind":"wan-failover"}), &mut Fake::default()).is_none());
     }
