@@ -7,8 +7,9 @@ still waiting for a test on real hardware.
 
 ## [Unreleased]
 
-- **Companion:** the release can sign and notarise the macOS app with a Developer ID when the optional signing
-  secrets are set (docs/RELEASING.md); without them it stays unsigned as before.
+- **Companion:** the release can sign and notarise the macOS app with a Developer ID, and sign the Windows app
+  through SignPath Foundation's free open-source signing, each when its optional secrets are set
+  (docs/RELEASING.md, docs/CODE_SIGNING.md); without them the builds stay unsigned as before.
 - **Adding a router in one sign-in:** connecting another router (or reconnecting one) asks for that router's admin
   account once; tikontrol creates its read-only user there, and with "a stored writer user" also a separate
   `tikontrol-write` user, both with random passwords stored encrypted. The admin password is never stored. The
