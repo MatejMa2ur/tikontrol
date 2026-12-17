@@ -5,6 +5,9 @@
 
 use std::path::PathBuf;
 
+/// Started by the start-up entry: begin in the tray, without the window. A launch by hand always shows it.
+pub const BACKGROUND: &str = "--background";
+
 #[cfg_attr(windows, allow(dead_code))]
 const LABEL: &str = "io.github.matejma2ur.tikontrol.companion";
 #[cfg(windows)]
@@ -33,9 +36,9 @@ fn file() -> Option<PathBuf> {
 #[cfg_attr(windows, allow(dead_code))]
 pub fn entry(exe: &str) -> String {
     if cfg!(target_os = "macos") {
-        format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>{LABEL}</string>\n<key>ProgramArguments</key><array><string>{exe}</string></array>\n<key>RunAtLoad</key><true/>\n</dict></plist>\n")
+        format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>{LABEL}</string>\n<key>ProgramArguments</key><array><string>{exe}</string><string>{BACKGROUND}</string></array>\n<key>RunAtLoad</key><true/>\n</dict></plist>\n")
     } else {
-        format!("[Desktop Entry]\nType=Application\nName=tikontrol companion\nComment=VPN home and this computer's connection\nExec=\"{exe}\"\nX-GNOME-Autostart-enabled=true\n")
+        format!("[Desktop Entry]\nType=Application\nName=tikontrol companion\nComment=VPN home and this computer's connection\nExec=\"{exe}\" {BACKGROUND}\nX-GNOME-Autostart-enabled=true\n")
     }
 }
 
@@ -54,7 +57,7 @@ pub fn set(on: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
         let ok = if on {
-            crate::net::run("reg", &["add", RUN_KEY, "/v", "tikontrol companion", "/t", "REG_SZ", "/d", &format!("\"{}\"", exe()?), "/f"])
+            crate::net::run("reg", &["add", RUN_KEY, "/v", "tikontrol companion", "/t", "REG_SZ", "/d", &format!("\"{}\" {BACKGROUND}", exe()?), "/f"])
         } else {
             crate::net::run("reg", &["delete", RUN_KEY, "/v", "tikontrol companion", "/f"])
         };
@@ -76,6 +79,6 @@ mod tests {
     #[test]
     fn the_entry_starts_this_app() {
         let e = super::entry("/opt/tikontrol companion/tikontrol-companion");
-        assert!(e.contains("/opt/tikontrol companion/tikontrol-companion"));
+        assert!(e.contains("/opt/tikontrol companion/tikontrol-companion") && e.contains("--background"));
     }
 }

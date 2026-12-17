@@ -38,7 +38,14 @@ fn main() -> eframe::Result {
     let shared: worker::Shared = Arc::default();
     let seen: Arc<Mutex<mndp::Seen>> = Arc::default();
     let nearby = mndp::listen(seen.clone()).err();
+    let background = std::env::args().any(|a| a == autostart::BACKGROUND);
     let opts = eframe::NativeOptions {
+        // macOS: a menu bar app, without a Dock icon that does nothing while the window is hidden
+        #[cfg(target_os = "macos")]
+        event_loop_builder: Some(Box::new(|b| {
+            use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+            b.with_activation_policy(ActivationPolicy::Accessory);
+        })),
         viewport: eframe::egui::ViewportBuilder::default().with_title("tikontrol companion").with_inner_size([360.0, 560.0]).with_min_inner_size([320.0, 380.0]),
         ..Default::default()
     };
@@ -55,19 +62,21 @@ fn main() -> eframe::Result {
             tray::on_menu(move |id| {
                 let send = |c| { if let Ok(t) = menu_tx.lock() { let _ = t.send(c); } };
                 let st = menu_state.lock().map(|s| s.clone()).unwrap_or_default();
-                let show = || {
-                    menu_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
-                    menu_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
-                };
+                let show = || ui::show(&menu_ctx, true);
                 match id {
                     // no address yet: the window, where it is entered
                     tray::OPEN if st.cfg.tikontrol_url.is_empty() => show(),
                     tray::OPEN => ui::open_url(&st.cfg.tikontrol_url),
                     tray::SETTINGS => show(),
                     tray::TOGGLE if st.cfg.tunnel.is_some() => send(worker::Cmd::Vpn(!st.vpn_up)),
-                    tray::AUTO if st.cfg.tunnel.is_some() => send(worker::Cmd::Save(config::Config { auto_connect: !st.cfg.auto_connect, ..st.cfg.clone() })),
+                    tray::AUTO if st.cfg.tunnel.is_some() => send(worker::Cmd::SetAuto(!st.cfg.auto_connect)),
                     tray::START => send(worker::Cmd::Autostart(!st.autostart)),
-                    tray::QUIT => std::process::exit(0),
+                    // closed through the window, so the tray icon is dropped (no ghost icon on Windows)
+                    tray::QUIT => {
+                        ui::QUITTING.store(true, std::sync::atomic::Ordering::Relaxed);
+                        menu_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
+                        ui::show(&menu_ctx, true);
+                    }
                     _ => {}
                 }
                 menu_ctx.request_repaint();
@@ -80,17 +89,16 @@ fn main() -> eframe::Result {
                     let mut s = s;
                     let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(1)));
                     if s.read_exact(&mut b).is_ok() && &b == b"show" {
-                        show_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
-                        show_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
-                        show_ctx.request_repaint();
+                        ui::show(&show_ctx, true);
                     }
                 }
             });
             let tray = start_tray(shared.clone());
-            // set up already and there is a tray: live there, the window is for settings
+            // started by the start-up entry, set up and with a tray: stay in the tray. Started by hand, the window
+            // always shows, so the app is never invisible (e.g. on a desktop without a tray host).
             let cfg = config::load();
-            if tray.exists && (cfg.tunnel.is_some() || !cfg.tikontrol_url.is_empty()) {
-                ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(false));
+            if background && tray.exists && (cfg.tunnel.is_some() || !cfg.tikontrol_url.is_empty()) {
+                ui::show(&ctx, false);
             }
             Ok(Box::new(ui::App::new(shared, seen, tx, tray, nearby)))
         }),

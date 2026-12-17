@@ -1,6 +1,6 @@
 //! The tray (menu bar) icon: the app's main face. Its menu shows where things stand and does the everyday things;
-//! the window is only for setting up. Clicking the icon (Windows, macOS) opens tikontrol in the browser; the menu
-//! opens on a right click there, and on any click on Linux. Linux needs the tray on a GTK thread; Windows and macOS
+//! the window is only for setting up. On Windows a click on the icon opens tikontrol in the browser and a right click
+//! the menu; on macOS and Linux any click opens the menu, whose first item opens tikontrol. Linux needs the tray on a GTK thread; Windows and macOS
 //! on the window's main thread.
 
 use crate::worker::State;
@@ -110,7 +110,8 @@ impl Tray {
         menu.append_items(&[&status, &sep(), &open, &toggle, &sep(), &auto, &start, &sep(), &settings, &quit]).map_err(|e| e.to_string())?;
         let icon = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_menu_on_left_click(false)
+            // macOS menu bar convention: a click opens the menu (its first item opens tikontrol)
+            .with_menu_on_left_click(cfg!(target_os = "macos"))
             .with_tooltip("tikontrol companion")
             .with_icon(icon(View::default()))
             .build()
@@ -147,9 +148,16 @@ pub fn on_menu(f: impl Fn(&str) + Send + Sync + 'static) {
     let f = std::sync::Arc::new(f);
     let g = f.clone();
     MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| f(e.id.0.as_str()))));
+    let last = std::sync::Mutex::new(None::<std::time::Instant>);
     TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
         if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
-            g(OPEN);
+            // a double click is two clicks: one browser tab, not two
+            let mut l = last.lock().unwrap_or_else(|e| e.into_inner());
+            if l.is_none_or(|t| t.elapsed() > std::time::Duration::from_millis(700)) {
+                *l = Some(std::time::Instant::now());
+                drop(l);
+                g(OPEN);
+            }
         }
     }));
 }

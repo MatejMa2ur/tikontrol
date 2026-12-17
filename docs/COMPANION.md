@@ -3,12 +3,15 @@
 A small app for Windows, macOS and Linux that lives in the tray (menu bar) next to a self-hosted tikontrol. Unofficial
 personal project, not by MikroTik.
 
-**Mostly a tray icon.** Click it to open tikontrol in the browser, where everything else is done. Its menu (right
-click on Windows, any click on macOS's menu bar and on Linux) shows whether the VPN is on and whether you're at home,
+**Mostly a tray icon.** On Windows a click on it opens tikontrol in the browser, where everything else is done; on
+macOS and Linux a click opens its menu, whose first item does the same. The menu (right click on Windows) shows whether the VPN is on and whether you're at home,
 connects or disconnects, turns "connect by itself" and "start with the computer" on or off, and opens Settings. The
 icon is green while the VPN is up and gets an amber dot when something waits for you. The small Settings window is
 for setting up; once set up, the app starts in the tray without it, and brings it up only for a new VPN profile or to
-ask whether this network is home.
+ask whether this network is home. Started by hand, the window always shows; only the start-up entry starts the app
+in the tray alone, so it is never invisible on a desktop without a tray. On Linux the window runs through X11 (also
+under Wayland, via XWayland), because Wayland doesn't let an app hide its own window. On macOS the app has no Dock
+icon.
 
 - **VPN home in one click**, from the tray menu or Settings. It uses the computer's own WireGuard, so tikontrol ships no
   VPN code or driver.

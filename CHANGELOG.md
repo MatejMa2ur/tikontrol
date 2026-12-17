@@ -24,9 +24,11 @@ still waiting for a test on real hardware.
 - **Networks:** internet on or off for any existing network; DHCP conflict detection; a DHCP relay to a server
   elsewhere for networks this router doesn't serve; VLAN-only networks (no router address, the router only carries
   the VLAN between ports); and the router as NTP server for devices, handed out over DHCP.
-- **Desktop companion:** it now lives in the tray. Clicking the icon opens tikontrol in the browser; the menu shows
+- **Desktop companion:** it now lives in the tray. The icon opens tikontrol in the browser (Windows: click; macOS and
+  Linux: first menu item); the menu shows
   the VPN and home state, connects and disconnects, and switches "connect by itself" and "start with the computer";
   the restyled window is only for settings and opens by itself for a new profile or the "is this home?" question.
+  Only the start-up entry starts it in the tray alone; on macOS it has no Dock icon; on Linux it uses X11 (XWayland).
   Windows asks for admin rights once, at the first connect, instead of on every connect and disconnect, and refuses
   when WireGuard profile scripts are enabled; a "Copy report" button for issues (no addresses, names or messages);
   slow reads pause while the window is hidden.
