@@ -89,11 +89,17 @@ impl Sealer {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
+/// tikontrol's roles, from least to most (roles.rs says what each may do). State files written before
+/// the middle two existed hold only "admin" and "viewer", which load unchanged.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "kebab-case")]
 pub enum Role {
-    Admin,
     Viewer,
+    /// hotspot vouchers and guests only
+    Hotspot,
+    /// changes the router through Safe apply, but manages no users, credentials or tokens
+    SiteAdmin,
+    Admin,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -244,6 +250,11 @@ pub struct McpCfg {
     pub privacy: bool,
     /// HMAC key for privacy-mode pseudonyms, sealed with label "mcp-pseudonym-key"
     pub key: String,
+    /// who turned MCP on (made the current token): the token can do no more than this user's role (mcp.rs owner_role)
+    pub owner: String,
+    /// the owner is a tikontrol account (else a MikroTik account, whose role is the one it had then)
+    pub owner_local: bool,
+    pub owner_role: Option<Role>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]

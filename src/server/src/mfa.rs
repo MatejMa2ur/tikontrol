@@ -282,7 +282,7 @@ fn check_and_record(app: &App, user: &str, code: &str) -> Option<(Check, Role, u
     let st = &mut *guard;
     let (sealer, admins) = (&st.sealer, &mut st.state.admins);
     let a = admins.iter_mut().find(|a| a.name == user)?;
-    let role = a.role.clone();
+    let role = a.role;
     let m = a.mfa.as_mut()?;
     // a code a step ahead is fine, so only warn when the clock is more than one step behind the last code
     let behind = now / STEP + 1 < m.last_step;
@@ -386,7 +386,7 @@ pub fn login_step(app: &Arc<App>, req: &Req) -> Resp {
     if role == Role::Admin && app.claim().is_err() {
         return Resp::error(500, "could not save state");
     }
-    let (token, s) = lock(&app.sessions).create(&user, role.clone());
+    let (token, s) = lock(&app.sessions).create(&user, role);
     let mut resp = Resp::json(200, &json!({ "user": s.user, "role": s.role, "csrf": s.csrf, "recoveryLeft": (used == Used::Recovery).then_some(left) }))
         .with("set-cookie", auth::session_cookie(&token, app.tls))
         .with("set-cookie", pending_cookie("", app.tls));
@@ -558,7 +558,7 @@ fn confirm(app: &App, req: &Req, s: &Session) -> Resp {
     }
     let mut sessions = lock(&app.sessions);
     sessions.remove_user(&s.user);
-    let (token, ns) = sessions.create(&s.user, s.role.clone());
+    let (token, ns) = sessions.create(&s.user, s.role);
     drop(sessions);
     event(app, "info", format!("{}: turned on MFA", s.user));
     Resp::json(200, &json!({ "recovery": shown, "user": ns.user, "role": ns.role, "csrf": ns.csrf }))

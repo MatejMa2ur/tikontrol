@@ -1,6 +1,6 @@
 //! `/api/v1/*` routes plus the embedded UI. Deny by default: only the routes in `PUBLIC` work
 //! without a session, every state change needs the CSRF header and a same-origin request, and
-//! router configuration needs the admin role. See docs/openapi.yaml.
+//! every signed-in route is checked against its role in roles.rs before it runs. See docs/openapi.yaml.
 
 use crate::app::{lock, App};
 use crate::auth::{self, sha256_hex, Session, COOKIE};
@@ -83,6 +83,10 @@ fn handle_with(app: &Arc<App>, req: &Req, public: bool, session: Option<Session>
 /// Signed-in requests run against the router named by the `x-tik-site` header (or `site` query
 /// parameter, for EventSource), else the main router. Sites are only resolved after authentication.
 fn on_site(app: &Arc<App>, req: &Req, s: &Session) -> Resp {
+    // deny by default: only listed routes run, and only for roles allowed to (roles.rs)
+    if let Err(r) = crate::roles::gate(s.role, &req.method, &req.path) {
+        return r;
+    }
     if req.path == "/api/v1/sites" || req.path.starts_with("/api/v1/sites/") {
         return crate::sites::route(app, req, s); // the site list lives on the main App
     }
@@ -115,7 +119,7 @@ fn route(app: &Arc<App>, req: &Req, s: &Session) -> Resp {
         ("GET", "/api/v1/me") => me(app, s, req.peer),
         ("GET", "/api/v1/snapshot") => snapshot(app),
         ("GET", "/api/v1/prefs") => Resp::json(200, &serde_json::to_value(&lock(&app.store).state.prefs).unwrap_or_default()),
-        ("PUT", "/api/v1/prefs") => put_prefs(app, req, admin),
+        ("PUT", "/api/v1/prefs") => put_prefs(app, req, s.role.can(crate::roles::Cap::Apply)),
         ("GET", "/api/v1/router") => router_info(app),
         ("GET", "/api/v1/router/setup-commands") => {
             // ?host=<a newly found router>: only the API-SSL part, for tikontrol's address as that router sees it
@@ -459,8 +463,8 @@ fn login(app: &Arc<App>, req: &Req) -> Resp {
         if a.role == Role::Admin && app.claim().is_err() {
             return Resp::error(500, "could not save state");
         }
-        let resp = start_session(app, &a.name, a.role.clone());
-        return if b.remember { remember(app, resp, &a.name, a.role.clone(), None) } else { resp };
+        let resp = start_session(app, &a.name, a.role);
+        return if b.remember { remember(app, resp, &a.name, a.role, None) } else { resp };
     }
     // not a local account: try it as a MikroTik account (local names always win, so they can't be shadowed)
     if !admins.iter().any(|a| a.name == b.name) {
@@ -471,7 +475,7 @@ fn login(app: &Arc<App>, req: &Req) -> Resp {
             if role == Role::Admin && app.claim().is_err() {
                 return Resp::error(500, "could not save state");
             }
-            let (token, s) = lock(&app.sessions).create_with(&b.name, role.clone(), ros.clone());
+            let (token, s) = lock(&app.sessions).create_with(&b.name, role, ros.clone());
             let resp = Resp::json(200, &json!({ "user": s.user, "role": s.role, "csrf": s.csrf, "mikrotik": true })).with("set-cookie", auth::session_cookie(&token, app.tls));
             return if b.remember { remember(app, resp, &b.name, role, ros) } else { resp };
         }
@@ -551,7 +555,7 @@ fn me(app: &App, s: &Session, peer: Option<std::net::IpAddr>) -> Resp {
         &json!({
             "user": s.user, "role": s.role, "csrf": s.csrf, "setup": s.user == auth::SETUP_USER,
             "router": if app.demo.is_some() { Some(json!({ "host": "demo", "mode": Mode::ReadOnly })) } else { r.map(|r| json!({ "host": r.host, "mode": r.mode })) },
-            "readOnly": r.is_none_or(|r| r.mode == Mode::ReadOnly || (r.writer.is_none() && app.ros(s).is_none())) || s.role != Role::Admin,
+            "readOnly": r.is_none_or(|r| r.mode == Mode::ReadOnly || (r.writer.is_none() && app.ros(s).is_none())) || !s.role.can(crate::roles::Cap::Hotspot),
             "site": app.site,
             "mikrotik": s.ros.is_some(),
             "policies": snap.policies,
@@ -621,7 +625,7 @@ fn put_prefs(app: &App, req: &Req, admin: bool) -> Resp {
     let mut st = lock(&app.store);
     if !admin {
         if let Some(what) = control_plane_changed(&st.state.prefs, &p) {
-            return Resp::error(403, &format!("admin role required to change {what}; viewers can change names, icons, notes, tags, photos, groups, hidden clients, the dashboard layout and the rack"));
+            return Resp::error(403, &format!("site admin role required to change {what}; viewers can change names, icons, notes, tags, photos, groups, hidden clients, the dashboard layout and the rack"));
         }
     }
     st.state.prefs = p;

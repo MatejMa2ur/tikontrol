@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { atLeast } from '../lib/roles'
   import { keep, kept } from '../lib/keep'
   import { clients, offline, isBackend, raw, subtitle, signalQuality, bps, dur, type Client } from '../lib/data'
   import { live, prefs, displayName, iconOf, tagsOf } from '../lib/live.svelte'
@@ -126,7 +127,7 @@
     ...(raw.queueTree ?? []).map((t: any) => String(t.comment ?? '').match(PROFILE)?.[1]),
   ])].filter((s): s is string => !!s && !prefs.groups.some((g) => slug(g.name) === s)).map((s) => ({ s, made: madeOf(s) })).filter((x) => onRouter(x.made)))
   // LAN discovery (server side, opt-in): run now, or every 10 min when the setting is on
-  const isAdmin = isBackend && session.me?.role === 'admin'
+  const isAdmin = isBackend && atLeast(session.me?.role, 'site-admin')
   let discErr = $state('')
   async function discover() {
     discErr = ''; disc.running = true

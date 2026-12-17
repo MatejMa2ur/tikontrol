@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: tikontrol API
-  version: 1.0.0
+  version: 1.1.0
   description: |
     The browser API of the tikontrol server (src/server). Version 1 lives under /api/v1.
     Authentication is a session cookie (`tik_s`, HttpOnly, SameSite=Strict, Secure over HTTPS).
@@ -13,6 +13,12 @@ info:
     `X-Tik-Site` header (or a `site` query parameter, for EventSource), else the main router. Live data,
     history, the snapshot, the router connection, drift and Safe apply changes are per router; users,
     prefs, API keys and alert rules are shared. An unknown site answers 404 (only after authentication).
+    Roles (src/server/src/roles.rs), each allowed what the one before it is: viewer (view only), hotspot
+    (also applies hotspot voucher batches), site-admin (also changes the router through Safe apply and
+    tikontrol's own settings, but manages no users, credentials, tokens, alert channels or backups), admin.
+    Every signed-in route is listed there with the least role it needs and checked before it runs: a route
+    that is not listed answers 404, a known path with another method 405, a role below the route's 403
+    ("<role> role required").
 servers:
   - url: https://tikontrol.lan:8443
 components:
@@ -22,12 +28,13 @@ components:
     apiKey: { type: http, scheme: bearer, description: 'Local API key (tikapi_…): read-only viewer access to GET routes; any other method is refused' }
   schemas:
     Error: { type: object, properties: { error: { type: string } }, required: [error] }
+    Role: { enum: [viewer, hotspot, site-admin, admin], description: 'least to most; see the description at the top' }
     Ok: { type: object, properties: { ok: { type: boolean } } }
     Me:
       type: object
       properties:
         user: { type: string }
-        role: { enum: [admin, viewer] }
+        role: { $ref: '#/components/schemas/Role' }
         csrf: { type: string }
         you: { type: [string, 'null'], description: "The address this browser connects from as tikontrol sees it (a proxy's address behind a reverse proxy); the UI warns before moving that device" }
         router: { type: [object, 'null'], properties: { host: { type: string }, mode: { enum: [read-only, read-write] } } }
@@ -192,6 +199,52 @@ paths:
       summary: 'Second sign-in step for a local account with MFA: a 6-digit TOTP code (RFC 6238, SHA-1, 30 s, ±1 step, each step accepted once) or a one-time recovery code. Needs the tik_m cookie from /api/v1/login. Public, same-origin; wrong codes count against the login rate limiter, a pending sign-in allows 3 wrong codes, an account 10 per 15 minutes'
       requestBody: { content: { application/json: { schema: { type: object, required: [code], properties: { code: { type: string, maxLength: 64 } } } } } }
       responses: { '200': { description: 'sets the session cookie (and tik_r when remember was asked), clears tik_m; body has user, role, csrf and recoveryLeft (number, only after a recovery code)' }, '401': { description: wrong code, or the pending sign-in is missing or expired }, '429': { description: rate limited } }
+  /api/v1/admins:
+    get:
+      summary: tikontrol's own users (not router users) with their role; never a hash. Any signed-in role
+      responses: { '200': { description: '[{ name, role, you }]' } }
+    post:
+      security: [{ session: [], csrf: [] }]
+      summary: Add a user (admin)
+      requestBody: { content: { application/json: { schema: { type: object, required: [name, password, role], additionalProperties: false, properties: { name: { type: string }, password: { type: string, minLength: 12 }, role: { $ref: '#/components/schemas/Role' } } } } } }
+      responses: { '200': { description: ok }, '400': { description: invalid name, password or role }, '403': { description: not admin }, '409': { description: name taken, or too many users } }
+    put:
+      security: [{ session: [], csrf: [] }]
+      summary: Change another user's role (admin). Not your own, and the last admin can't be demoted. Ends that user's sessions and remembered browsers, so the new role applies at once. Recorded as an Admin event
+      requestBody: { content: { application/json: { schema: { type: object, required: [name, role], additionalProperties: false, properties: { name: { type: string }, role: { $ref: '#/components/schemas/Role' } } } } } }
+      responses: { '200': { description: ok }, '400': { description: invalid role }, '403': { description: not admin }, '404': { description: no such user }, '409': { description: your own role, or the last admin } }
+    delete:
+      security: [{ session: [], csrf: [] }]
+      summary: Remove a user (admin); not yourself or the last admin. Their sessions end
+      parameters: [{ name: name, in: query, required: true, schema: { type: string } }]
+      responses: { '200': { description: ok }, '403': { description: not admin }, '404': { description: no such user }, '409': { description: yourself, or the last admin } }
+  /api/v1/backups:
+    get:
+      security: [{ session: [] }]
+      summary: 'Off-router backup copies (admin): tikontrol''s copies of the router''s automatic export tik-auto.rsc, newest first. Off by default. Copies are encrypted at rest with the store key; at most maxKeep copies and maxBytes on disk, oldest dropped first'
+      responses: { '200': { description: '{ enabled, keep, maxKeep (30), maxBytes, stored (bytes on disk), copies[{ id, t, source, modified, size }], last (last check, unix s), error (or null), source }' }, '403': { description: not admin } }
+    put:
+      security: [{ session: [], csrf: [] }]
+      summary: 'Turn copies on or off and set how many to keep (admin). While on, tikontrol checks hourly and reads tik-auto.rsc over the stored write user (RouterOS needs the ftp policy to read a file) when its size or date changed; an identical copy is not kept twice. Lowering keep deletes the oldest copies now'
+      requestBody: { content: { application/json: { schema: { type: object, required: [enabled, keep], additionalProperties: false, properties: { enabled: { type: boolean }, keep: { type: integer, minimum: 1, maximum: 30 } } } } } }
+      responses: { '200': { description: ok }, '400': { description: invalid body }, '403': { description: not admin } }
+    delete:
+      security: [{ session: [], csrf: [] }]
+      summary: Delete one copy (admin)
+      parameters: [{ name: id, in: query, required: true, schema: { type: string, pattern: '^[0-9a-f]{16}$' } }]
+      responses: { '200': { description: ok }, '403': { description: not admin }, '404': { description: no such copy } }
+  /api/v1/backups/run:
+    post:
+      security: [{ session: [], csrf: [] }]
+      summary: 'Copy a tikontrol export off the router now (admin; read-write mode and a write user with the ftp policy). At most one every 30 s'
+      requestBody: { required: false, content: { application/json: { schema: { type: object, additionalProperties: false, properties: { name: { type: string, description: 'tik-*.rsc on the router, default tik-auto.rsc' } } } } } }
+      responses: { '200': { description: '{ new: false when identical to the newest copy }' }, '400': { description: not a tikontrol .rsc export }, '403': { description: 'not admin, or no write access' }, '409': { description: demo mode }, '429': { description: too soon }, '502': { description: the router refused or the file is empty } }
+  /api/v1/backups/file:
+    get:
+      security: [{ session: [] }]
+      summary: Download one copy, decrypted (admin; text/plain attachment, no-store). Recorded as an Admin event
+      parameters: [{ name: id, in: query, required: true, schema: { type: string, pattern: '^[0-9a-f]{16}$' } }]
+      responses: { '200': { description: the .rsc export }, '403': { description: not admin }, '404': { description: no such copy } }
   /api/v1/admins/mfa:
     get:
       summary: The signed-in account's MFA state. local is false for MikroTik-account and API-key sessions (they have no MFA here)
@@ -231,35 +284,35 @@ paths:
       responses: { '200': { description: '{ t[], clients[], rx[], tx[], cpu[] (%), mem[] (%), temp[] (°C, null without a sensor), peak: { rx, tx } (highest minute average in the range, bit/s), peakAll: { rx, tx } (all stored history) }' } }
   /api/v1/speedtest:
     get:
-      summary: Speed test endpoint and the last 50 results (oldest first; down/up in bit/s, ping in ms); wait = seconds until the next run is allowed
-      responses: { '200': { description: '{ url, default, results[{ t, down, up, ping, host }], running, wait, minGap }' } }
+      summary: Speed test endpoint, schedule and the last 50 results (oldest first; down/up in bit/s, ping in ms; auto true for scheduled runs); wait = seconds until the next run is allowed
+      responses: { '200': { description: '{ url, default, results[{ t, down, up, ping, host, auto? }], running, wait, minGap, max, schedule{ every, hour, day, minDown, minUp }, lastAuto }' } }
     put:
       security: [{ session: [], csrf: [] }]
-      summary: Set the endpoint (admin). HTTPS only, no query; null restores the default (https://speed.cloudflare.com)
-      requestBody: { content: { application/json: { schema: { type: object, properties: { url: { type: string, nullable: true } } } } } }
-      responses: { '200': { description: ok }, '400': { description: invalid URL }, '403': { description: not admin } }
+      summary: 'Set the endpoint and/or the schedule (site admin). url: HTTPS only, no query; null restores the default (https://speed.cloudflare.com); given schedule alone, the endpoint stays. schedule (off by default): every off|daily|weekly at UTC hour (0-23) and, weekly, UTC day (0 = Monday); each run contacts the same outside server as Run. A scheduled result below minDown or minUp (Mbit/s, 0 = none) raises a speedTestSlow alert on the alert channels'
+      requestBody: { content: { application/json: { schema: { type: object, additionalProperties: false, properties: { url: { type: [string, 'null'] }, schedule: { type: object, additionalProperties: false, properties: { every: { enum: [off, daily, weekly] }, hour: { type: integer, minimum: 0, maximum: 23 }, day: { type: integer, minimum: 0, maximum: 6 }, minDown: { type: number, minimum: 0 }, minUp: { type: number, minimum: 0 } } } } } } } }
+      responses: { '200': { description: ok }, '400': { description: invalid URL or schedule }, '403': { description: not site admin } }
     post:
       security: [{ session: [], csrf: [] }]
-      summary: Run a speed test now (admin, opt-in; contacts the endpoint, Cloudflare by default). Measures tikontrol's host connection. One at a time, at most one per 3 minutes; about 25 MB down, 10 MB up, 10 s per direction
-      responses: { '200': { description: the new result }, '403': { description: not admin }, '429': { description: too soon or already running (retry-after) }, '502': { description: the endpoint failed } }
+      summary: Run a speed test now (site admin, opt-in; contacts the endpoint, Cloudflare by default). Measures tikontrol's host connection. One at a time, at most one per 3 minutes; about 25 MB down, 10 MB up, 10 s per direction
+      responses: { '200': { description: the new result }, '403': { description: not site admin }, '429': { description: too soon or already running (retry-after) }, '502': { description: the endpoint failed } }
   /api/v1/discovery:
     get:
       summary: What LAN devices said about themselves over mDNS/DNS-SD and SSDP/UPnP (newest first, max 512). Values are untrusted device text (control characters stripped, 40 keys/device, 256 chars/value); wait = seconds until the next run is allowed
       responses: { '200': { description: '{ auto, ident, dhcp, listening (DHCP listener bound), dhcpError (why it could not bind, or null), running, last, wait, minGap, devices[{ ip, mac (from ARP/leases, may be null), t, kv[[source (mdns|ssdp), key, value]] }], fingerprints[{ mac, t, prl (option 55, e.g. "1,3,6,15"), class (60), host (12), fqdn (81) }] (newest first, max 512, untrusted device text, 64 chars/value) }' } }
     put:
       security: [{ session: [], csrf: [] }]
-      summary: 'Identification settings (admin); fields left out keep their value. ident (on by default): device identification, the master switch; off refuses discovery runs, stops the schedule and the DHCP listener, and the UI shows no type/OS guesses. auto (off by default): "Ask devices on the LAN for details (mDNS/SSDP, stays on your network)" every 10 minutes. dhcp (off by default): listen, receive-only, for DHCP requests on UDP 67; turning it or ident off forgets the fingerprints heard'
+      summary: 'Identification settings (site admin); fields left out keep their value. ident (on by default): device identification, the master switch; off refuses discovery runs, stops the schedule and the DHCP listener, and the UI shows no type/OS guesses. auto (off by default): "Ask devices on the LAN for details (mDNS/SSDP, stays on your network)" every 10 minutes. dhcp (off by default): listen, receive-only, for DHCP requests on UDP 67; turning it or ident off forgets the fingerprints heard'
       requestBody: { content: { application/json: { schema: { type: object, properties: { auto: { type: boolean }, ident: { type: boolean }, dhcp: { type: boolean } }, additionalProperties: false } } } }
       responses: { '200': { description: ok }, '400': { description: invalid body }, '403': { description: not admin } }
   /api/v1/discovery/run:
     post:
       security: [{ session: [], csrf: [] }]
-      summary: Ask the LAN now (admin, at most once a minute). Multicast to 224.0.0.251:5353 and 239.255.255.250:1900 for 2.5 s, answers only from private/link-local IPv4; UPnP descriptions are fetched only from the responder's own private address (http, no redirects, 64 KB, 2 s). Nothing leaves the LAN
+      summary: Ask the LAN now (site admin, at most once a minute). Multicast to 224.0.0.251:5353 and 239.255.255.250:1900 for 2.5 s, answers only from private/link-local IPv4; UPnP descriptions are fetched only from the responder's own private address (http, no redirects, 64 KB, 2 s). Nothing leaves the LAN
       responses: { '200': { description: '{ found: number of devices that answered }' }, '403': { description: not admin }, '409': { description: device identification is off }, '429': { description: too soon or already running (retry-after) } }
   /api/v1/discovery/forget:
     post:
       security: [{ session: [], csrf: [] }]
-      summary: 'Forget and identify again (admin): drops the saved DHCP fingerprints and what devices said over mDNS/SSDP, for one client (mac, plus ip for what it said before its MAC was known) or for everyone (all: true), so identification starts over from what they send next. Settings and your own icon choices stay. Recorded as an Admin event'
+      summary: 'Forget and identify again (site admin): drops the saved DHCP fingerprints and what devices said over mDNS/SSDP, for one client (mac, plus ip for what it said before its MAC was known) or for everyone (all: true), so identification starts over from what they send next. Settings and your own icon choices stay. Recorded as an Admin event'
       requestBody: { content: { application/json: { schema: { type: object, properties: { mac: { type: string, example: '02:00:5E:00:00:01' }, ip: { type: string, format: ipv4 }, all: { type: boolean } }, additionalProperties: false } } } }
       responses: { '200': { description: '{ forgotten: number of entries dropped }' }, '400': { description: 'neither or both of mac and all, an invalid MAC or IP, or ip without mac' }, '403': { description: not admin, or no CSRF token } }
   /api/v1/health/internet:
@@ -340,7 +393,7 @@ paths:
   /api/v1/alerts/rules:
     put:
       security: [{ session: [], csrf: [] }]
-      summary: Replace the alert rules and quiet hours (admin)
+      summary: Replace the alert rules and quiet hours (site admin)
       requestBody: { content: { application/json: { schema: { type: object, required: [rules, quiet] } } } }
       responses: { '200': { description: ok }, '400': { description: invalid }, '403': { description: not admin } }
   /api/v1/alerts/channels:
@@ -433,7 +486,7 @@ paths:
   /api/v1/drift:
     get: { summary: 'Config drift since the saved blueprint: { saved, changes: [{ menu, added[], removed[] }] }. Built from the reader''s structured prints (no secrets), not /export', responses: { '200': { description: ok }, '503': { description: no router data yet } } }
   /api/v1/drift/baseline:
-    post: { security: [{ session: [], csrf: [] }], summary: Save the current configuration as the blueprint (admin), responses: { '200': { description: ok }, '403': { description: not admin }, '503': { description: no router data yet } } }
+    post: { security: [{ session: [], csrf: [] }], summary: Save the current configuration as the blueprint (site admin), responses: { '200': { description: ok }, '403': { description: not site admin }, '503': { description: no router data yet } } }
   /api/v1/tools/console:
     get: { summary: Commands the read-only console accepts, responses: { '200': { description: 'string[]' } } }
     post:
@@ -444,13 +497,13 @@ paths:
   /api/v1/tools/wifi-scan:
     post:
       security: [{ session: [], csrf: [] }]
-      summary: 'Neighbour Wi-Fi scan, one shot. High risk: every client on the radio disconnects for the duration. Admin only, read-write mode, runs as the writer (or your MikroTik account); confirm must be true; 1-10 s. Rows are deduplicated per access point (max 200) and are untrusted text from other devices. The rows also feed the rogue AP check (/api/v1/wifi/rogue)'
+      summary: 'Neighbour Wi-Fi scan, one shot. High risk: every client on the radio disconnects for the duration. Site admin or admin, read-write mode, runs as the writer (or your MikroTik account); confirm must be true; 1-10 s. Rows are deduplicated per access point (max 200) and are untrusted text from other devices. The rows also feed the rogue AP check (/api/v1/wifi/rogue)'
       requestBody: { content: { application/json: { schema: { type: object, required: [package, interface, confirm], additionalProperties: false, properties: { package: { enum: [wireless, wifi] }, interface: { type: string }, duration: { type: integer, minimum: 1, maximum: 10, default: 5 }, confirm: { type: boolean } } } } } }
       responses: { '200': { description: '{ tool, command, rows[{ address, ssid, channel, signal | signal-strength, noise-floor, snr, security, radio-name }], note }' }, '400': { description: not confirmed, bad duration or interface }, '403': { description: not admin or read-only mode }, '429': { description: too soon }, '502': { description: the router refused (e.g. no such interface) } }
   /api/v1/tools/cable-test:
     post:
       security: [{ session: [], csrf: [] }]
-      summary: "Cable test on one copper ethernet port, one shot (`/interface/ethernet/cable-test <port> once`). High risk: the port's link drops for a few seconds. Admin only, read-write mode, runs as the writer (or your MikroTik account); confirm must be true; the port must be in the router's /interface/ethernet list and copper by its default-name (SFP cages refused, combo ports allowed). One test per admin every 2 s Rate limited with the other tools"
+      summary: "Cable test on one copper ethernet port, one shot (`/interface/ethernet/cable-test <port> once`). High risk: the port's link drops for a few seconds. Site admin or admin, read-write mode, runs as the writer (or your MikroTik account); confirm must be true; the port must be in the router's /interface/ethernet list and copper by its default-name (SFP cages refused, combo ports allowed). One test per admin every 2 s Rate limited with the other tools"
       requestBody: { content: { application/json: { schema: { type: object, required: [interface, confirm], additionalProperties: false, properties: { interface: { type: string }, confirm: { type: boolean } } } } } }
       responses: { '200': { description: '{ tool, command, rows[{ name, status, cable-pairs }], note }' }, '400': { description: not confirmed, bad interface or an SFP cage }, '404': { description: no ethernet port by that name }, '403': { description: not admin or read-only mode }, '429': { description: too soon }, '502': { description: the router refused (e.g. no such port, or the chip has no cable test) } }
   /api/v1/tools/export:
@@ -470,7 +523,7 @@ paths:
     get: { summary: "Days of tikontrol's own history kept (traffic, events, per-client usage)", responses: { '200': { description: '{ days, max }' } } }
     put:
       security: [{ session: [], csrf: [] }]
-      summary: Set retention in days (admin, 1-max); older history is deleted right away
+      summary: Set retention in days (site admin, 1-max); older history is deleted right away
       requestBody: { content: { application/json: { schema: { type: object, required: [days], properties: { days: { type: integer } } } } } }
       responses: { '200': { description: ok }, '400': { description: out of range }, '403': { description: not admin } }
   /api/v1/prefs:
@@ -591,7 +644,7 @@ paths:
       requestBody: { content: { application/json: { schema: { type: object, required: [intent], properties: { intent: { $ref: '#/components/schemas/Intent' } } } } } }
       responses: { '200': { description: ok, content: { application/json: { schema: { $ref: '#/components/schemas/Preview' } } } }, '400': { description: invalid intent } }
   /api/v1/apply/start:
-    post: { security: [{ session: [], csrf: [] }], summary: 'Arm the router-side revert, then apply (admin, read-write)', responses: { '200': { description: armed }, '403': { description: read-only or not admin }, '502': { description: failed and undone } } }
+    post: { security: [{ session: [], csrf: [] }], summary: 'Arm the router-side revert, then apply (read-write; site admin or admin, or a hotspot operator for a change made only of hotspot-vouchers and remove-hotspot-vouchers)', responses: { '200': { description: armed }, '403': { description: read-only, or the role may not apply this change }, '502': { description: failed and undone } } }
   /api/v1/apply/keep:
     post: { security: [{ session: [], csrf: [] }], summary: Confirm within the window; removes the revert job, responses: { '200': { description: ok }, '409': { description: too late or not armed } } }
   /api/v1/apply/revert:
@@ -599,5 +652,5 @@ paths:
   /mcp:
     post:
       security: []
-      summary: MCP endpoint (JSON-RPC 2.0, Streamable HTTP). Off by default; bearer token; local network only. See docs/DEPLOY.md
-      responses: { '200': { description: JSON-RPC response }, '401': { description: bad token }, '404': { description: disabled } }
+      summary: 'MCP endpoint (JSON-RPC 2.0, Streamable HTTP). Off by default; bearer token; local network only. The token acts with the role of the admin who turned MCP on, as that role is now: propose_change only while the owner may apply changes (site admin or admin), and the token stops working when the owner''s tikontrol account is removed. See docs/DEPLOY.md'
+      responses: { '200': { description: JSON-RPC response }, '401': { description: "bad token, or its owner's account was removed" }, '404': { description: disabled } }

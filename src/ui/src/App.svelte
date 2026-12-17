@@ -4,6 +4,7 @@
   import { api, logout, session, site, switchSite, type Site } from './lib/backend'
   import { apply } from './lib/apply.svelte'
   import { prefs } from './lib/live.svelte'
+  import { ROLE_LABEL } from './lib/roles'
   import Icon from './lib/Icon.svelte'
   import Palette from './lib/Palette.svelte'
   import Dashboard from './pages/Dashboard.svelte'
@@ -138,7 +139,7 @@
       <button class="avatar" popovertarget="me-menu" title="Signed in as {me?.user}" aria-label="Account menu for {me?.user}">{(me?.user ?? 'a').slice(0, 1).toUpperCase()}</button>
       <div id="me-menu" class="me-menu" popover>
         <b>{me?.user}</b>
-        <span class="muted small">Your role: {me?.role === 'admin' ? 'Admin' : 'Viewer'}{me?.mikrotik ? ' (MikroTik account)' : ''}</span>
+        <span class="muted small">Your role: {ROLE_LABEL[me?.role ?? 'viewer'] ?? 'View only'}{me?.mikrotik ? ' (MikroTik account)' : ''}</span>
         {#if me?.readOnly}<span class="muted small">Changes are off for everyone: tikontrol connects with a read-only router user.</span>{#if me?.role === 'admin'}<a class="small" href="#/settings/control">Allow changes</a>{/if}{/if}
         <button class="btn" onclick={logout}><Icon name="lock" size={14} />Sign out</button>
       </div>

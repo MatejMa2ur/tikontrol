@@ -599,6 +599,23 @@ pub fn sign_in(app: &Arc<App>, user: &str, addr: std::net::IpAddr) {
     }
 }
 
+/// A one-shot alert from elsewhere in tikontrol (a scheduled speed test below its minimum), recorded and
+/// sent in the background like the rest.
+pub fn raise(app: &Arc<App>, rule: &str, severity: Severity, text: String) {
+    let id = {
+        let mut st = lock(&app.store);
+        let t = now();
+        let id = st.state.alerts.record(t, rule, clean(&text, 300), None, Some(t));
+        if let Some(a) = st.state.alerts.history.back_mut() {
+            a.severity = severity;
+        }
+        let _ = st.save();
+        id
+    };
+    let app = app.clone();
+    std::thread::spawn(move || notify(&app, &[id]));
+}
+
 /// Plain, unsealed channel settings for one send. Lives only for the duration of a tick.
 struct Out {
     name: &'static str,
@@ -1012,7 +1029,8 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
     let need_admin = || Resp::error(403, "admin role required");
     Some(match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/api/v1/alerts") => Resp::json(200, &view(app, admin)),
-        ("PUT", "/api/v1/alerts/rules" | "/api/v1/alerts/channels") | ("POST", "/api/v1/alerts/test") if !admin => need_admin(),
+        ("PUT", "/api/v1/alerts/rules") if !s.role.can(crate::roles::Cap::Apply) => Resp::error(403, "site admin role required"),
+        ("PUT", "/api/v1/alerts/channels") | ("POST", "/api/v1/alerts/test") if !admin => need_admin(),
         ("PUT", "/api/v1/alerts/rules") => {
             let b: RulesIn = match body(req) {
                 Ok(b) => b,

@@ -1,9 +1,11 @@
 // Talks to the tikontrol server (src/server). When the UI runs without it (npm run dev, a static
 // preview), `boot()` reports 'mock' and the pages fall back to snapshot.json / sample.json.
 
+import type { Role } from './roles'
+
 export type Me = {
   user: string
-  role: 'admin' | 'viewer'
+  role: Role
   csrf: string
   router: { host: string; mode: 'read-only' | 'read-write' } | null
   readOnly: boolean

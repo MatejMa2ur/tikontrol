@@ -80,6 +80,8 @@ fn main() {
         println!("tikontrol: NetFlow v5 collector on {f} (router packets only)");
     }
     tikontrol::discovery::spawn(app.clone()); // idle unless an admin turns the schedule on
+    tikontrol::speedtest::spawn(app.clone()); // idle unless the speed test schedule is on
+    tikontrol::backups::spawn(app.clone()); // idle unless off-router backup copies are on
     let handler: http::Handler = {
         let app = app.clone();
         Arc::new(move |req| api::handle(&app, req))

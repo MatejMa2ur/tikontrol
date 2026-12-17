@@ -162,3 +162,25 @@ export const catOf = (topics: string[], message = ''): 'Clients' | 'WiFi' | 'Sys
   topics.includes('wireless') || topics.includes('wifi') ? 'WiFi' : topics.includes('dhcp') ? 'Clients'
     : topics.includes('firewall') || /login failure/.test(message) ? 'Security'
     : topics.includes('account') || / by [\w-]+:[^\s@]+@\S+/.test(message) ? 'Admin' : 'System'
+
+/** Longest announced name shown, in characters. */
+export const NAME_MAX = 63
+// control (C0/C1), Arabic letter mark, zero-width and bidi embedding/override/isolate marks, BOM
+const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g
+/** Untrusted device text made safe to show as a name: hidden and direction-changing characters dropped (they can
+ *  reorder or disguise what is shown), whitespace runs made one space, at most `max` characters. */
+export function cleanName(s: string | undefined | null, max = NAME_MAX): string {
+  return Array.from((s ?? '').replace(HIDDEN, '').replace(/\s+/g, ' ').trim()).slice(0, max).join('').trim()
+}
+
+/** The name a device announces for itself, for a client with no DHCP host name: the UPnP friendly name or mDNS
+ *  `fn`, else its mDNS host name (without .local), else the host name or FQDN it asked DHCP for. Cleaned; '' when none. */
+export function announcedName(kv: [string, string, string][] = [], dhcp?: { host?: string; fqdn?: string }): string {
+  const val = (k: string) => kv.find(([, key]) => key === k)?.[2]
+  const host = val('host')?.replace(/\.local\.?$/i, '')
+  for (const c of [val('friendlyName'), val('fn'), host, dhcp?.host, dhcp?.fqdn?.split('.')[0]]) {
+    const n = cleanName(c)
+    if (n) return n
+  }
+  return ''
+}

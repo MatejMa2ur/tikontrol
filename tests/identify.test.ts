@@ -88,3 +88,17 @@ test('public device lists: Apple names and Home Assistant matchers', () => {
   const host = h.slice(1, -3).replace('\\-', '-') + 'abc', mac = m.slice(1, 7).match(/../g)!.join(':') + ':00:00:01'
   assert.equal(listed({ mac, host, kv: [] })?.name, name)
 })
+
+test('announced names: cleaned, capped and only from what the device says about itself', async () => {
+  const { announcedName, cleanName, NAME_MAX } = await import('../src/ui/src/lib/identify.ts')
+  assert.equal(cleanName('Kitchen\u202Egnp.exe'), 'Kitchengnp.exe', 'bidi override dropped')
+  assert.equal(cleanName('  Hall\u200B hub \u2066x\u2069\n\t '), 'Hall hub x')
+  assert.equal(cleanName('a\u0007b\u0085c'), 'abc')
+  assert.equal(cleanName('é'.repeat(200)).length, NAME_MAX)
+  assert.equal(cleanName(undefined), '')
+  assert.equal(announcedName([['ssdp', 'friendlyName', 'Living room TV'], ['mdns', 'host', 'tv-1234']]), 'Living room TV')
+  assert.equal(announcedName([['mdns', 'host', 'hub-01.local']]), 'hub-01')
+  assert.equal(announcedName([['mdns', 'fn', '\u200B\u202E']], { host: 'sensor' }), 'sensor', 'an empty cleaned name falls through')
+  assert.equal(announcedName([], { fqdn: 'printer.example.net' }), 'printer')
+  assert.equal(announcedName([['mdns', 'model', 'X1']]), '')
+})

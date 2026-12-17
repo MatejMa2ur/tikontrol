@@ -1,11 +1,13 @@
 //! Opt-in speed test, run by the tikontrol server against a Cloudflare-style HTTPS endpoint
-//! (`GET <base>/__down?bytes=N`, `POST <base>/__up`). Nothing is contacted until an admin presses
-//! Run. It measures tikontrol's own host connection, which is the router's line only when
-//! tikontrol runs on the router (container).
+//! (`GET <base>/__down?bytes=N`, `POST <base>/__up`). Nothing is contacted until a site admin presses
+//! Run, or turns on the schedule. It measures tikontrol's own host connection, which is the router's
+//! line only when tikontrol runs on the router (container).
 //!
-//! - Admin only, one at a time, at most one every `MIN_GAP` seconds (failed runs count too).
+//! - Site admin or admin only, one at a time, at most one every `MIN_GAP` seconds (failed runs count too).
 //! - HTTPS only, certificate verified (outbound.rs roots); bytes and time per phase are capped.
 //! - The last `MAX_RESULTS` results live in `speedtest.json` next to `history.json`.
+//! - Schedule, off by default: daily or weekly in one UTC hour, the same outside server as Run. A scheduled
+//!   result below the set download or upload minimum raises a `speedTestSlow` alert (alerts.rs channels).
 
 use crate::api::body;
 use crate::app::{lock, now, App};
@@ -13,7 +15,8 @@ use crate::auth::Session;
 use crate::http::{Req, Resp};
 use crate::live::Ev;
 use crate::outbound::{self, Url};
-use crate::store::{write_private, Role};
+use crate::roles::Cap;
+use crate::store::write_private;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConnection, StreamOwned};
 use serde::{Deserialize, Serialize};
@@ -42,6 +45,69 @@ pub struct Run {
     /// ms, best of 3 TCP connects
     pub ping: f64,
     pub host: String,
+    /// started by the schedule, not by a person
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Every {
+    #[default]
+    Off,
+    Daily,
+    Weekly,
+}
+
+/// When scheduled tests run, and the minimum speeds below which a result raises an alert.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct Schedule {
+    pub every: Every,
+    /// UTC hour the test runs in, 0-23
+    pub hour: u8,
+    /// UTC weekday for weekly tests, 0 = Monday
+    pub day: u8,
+    /// Mbit/s; 0 = no alert
+    pub min_down: f64,
+    pub min_up: f64,
+}
+
+impl Schedule {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.hour > 23 || self.day > 6 {
+            return Err("hour must be 0-23 and day 0-6".into());
+        }
+        if ![self.min_down, self.min_up].iter().all(|m| m.is_finite() && (0.0..=100_000.0).contains(m)) {
+            return Err("minimum speeds must be 0-100000 Mbit/s".into());
+        }
+        Ok(())
+    }
+
+    /// Due now: in the set UTC hour (and weekday), and no scheduled run in the last 2 hours.
+    pub fn due(&self, last: u64, t: u64) -> bool {
+        let hour = (t % 86_400) / 3600;
+        let weekday = (t / 86_400 + 3) % 7; // 1970-01-01 was a Thursday
+        let slot = match self.every {
+            Every::Off => false,
+            Every::Daily => hour == u64::from(self.hour),
+            Every::Weekly => hour == u64::from(self.hour) && weekday == u64::from(self.day),
+        };
+        slot && t >= last + 2 * 3600
+    }
+
+    /// The alert text for a result below a minimum, if any.
+    pub fn below(&self, r: &Run) -> Option<String> {
+        let mbps = |b: f64| b / 1e6;
+        let mut low = vec![];
+        if self.min_down > 0.0 && mbps(r.down) < self.min_down {
+            low.push(format!("download {:.1} Mbit/s (minimum {})", mbps(r.down), self.min_down));
+        }
+        if self.min_up > 0.0 && mbps(r.up) < self.min_up {
+            low.push(format!("upload {:.1} Mbit/s (minimum {})", mbps(r.up), self.min_up));
+        }
+        (!low.is_empty()).then(|| format!("Scheduled speed test below the minimum: {}", low.join(", ")))
+    }
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -50,6 +116,9 @@ struct Saved {
     /// None = DEFAULT_URL
     url: Option<String>,
     results: VecDeque<Run>,
+    schedule: Schedule,
+    /// last scheduled run, done or failed
+    last_auto: u64,
 }
 
 #[derive(Default)]
@@ -106,26 +175,32 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
     if req.path != "/api/v1/speedtest" {
         return None;
     }
-    let admin = s.role == Role::Admin;
+    let admin = s.role.can(Cap::Apply);
     Some(match req.method.as_str() {
         "GET" => {
             let mut g = lock(st());
             let (running, last) = (g.running, g.last);
             let sv = saved(app, &mut g);
             let wait = if last > 0 { (last + MIN_GAP).saturating_sub(now()) } else { 0 };
-            Resp::json(200, &json!({ "url": sv.url.as_deref().unwrap_or(DEFAULT_URL), "default": DEFAULT_URL, "results": sv.results, "running": running, "wait": wait, "minGap": MIN_GAP }))
+            Resp::json(200, &json!({ "url": sv.url.as_deref().unwrap_or(DEFAULT_URL), "default": DEFAULT_URL, "results": sv.results, "running": running, "wait": wait, "minGap": MIN_GAP, "max": MAX_RESULTS, "schedule": sv.schedule, "lastAuto": sv.last_auto }))
         }
-        "PUT" | "POST" if !admin => Resp::error(403, "admin role required"),
+        "PUT" | "POST" if !admin => Resp::error(403, "site admin role required"),
         "PUT" => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Cfg {
                 url: Option<String>,
+                /// given alone, the endpoint stays as it is
+                schedule: Option<Schedule>,
             }
             let b: Cfg = match body(req) {
                 Ok(b) => b,
                 Err(r) => return Some(r),
             };
+            if let Some(Err(e)) = b.schedule.as_ref().map(Schedule::validate) {
+                return Some(Resp::error(400, &e));
+            }
+            let keep_url = b.schedule.is_some() && b.url.is_none();
             let url = match b.url.filter(|u| !u.trim().is_empty()) {
                 None => None,
                 Some(u) => match base_url(&u) {
@@ -135,20 +210,40 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
             };
             let mut g = lock(st());
             let sv = saved(app, &mut g);
-            sv.url = url;
+            if !keep_url {
+                sv.url = url;
+            }
+            if let Some(sc) = b.schedule {
+                if sc.every != sv.schedule.every {
+                    lock(&app.live.history).event(Ev { t: now(), cat: "Admin".into(), level: "info".into(), text: format!("{}: scheduled speed tests {}", s.user, match sc.every { Every::Off => "off", Every::Daily => "daily", Every::Weekly => "weekly" }), mac: None, port: None });
+                }
+                sv.schedule = sc;
+            }
             crate::api::saved(save(app, sv))
         }
-        "POST" => run(app, s),
+        "POST" => match run(app, &s.user, false) {
+            Ok(r) => Resp::json(200, &json!(r)),
+            Err(e) => e,
+        },
         _ => Resp::error(405, "use GET, PUT or POST"),
     })
 }
 
-fn run(app: &Arc<App>, s: &Session) -> Resp {
+/// Keeps the newest `MAX_RESULTS`.
+fn push(results: &mut VecDeque<Run>, r: Run) {
+    results.push_back(r);
+    while results.len() > MAX_RESULTS {
+        results.pop_front();
+    }
+}
+
+/// One test, by a person (`who`) or the schedule (`auto`). The error is the response to give.
+fn run(app: &Arc<App>, who: &str, auto: bool) -> Result<Run, Resp> {
     let url = {
         let mut g = lock(st());
         let u = saved(app, &mut g).url.clone().unwrap_or_else(|| DEFAULT_URL.into());
         if let Err(wait) = begin(&mut g, now()) {
-            return Resp::error(429, "a speed test ran recently or is running; try again later").with("retry-after", wait.to_string());
+            return Err(Resp::error(429, "a speed test ran recently or is running; try again later").with("retry-after", wait.to_string()));
         }
         u
     };
@@ -157,22 +252,50 @@ fn run(app: &Arc<App>, s: &Session) -> Resp {
     let mut g = lock(st());
     g.running = false;
     let r = match result {
-        Ok(r) => r,
-        Err(e) => return Resp::error(502, &format!("speed test failed: {e}")),
+        Ok(r) => Run { auto, ..r },
+        Err(e) => {
+            drop(g);
+            if auto {
+                lock(&app.live.history).event(Ev { t: now(), cat: "System".into(), level: "warning".into(), text: format!("scheduled speed test failed: {e}"), mac: None, port: None });
+            }
+            return Err(Resp::error(502, &format!("speed test failed: {e}")));
+        }
     };
     let sv = saved(app, &mut g);
-    sv.results.push_back(r.clone());
-    while sv.results.len() > MAX_RESULTS {
-        sv.results.pop_front();
-    }
+    push(&mut sv.results, r.clone());
+    let slow = if auto { sv.schedule.below(&r) } else { None };
     let ok = save(app, sv);
     drop(g);
     let mbps = |b: f64| format!("{:.1} Mbit/s", b / 1e6);
-    lock(&app.live.history).event(Ev { t: r.t, cat: "System".into(), level: "info".into(), text: format!("{}: speed test via {}: down {}, up {}, {:.0} ms", s.user, r.host, mbps(r.down), mbps(r.up), r.ping), mac: None, port: None });
-    match ok {
-        Ok(()) => Resp::json(200, &json!(r)),
-        Err(_) => Resp::error(500, "could not save state"),
+    lock(&app.live.history).event(Ev { t: r.t, cat: "System".into(), level: "info".into(), text: format!("{who}: speed test via {}: down {}, up {}, {:.0} ms", r.host, mbps(r.down), mbps(r.up), r.ping), mac: None, port: None });
+    if let Some(text) = slow {
+        crate::alerts::raise(app, "speedTestSlow", crate::alerts::Severity::Warning, text);
     }
+    match ok {
+        Ok(()) => Ok(r),
+        Err(_) => Err(Resp::error(500, "could not save state")),
+    }
+}
+
+/// The schedule: checks once a minute, runs only while it is on. Main router only (one host connection).
+pub fn spawn(app: Arc<App>) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(60));
+        let due = {
+            let mut g = lock(st());
+            let sv = saved(&app, &mut g);
+            let t = now();
+            let due = sv.schedule.due(sv.last_auto, t);
+            if due {
+                sv.last_auto = t; // a failed run waits for the next slot too
+                let _ = save(&app, sv);
+            }
+            due
+        };
+        if due {
+            let _ = run(&app, "schedule", true);
+        }
+    });
 }
 
 fn measure(u: &Url) -> Result<Run, String> {
@@ -186,7 +309,7 @@ fn measure(u: &Url) -> Result<Run, String> {
     }
     let down = download(u, addr).map_err(|e| format!("download from {host}: {e}"))?;
     let up = upload(u, addr).map_err(|e| format!("upload to {host}: {e}"))?;
-    Ok(Run { t: now(), down, up, ping: (ping * 10.0).round() / 10.0, host: host.clone() })
+    Ok(Run { t: now(), down, up, ping: (ping * 10.0).round() / 10.0, host: host.clone(), auto: false })
 }
 
 fn open(u: &Url, addr: SocketAddr) -> Result<StreamOwned<ClientConnection, TcpStream>, String> {
@@ -284,6 +407,58 @@ mod tests {
         for bad in ["http://192.168.1.5/", "http://speed.example.com", "https://example.com/?x=1", "https://u:p@example.com", "file:///etc/passwd", "https://example.com/a b"] {
             assert!(base_url(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn schedule_is_off_by_default_and_runs_once_in_its_slot() {
+        let s = Schedule::default();
+        assert_eq!(s.every, Every::Off);
+        assert!((0..7 * 86_400).step_by(600).all(|t| !s.due(0, 1_800_000_000 + t)), "off never runs");
+        // 2026-01-05 00:00 UTC is a Monday
+        let monday = 1_767_571_200;
+        let d = Schedule { every: Every::Daily, hour: 3, ..Default::default() };
+        assert!(!d.due(0, monday + 2 * 3600 + 3599));
+        assert!(d.due(0, monday + 3 * 3600));
+        assert!(!d.due(monday + 3 * 3600, monday + 3 * 3600 + 60), "once per slot");
+        assert!(d.due(monday + 3 * 3600, monday + 86_400 + 3 * 3600 + 60), "next day");
+        let w = Schedule { every: Every::Weekly, hour: 3, day: 2, ..Default::default() };
+        assert!(!w.due(0, monday + 3 * 3600), "Monday is not Wednesday");
+        assert!(w.due(0, monday + 2 * 86_400 + 3 * 3600 + 120));
+        assert!(Schedule { hour: 24, ..Default::default() }.validate().is_err());
+        assert!(Schedule { day: 7, ..Default::default() }.validate().is_err());
+        assert!(Schedule { min_down: -1.0, ..Default::default() }.validate().is_err());
+        assert!(Schedule { min_up: f64::NAN, ..Default::default() }.validate().is_err());
+        assert!(w.validate().is_ok());
+        assert!(serde_json::from_str::<Schedule>(r#"{"every":"hourly"}"#).is_err());
+        assert!(serde_json::from_str::<Schedule>(r#"{"every":"daily","extra":1}"#).is_err());
+    }
+
+    #[test]
+    fn slow_results_alert_and_history_stays_bounded() {
+        let r = |down: f64, up: f64| Run { t: 1, down: down * 1e6, up: up * 1e6, ping: 5.0, host: "speed.example.com".into(), auto: true };
+        let s = Schedule { every: Every::Daily, min_down: 100.0, min_up: 0.0, ..Default::default() };
+        assert_eq!(s.below(&r(150.0, 1.0)), None, "no upload minimum");
+        let t = s.below(&r(42.0, 1.0)).unwrap();
+        assert!(t.contains("download 42.0 Mbit/s (minimum 100)") && !t.contains("upload"), "{t}");
+        assert_eq!(Schedule::default().below(&r(0.1, 0.1)), None, "no minimums, no alert");
+        let mut q = VecDeque::new();
+        for i in 0..MAX_RESULTS + 7 {
+            push(&mut q, Run { t: i as u64, ..r(1.0, 1.0) });
+        }
+        assert_eq!(q.len(), MAX_RESULTS);
+        assert_eq!(q.front().unwrap().t, 7);
+        // a manual run is not marked, so old files and the UI see no "auto" key
+        assert!(!serde_json::to_string(&Run { auto: false, ..r(1.0, 1.0) }).unwrap().contains("auto"));
+    }
+
+    #[test]
+    fn a_slow_result_becomes_a_warning_alert() {
+        let app = crate::api::tests::new_app();
+        crate::alerts::raise(&app, "speedTestSlow", crate::alerts::Severity::Warning, "Scheduled speed test below the minimum: download 1.0 Mbit/s\u{1b}[2J".into());
+        let st = lock(&app.store);
+        let a = st.state.alerts.history.back().unwrap();
+        assert_eq!((a.rule.as_str(), a.severity), ("speedTestSlow", crate::alerts::Severity::Warning));
+        assert!(a.cleared.is_some() && !a.text.contains('\u{1b}'));
     }
 
     #[test]
