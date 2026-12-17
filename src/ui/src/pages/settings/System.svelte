@@ -2,8 +2,9 @@
   import { atLeast } from '../../lib/roles'
   import { NOTICE } from '../../lib/legal'
   import { VERSION } from '../../lib/version'
-  import { whatsNew, currentCard } from '../../lib/ui/WhatsNew.svelte'
+  import { whatsNew, currentCard, earlierCards } from '../../lib/ui/WhatsNew.svelte'
   const card = currentCard()
+  const pastCards = earlierCards()
   import { raw, router, isBackend, bytes } from '../../lib/data'
   import { site as siteId } from '../../lib/backend'
   import { canPush, cleanPolicy, compliance, score, type SitePolicy, type State } from '../../lib/policy'
@@ -343,7 +344,7 @@
 
 <Section title="About" desc="What tikontrol is, and what it is not.">
   <p class="muted small about">{NOTICE}</p>
-  <p class="small about">tikontrol {VERSION}{#if card} · <button class="link" onclick={() => (whatsNew.open = card)}>What’s new</button>{/if}</p>
+  <p class="small about">tikontrol {VERSION}{#if card} · <button class="link" onclick={() => (whatsNew.open = card)}>What’s new</button>{/if}{#if pastCards.length} · Earlier:{#each pastCards as r (r.version)} <button class="link" onclick={() => (whatsNew.open = r)} aria-label="What’s new in {r.version}">{r.version}</button>{/each}{/if}</p>
 </Section>
 
 <style>

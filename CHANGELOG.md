@@ -249,6 +249,15 @@ Every change that writes to the router goes through Safe apply and is still wait
 
 ## [0.1.0] - 2026-12-16
 
+### Highlights
+
+- **Install in one paste:** a RouterOS App installer for routers that run containers, or a small server of your own.
+- **Read-only by default:** tikontrol reads through its own limited router user; nothing changes until you allow writes.
+- **Safe apply:** every change is previewed, confirmed in your browser and undone automatically if you lose access.
+- **Dashboard and clients:** clients, devices, topology, traffic and events from your router in one place.
+- **Wi-Fi, networks and security:** SSIDs, networks and VLANs, port forwards, firewall and routing settings.
+- **VPN and assistants:** WireGuard with a QR code per device, and read-only AI assistant tools over MCP.
+
 The first release. tikontrol is an unofficial personal project, not by MikroTik: a self-hosted, read-only-by-default
 web UI for a MikroTik router running RouterOS 7.18 or later (7.25 or later for REST). Of 338 tracked features, 133 are
 done and tested against real router data, and 132 are built but still wait for a test on real hardware.
