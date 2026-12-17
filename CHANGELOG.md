@@ -7,6 +7,11 @@ still waiting for a test on real hardware.
 
 ## [Unreleased]
 
+- **Adding a router in one sign-in:** connecting another router (or reconnecting one) asks for that router's admin
+  account once; tikontrol creates its read-only user there, and with "a stored writer user" also a separate
+  `tikontrol-write` user, both with random passwords stored encrypted. The admin password is never stored. The
+  commands-by-hand way stays available.
+
 ### Added
 - **VPN:** "Internet only" per device in Connect a device: the device gets the internet and the router's DNS, and
   reaches nothing at home (no LAN devices, VLANs, tunnels, router settings or other VPN devices): it may only forward

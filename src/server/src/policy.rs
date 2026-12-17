@@ -29,6 +29,17 @@ pub fn reader_name() -> String {
 fn valid_reader(n: &str) -> bool {
     n.starts_with(READER_NAME) && n.len() <= 32 && n.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
+
+pub const WRITER_NAME: &str = "tikontrol-write";
+
+/// The writer user next to the reader: `tikontrol-write`, or `tikontrol-write-dev` beside `tikontrol-read-dev`.
+pub fn writer_name() -> String {
+    reader_name().replacen(READER_NAME, WRITER_NAME, 1)
+}
+
+fn valid_writer(n: &str) -> bool {
+    n.starts_with(WRITER_NAME) && n.len() <= 33 && n.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
 /// Marks what tikontrol created on the router, so ownership is visible there.
 pub const OWNED: &str = "tik: tikontrol";
 
@@ -79,21 +90,46 @@ pub fn ensure_reader(r: &mut dyn Router, name: &str, address: &str, password: &s
     if !valid_reader(name) {
         return Err(format!("invalid reader name {name:?}"));
     }
+    ensure_user(r, READER_NAME, READER, name, address, password)
+}
+
+/// The same for the `tikontrol-write` group and user (read, write, api, test, ftp: no policy, sensitive, password or
+/// reboot). It can change the whole configuration: only made when the user asks for changes to be allowed.
+pub fn ensure_writer(r: &mut dyn Router, name: &str, address: &str, password: &str) -> Result<(), String> {
+    if !valid_writer(name) {
+        return Err(format!("invalid writer name {name:?}"));
+    }
+    ensure_user(r, WRITER_NAME, WRITER, name, address, password)
+}
+
+fn ensure_user(r: &mut dyn Router, group: &str, policies: &[&str], name: &str, address: &str, password: &str) -> Result<(), String> {
     let id = |r: &mut dyn Router, path: &str, name: &str| -> Result<Option<String>, String> {
         let rows = r.run(&Cmd::new(path).proplist(&[".id", "name"]).query("name", name))?;
         Ok(rows.iter().find(|x| x.get("name").map(String::as_str) == Some(name)).and_then(|x| x.get(".id").cloned()))
     };
-    let group = match id(r, "/user/group/print", READER_NAME)? {
+    let g = match id(r, "/user/group/print", group)? {
         Some(i) => Cmd::new("/user/group/set").arg(".id", &i),
-        None => Cmd::new("/user/group/add").arg("name", READER_NAME),
+        None => Cmd::new("/user/group/add").arg("name", group),
     };
-    r.run(&group.arg("policy", &READER.join(",")).arg("comment", OWNED))?;
+    r.run(&g.arg("policy", &policies.join(",")).arg("comment", OWNED))?;
     let user = match id(r, "/user/print", name)? {
         Some(i) => Cmd::new("/user/set").arg(".id", &i),
         None => Cmd::new("/user/add").arg("name", name),
     };
-    r.run(&user.arg("group", READER_NAME).arg("address", address).arg("password", password).arg("comment", OWNED))?;
+    r.run(&user.arg("group", group).arg("address", address).arg("password", password).arg("comment", OWNED))?;
     Ok(())
+}
+
+/// Takes a writer this tikontrol made out of use (back to read-only): disabled, so no stored or forgotten password
+/// can change the router. Only a user with tikontrol's comment is touched.
+pub fn disable_writer(r: &mut dyn Router, name: &str) -> Result<bool, String> {
+    if !valid_writer(name) {
+        return Err(format!("invalid writer name {name:?}"));
+    }
+    let rows = r.run(&Cmd::new("/user/print").proplist(&[".id", "name", "comment"]).query("name", name))?;
+    let Some(i) = rows.iter().find(|x| x.get("name").map(String::as_str) == Some(name) && x.get("comment").map(String::as_str) == Some(OWNED)).and_then(|x| x.get(".id")) else { return Ok(false) };
+    r.run(&Cmd::new("/user/disable").arg(".id", i))?;
+    Ok(true)
 }
 
 /// API-SSL with its own certificate, reachable only from tikontrol; plain API off.
@@ -183,6 +219,28 @@ mod tests {
         for bad in ["admin", "tikontrol-read x", "tikontrol-READ", "tikontrol-read-a-very-long-name-xx"] {
             assert!(ensure_reader(&mut f, bad, "192.0.2.9/32", "pw").is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_writer_gets_its_own_group_without_policy_or_sensitive() {
+        let mut f = Fake::default();
+        ensure_writer(&mut f, "tikontrol-write", "192.0.2.5/32", "pw").unwrap();
+        assert_eq!(f.seen[1], ["/user/group/add", "=name=tikontrol-write", "=policy=read,write,api,test,ftp", "=comment=tik: tikontrol"]);
+        assert_eq!(f.seen[3], ["/user/add", "=name=tikontrol-write", "=group=tikontrol-write", "=address=192.0.2.5/32", "=password=pw", "=comment=tik: tikontrol"]);
+        for bad in ["admin", "tikontrol-read", "tikontrol-write x"] {
+            assert!(ensure_writer(&mut f, bad, "192.0.2.5/32", "pw").is_err(), "{bad}");
+        }
+        assert_eq!(writer_name(), "tikontrol-write");
+    }
+
+    #[test]
+    fn only_our_writer_is_disabled() {
+        let mut f = Fake::default();
+        f.answers.insert("/user/print".into(), Ok(vec![row(&[(".id", "*7"), ("name", "tikontrol-write"), ("comment", "made by hand")])]));
+        assert!(!disable_writer(&mut f, "tikontrol-write").unwrap());
+        f.answers.insert("/user/print".into(), Ok(vec![row(&[(".id", "*7"), ("name", "tikontrol-write"), ("comment", OWNED)])]));
+        assert!(disable_writer(&mut f, "tikontrol-write").unwrap());
+        assert_eq!(f.seen.last().unwrap(), &["/user/disable", "=.id=*7"]);
     }
 
     #[test]

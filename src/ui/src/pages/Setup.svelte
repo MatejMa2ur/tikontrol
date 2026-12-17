@@ -76,8 +76,18 @@
   const probe = () => run(async () => { pinOk = false; pin = (await api<{ pin: string }>('/router/probe', { method: 'POST', body: { host, port } })).pin })
   // address known (TIK_ROUTER or the default gateway): read its certificate right away
   onMount(() => { if (host) (step === 'admin' ? findRouter : step === 'router' && !me?.router ? probe : () => {})() })
+  // usually one step: a router admin signs in once and tikontrol creates its own users there (POST /router/connect).
+  // `manual`: the user creates them with the commands and types the reader's password.
+  let manual = $state(false)
+  let routerUser = $state('admin')
+  let routerPw = $state('')
   const save = (e: SubmitEvent) => { e.preventDefault(); run(async () => {
-    await api('/router', { method: 'POST', body: { host, port, pin, mode: write ? 'read-write' : 'read-only', reader, writer: stored ? writer : null, confirm_write: confirmWrite } })
+    if (manual) {
+      await api('/router', { method: 'POST', body: { host, port, pin, mode: write ? 'read-write' : 'read-only', reader, writer: stored ? writer : null, confirm_write: confirmWrite } })
+    } else {
+      try { await api('/router/connect', { method: 'POST', body: { host, port, pin, user: routerUser, password: routerPw, write, store_writer: stored, confirm_write: confirmWrite } }) }
+      finally { routerPw = '' }
+    }
     location.reload()
   }) }
   const pretty = (p: string) => p.match(/.{1,2}/g)?.join(':') ?? p
@@ -171,6 +181,7 @@
       </fieldset>
       <p class="muted small">Read-only is enforced by the router: the reader's group has only <code>read</code>, <code>api</code> and <code>test</code>, and tikontrol stops if it finds more.</p>
 
+      {#if manual}
       <h2>2. Run these commands on the router</h2>
       <p class="muted small">In a RouterOS terminal (WinBox → New Terminal). Replace <code>&lt;choose-a-long-password&gt;</code>; you type it again in step 4.</p>
       <label class="inline">tikontrol's IP address <input type="text" bind:value={tikIp} placeholder="e.g. 192.168.88.2" inputmode="decimal" /></label>
@@ -186,8 +197,9 @@
           <li>Check afterwards: <code>/user/print where name=tikontrol-read</code> and <code>/ip/service/print detail where name=api-ssl</code>.</li>
         </ul>
       </details>
+      {/if}
 
-      <h2>3. Router address and certificate</h2>
+      <h2>{manual ? '3' : '2'}. Router address and certificate</h2>
       <div class="grid2">
         <label>Router address<input type="text" bind:value={host} required placeholder="192.168.88.1" /></label>
         <label>API-SSL port<input type="number" bind:value={port} min="1" max="65535" required /></label>
@@ -201,6 +213,20 @@
         </div>
       {/if}
 
+      {#if !manual}
+      <h2>3. Sign in once with a MikroTik admin account</h2>
+      <p class="muted small">Used only for this step and never stored. tikontrol creates on the router (comment <code>tik: tikontrol</code>, reset if they exist):</p>
+      <ul class="small what">
+        <li>group and user <code>tikontrol-read</code>: read, api and test only, with a random password, only from tikontrol's address</li>
+        {#if stored}<li>group and user <code>tikontrol-write</code>: read, write, api, test and ftp (no policy, sensitive, password or reboot), random password, stored encrypted</li>
+        {:else}<li>no writer; a <code>tikontrol-write</code> user tikontrol made earlier is disabled</li>{/if}
+      </ul>
+      <div class="grid2">
+        <label>Username<input type="text" bind:value={routerUser} required maxlength="64" autocomplete="username" /></label>
+        <label>Password<input type="password" bind:value={routerPw} required maxlength="256" autocomplete="current-password" /></label>
+      </div>
+      <button type="button" class="btn ghost" onclick={() => { manual = true; error = '' }}>No admin account here? Create the users with commands instead</button>
+      {:else}
       <h2>4. Credentials</h2>
       <p class="muted small">From step 2. tikontrol checks the user's real policies before saving; the password is stored encrypted.</p>
       <div class="grid2">
@@ -211,11 +237,13 @@
           <label>Writer password<input type="password" bind:value={writer.password} required autocomplete="new-password" /></label>
         {/if}
       </div>
+      <button type="button" class="btn ghost" onclick={() => { manual = false; error = '' }}>Back to signing in with an admin account</button>
+      {/if}
       {#if write}
         <fieldset class="modes">
           <legend class="small">Who makes the changes</legend>
-          <label class="mode" class:on={writeAs === 'me'}><input type="radio" name="writeAs" checked={writeAs === 'me'} onchange={() => (writeAs = 'me')} /> <b>The admin who is logged in</b> (recommended)<span class="muted small">Changes run as you; no write password is stored.</span></label>
-          <label class="mode" class:on={writeAs === 'stored'}><input type="radio" name="writeAs" checked={writeAs === 'stored'} onchange={() => (writeAs = 'stored')} /> <b>A stored writer user</b><span class="muted small">Stored encrypted; can change the whole router.</span></label>
+          <label class="mode" class:on={writeAs === 'me'}><input type="radio" name="writeAs" checked={writeAs === 'me'} onchange={() => (writeAs = 'me')} /> <b>The admin who is logged in</b> (recommended)<span class="muted small">Changes run as you, signed in with your MikroTik account; no write password is stored.</span></label>
+          <label class="mode" class:on={writeAs === 'stored'}><input type="radio" name="writeAs" checked={writeAs === 'stored'} onchange={() => (writeAs = 'stored')} /> <b>A stored writer user</b><span class="muted small">{manual ? 'Stored encrypted; can change the whole router.' : 'tikontrol creates tikontrol-write with a random password, stored encrypted. Changes then work for tikontrol accounts too; it can change the whole router.'}</span></label>
         </fieldset>
         <label class="check warn"><input type="checkbox" bind:checked={confirmWrite} /> {stored ? 'I understand the writer credential can change or break the whole router, and tikontrol will store it encrypted.' : 'I understand that admins who sign in with their MikroTik account can change the router through tikontrol.'}</label>
       {/if}
