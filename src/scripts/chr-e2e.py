@@ -95,6 +95,8 @@ CASES = [
     ({"kind": "wan-vlan", "interface": "ether1", "vlan_id": 35}, {"kind": "remove-wan-vlan", "vlan_id": 35}, "ok"),
     ({"kind": "wan-failover", "interface": "ether4", "gateway": "203.0.113.1"}, {"kind": "remove-wan-failover", "interface": "ether4"}, "ok"),
     ({"kind": "wan-balance", "interface": "ether4", "gateway": "203.0.113.1"}, None, "ok"),
+    ({"kind": "wan-probe", "interface": "ether4", "host": "192.0.2.53", "gateway": "203.0.113.1", "loss_pct": 20, "latency_ms": 150}, {"kind": "remove-wan-probe", "interface": "ether4", "host": "192.0.2.53"}, "ok"),
+    ({"kind": "wan-probe", "interface": "ether4", "host": "192.0.2.54", "type": "tcp-conn", "port": 443, "latency_ms": 300}, {"kind": "remove-wan-probe", "interface": "ether4", "host": "192.0.2.54"}, "ok"),
     ({"kind": "smart-queue", "interface": "ether1", "down": "100M", "up": "20M"}, {"kind": "remove-smart-queue"}, "ok"),
     # never ether1: it is the management link (QEMU NAT), and a WAN change on it cuts tikontrol off
     ({"kind": "wan-type", "interface": "ether5", "type": "pppoe", "user": "test@isp", "password": "not-a-real-secret"}, None, "ok"),

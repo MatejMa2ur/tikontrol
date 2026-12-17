@@ -21,6 +21,7 @@ use crate::api::body;
 use crate::app::{lock, now, App};
 use crate::auth::Session;
 use crate::http::{Req, Resp};
+use crate::live::Ev;
 use crate::store::{write_private, Role};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -119,7 +120,7 @@ fn saved<'a>(app: &App, g: &'a mut St) -> &'a mut Saved {
 }
 
 pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
-    if req.path != "/api/v1/discovery" && req.path != "/api/v1/discovery/run" {
+    if !matches!(req.path.as_str(), "/api/v1/discovery" | "/api/v1/discovery/run" | "/api/v1/discovery/forget") {
         return None;
     }
     let admin = s.role == Role::Admin;
@@ -159,8 +160,62 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
             Ok(n) => Resp::json(200, &json!({ "found": n })),
             Err(wait) => Resp::error(429, "discovery ran recently or is running; try again later").with("retry-after", wait.to_string()),
         },
-        _ => Resp::error(405, "use GET or PUT on /discovery, POST on /discovery/run"),
+        ("POST", "/api/v1/discovery/forget") => {
+            let b: ForgetReq = match body(req) {
+                Ok(b) => b,
+                Err(r) => return Some(r),
+            };
+            match forget(app, &b) {
+                Ok((n, what)) => {
+                    lock(&app.live.history).event(Ev { t: now(), cat: "Admin".into(), level: "info".into(), text: format!("{}: forgot device identification for {what}", s.user), mac: b.mac.as_deref().and_then(|m| crate::apply::norm_mac(m).ok()), port: None });
+                    Resp::json(200, &json!({ "forgotten": n }))
+                }
+                Err(e) => Resp::error(400, e),
+            }
+        }
+        _ => Resp::error(405, "use GET or PUT on /discovery, POST on /discovery/run or /discovery/forget"),
     })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ForgetReq {
+    mac: Option<String>,
+    /// with `mac`: also what a device said from this address before its MAC was known
+    ip: Option<String>,
+    #[serde(default)]
+    all: bool,
+}
+
+/// Drops the saved DHCP fingerprints and what devices said (one client, or everyone), so identification starts
+/// over from what they send next. Settings and your own icon choices stay. Returns (entries dropped, audit text).
+fn forget(app: &App, b: &ForgetReq) -> Result<(usize, String), &'static str> {
+    let one = match (&b.mac, b.all) {
+        (Some(m), false) => Some(crate::apply::norm_mac(m).map_err(|_| "invalid MAC address")?),
+        (None, true) => None,
+        _ => return Err("give a mac, or all: true"),
+    };
+    let ip = match (&b.ip, &one) {
+        (Some(i), Some(_)) => Some(i.trim().parse::<Ipv4Addr>().map_err(|_| "invalid IPv4 address")?.to_string()),
+        (Some(_), None) => return Err("ip goes with a mac"),
+        _ => None,
+    };
+    let mut g = lock(st());
+    let sv = saved(app, &mut g);
+    let before = sv.fps.len() + sv.devices.len();
+    match &one {
+        None => {
+            sv.fps.clear();
+            sv.devices.clear();
+        }
+        Some(m) => {
+            sv.fps.retain(|f| !f.mac.eq_ignore_ascii_case(m));
+            sv.devices.retain(|d| !d.mac.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(m)) && !(d.mac.is_none() && ip.as_deref() == Some(d.ip.as_str())));
+        }
+    }
+    let n = before - sv.fps.len() - sv.devices.len();
+    write_private(&path(app), &serde_json::to_vec(sv).unwrap_or_default()).map_err(|_| "could not save")?;
+    Ok((n, one.unwrap_or_else(|| "all clients".into())))
 }
 
 /// Runs one discovery; Err(seconds to wait) when one ran less than `MIN_GAP` ago or is running.
@@ -788,6 +843,7 @@ mod tests {
     fn identification_settings_validate_and_switch_everything_off() {
         use crate::api::handle;
         use crate::api::tests::{admin_session, new_app, req, with_session};
+        let _one = serial();
         let app = new_app();
         let (c, csrf) = admin_session(&app);
         let call = |m: &str, p: &str, b: &str| handle(&app, with_session(req(m, p, b), &c, &csrf));
@@ -807,5 +863,64 @@ mod tests {
         assert!(!wanted(&app), "the listener stops");
         assert_eq!(call("POST", "/api/v1/discovery/run", "").status, 409);
         assert_eq!(call("PUT", "/api/v1/discovery", r#"{"ident":true,"dhcp":false}"#).status, 200);
+    }
+
+    /// The saved state is one per process: tests that change it take turns.
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        static S: Mutex<()> = Mutex::new(());
+        S.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[test]
+    fn forget_one_client_or_all_admin_only_and_audited() {
+        use crate::api::handle;
+        use crate::api::tests::{admin_session, new_app, req, with_session};
+        let _one = serial();
+        let app = new_app();
+        let login = |name: &str, pw: &str| {
+            let r = handle(&app, req("POST", "/api/v1/login", &format!(r#"{{"name":"{name}","password":"{pw}"}}"#)));
+            assert_eq!(r.status, 200);
+            let c = r.headers.iter().find(|(k, _)| *k == "set-cookie").unwrap().1.split(';').next().unwrap().split_once('=').unwrap().1.to_string();
+            let j: serde_json::Value = match &r.body {
+                crate::http::Body::Bytes(b) => serde_json::from_slice(b).unwrap(),
+                _ => panic!("no body"),
+            };
+            (c, j["csrf"].as_str().unwrap().to_string())
+        };
+        let (c, csrf) = admin_session(&app);
+        let call = |m: &str, p: &str, b: &str| handle(&app, with_session(req(m, p, b), &c, &csrf));
+        let (a, b) = ("02:00:5E:00:00:A1", "02:00:5E:00:00:B2");
+        remember(&app, Fp { mac: a.into(), prl: "1,3".into(), ..Default::default() });
+        remember(&app, Fp { mac: b.into(), prl: "1,6".into(), ..Default::default() });
+        {
+            let mut g = lock(st());
+            let sv = saved(&app, &mut g);
+            sv.devices.push(Dev { ip: "192.0.2.10".into(), mac: Some(a.to_lowercase()), t: 1, kv: vec![] });
+            sv.devices.push(Dev { ip: "192.0.2.11".into(), mac: None, t: 1, kv: vec![] });
+            sv.devices.push(Dev { ip: "192.0.2.12".into(), mac: Some(b.into()), t: 1, kv: vec![] });
+        }
+        let has = |mac: &str| {
+            let mut g = lock(st());
+            let sv = saved(&app, &mut g);
+            sv.fps.iter().any(|f| f.mac == mac) || sv.devices.iter().any(|d| d.mac.as_deref().is_some_and(|m| m.eq_ignore_ascii_case(mac)))
+        };
+        for bad in [r#"{}"#, r#"{"mac":"nope"}"#, r#"{"mac":"02:00:5E:00:00:A1","all":true}"#, r#"{"all":true,"ip":"192.0.2.1"}"#, r#"{"mac":"02:00:5E:00:00:A1","ip":"x"}"#, r#"{"mac":"02:00:5E:00:00:A1","extra":1}"#] {
+            assert_eq!(call("POST", "/api/v1/discovery/forget", bad).status, 400, "{bad}");
+        }
+        // a viewer can't, and a request without the CSRF token is refused before anything changes
+        let (vc, vcsrf) = {
+            assert_eq!(call("POST", "/api/v1/admins", r#"{"name":"viewer","password":"a long viewer password","role":"viewer"}"#).status, 200);
+            login("viewer", "a long viewer password")
+        };
+        assert_eq!(handle(&app, with_session(req("POST", "/api/v1/discovery/forget", r#"{"all":true}"#), &vc, &vcsrf)).status, 403);
+        assert_eq!(handle(&app, with_session(req("POST", "/api/v1/discovery/forget", r#"{"all":true}"#), &c, "wrong")).status, 403);
+        assert!(has(a) && has(b));
+        let r = call("POST", "/api/v1/discovery/forget", r#"{"mac":"02-00-5e-00-00-a1","ip":"192.0.2.11"}"#);
+        assert_eq!(r.status, 200);
+        assert!(!has(a) && has(b), "only that client");
+        assert!(!lock(st()).saved.as_ref().unwrap().devices.iter().any(|d| d.ip == "192.0.2.11"), "what it said before its MAC was known goes too");
+        assert!(lock(&app.live.history).events.iter().any(|e| e.text.contains("forgot device identification for 02:00:5E:00:00:A1")), "audited");
+        assert_eq!(call("POST", "/api/v1/discovery/forget", r#"{"all":true}"#).status, 200);
+        assert!(!has(b));
     }
 }
