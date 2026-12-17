@@ -18,8 +18,8 @@ Who follows what:
    links at the bottom.
 2. Set the version in `src/server/Cargo.toml` and `src/companion/Cargo.toml` (then `cargo check` in each to update its `Cargo.lock`) and in `src/ui` with
    `npm version X.Y.Z --no-git-tag-version`.
-3. Point the install links at the new tag: replace the old `vX.Y.Z` in `README.md`, `docs/INSTALL.md`, `docs/DEPLOY.md`
-   and the comments in `deploy/*.rsc` (`tests/release.test.ts` checks they all match `Cargo.toml`).
+3. Point the install links at the new tag: replace the old `vX.Y.Z` in `README.md`, `docs/INSTALL.md`, `docs/DEPLOY.md`,
+   `site/tikontrol.html` and the comments in `deploy/*.rsc` (`tests/release.test.ts` checks they all match `Cargo.toml`).
 4. Before release: `npm audit` in `src/ui`, `cargo audit` in `src/server`, `node --test tests/*.test.ts`,
    `npm run check` and `npm run build`, `cargo test` and `cargo clippy --all-targets`, and a `/security-review`.
    Regenerate `THIRD_PARTY_LICENSES.txt` if dependencies changed.
@@ -29,6 +29,13 @@ Who follows what:
    ```
    Until the tag exists, the new install links and `:stable` don't resolve, so tag right after merging.
 6. Check that both workflows passed, that the Release lists `SHA256SUMS`, and that `docker pull ghcr.io/matejma2ur/tikontrol:stable` works.
+
+## Project website
+
+`site/` is a static site (plain HTML and CSS, no scripts or outside requests). `.github/workflows/pages.yml` publishes
+it to GitHub Pages on every push to `master` that changes `site/**`, or by hand from the Actions tab. **Once**, the
+owner must enable Pages in the repository: Settings → Pages → Build and deployment → Source: **GitHub Actions**.
+Screenshots in `site/img` use only the fictional `sample.json` data; check them before replacing any.
 
 ## Signing the macOS companion (optional)
 

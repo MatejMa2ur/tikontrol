@@ -13,6 +13,10 @@ still waiting for a test on real hardware.
   also removes its loopback.
 - **VPN:** kill switch per VPN client (`vpn-kill-switch`): a blackhole default route in the client's table, so routed
   devices lose internet while the tunnel is down instead of falling back to the normal connection.
+- **Project website:** a small static site in `site/` (plain HTML and CSS, light and dark, no scripts, fonts or
+  outside requests) with a home page and a project page (features, install, security model, screenshots on fictional
+  sample data, the non-affiliation notice and no warranty), published to GitHub Pages by `pages.yml`. Pages has to be
+  enabled once with Source: GitHub Actions (docs/RELEASING.md).
 - **Companion:** the release can sign and notarise the macOS app with a Developer ID, and sign the Windows app
   through SignPath Foundation's free open-source signing, each when its optional secrets are set
   (docs/RELEASING.md, docs/CODE_SIGNING.md); without them the builds stay unsigned as before.

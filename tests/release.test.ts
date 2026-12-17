@@ -14,7 +14,7 @@ test('Cargo.toml files, package.json and the changelog agree', () => {
 })
 
 test('install links point at this version tag, images at :stable', () => {
-  const files = ['README.md', 'compose.yaml', ...readdirSync(new URL('../docs', import.meta.url)).filter((f) => f.endsWith('.md') && f !== 'RELEASING.md').map((f) => `docs/${f}`), ...readdirSync(new URL('../deploy', import.meta.url)).map((f) => `deploy/${f}`)]
+  const files = ['README.md', 'compose.yaml', 'site/tikontrol.html', ...readdirSync(new URL('../docs', import.meta.url)).filter((f) => f.endsWith('.md') && f !== 'RELEASING.md').map((f) => `docs/${f}`), ...readdirSync(new URL('../deploy', import.meta.url)).map((f) => `deploy/${f}`)]
   let links = 0
   for (const f of files) {
     const s = read(f)
