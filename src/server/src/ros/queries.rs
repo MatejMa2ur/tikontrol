@@ -61,7 +61,7 @@ const QUERIES: &[Q] = &[
     q("interfaces", "/interface/print", &["name", "type", "running", "disabled", "rx-byte", "tx-byte", "comment", "mac-address"]),
     // mtu, l2mtu, max-l2mtu and flow control back the jumbo frames / flow control settings (intents/ports.rs)
     q("ethernet", "/interface/ethernet/print", &["name", "running", "disabled", "mac-address", "orig-mac-address", "default-name", "mtu", "l2mtu", "max-l2mtu", "rx-flow-control", "tx-flow-control", "loop-protect", "loop-protect-status"]),
-    q("wifi", "/interface/wireless/print", &["name", "ssid", "band", "frequency", "channel-width", "running", "disabled", "mode", "master-interface", "security-profile", "hide-ssid", "default-forwarding", "default-ap-tx-limit", "default-client-tx-limit", "multicast-helper", "rate-set", "basic-rates-b", "supported-rates-b", "basic-rates-a/g", "supported-rates-a/g", "comment"]).arrays(&["basic-rates-b", "supported-rates-b", "basic-rates-a/g", "supported-rates-a/g"]),
+    q("wifi", "/interface/wireless/print", &["name", "ssid", "band", "frequency", "channel-width", "running", "disabled", "mode", "master-interface", "security-profile", "hide-ssid", "default-forwarding", "default-ap-tx-limit", "default-client-tx-limit", "multicast-helper", "rate-set", "basic-rates-b", "supported-rates-b", "basic-rates-a/g", "supported-rates-a/g", "wps-mode", "comment"]).arrays(&["basic-rates-b", "supported-rates-b", "basic-rates-a/g", "supported-rates-a/g"]),
     q("stations", "/interface/wireless/registration-table/print", &["interface", "mac-address", "signal-strength", "tx-rate", "rx-rate", "uptime", "bytes", "last-ip"]),
     q("leases", "/ip/dhcp-server/lease/print", &["address", "mac-address", "host-name", "comment", "status", "dynamic", "last-seen", "class-id", "expires-after", "server"]),
     q("arp", "/ip/arp/print", &["address", "mac-address", "interface", "status", "dynamic"]),
@@ -73,7 +73,7 @@ const QUERIES: &[Q] = &[
     q("addresses", "/ip/address/print", &["address", "interface", "comment"]),
     q("linkQuality", "/interface/wireless/registration-table/print", &["mac-address", "tx-ccq", "p-throughput"]),
     // ponytail: dotted proplist names are unverified over the API (docs/NEXT_STEPS.md)
-    q("wifiNew", "/interface/wifi/print", &["name", "channel.band", "channel.frequency", "channel.width", "configuration.ssid", "running", "disabled", "master-interface", "configuration.hide-ssid", "datapath.client-isolation", "security.authentication-types", "security.ft", "steering.rrm", "steering.wnm", "interworking", "security.management-protection", "security.group-key-update", "configuration.dtim-period", "configuration.multicast-enhance", "comment"]).arrays(&["security.authentication-types"]),
+    q("wifiNew", "/interface/wifi/print", &["name", "channel.band", "channel.frequency", "channel.width", "configuration.ssid", "running", "disabled", "master-interface", "configuration.hide-ssid", "datapath.client-isolation", "security.authentication-types", "security.ft", "steering.rrm", "steering.wnm", "interworking", "security.management-protection", "security.group-key-update", "configuration.dtim-period", "configuration.multicast-enhance", "security.wps", "configuration.mode", "comment"]).arrays(&["security.authentication-types"]),
     // Wi-Fi 7: MLO lives on /interface/wifi/network; a radio that can do it reports an ml-group
     q("wifiNetworks", "/interface/wifi/network/print", &["name", "ssid", "mlo", "disabled"]),
     q("wifiRadios", "/interface/wifi/radio/print", &["name", "ml-group"]),

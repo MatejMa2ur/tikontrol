@@ -20,7 +20,7 @@ Q = {
     "wanTraffic": "[/interface/monitor-traffic ether1 once as-value]",
     "interfaces": "[/interface/print as-value proplist=name,type,running,disabled,rx-byte,tx-byte,comment,mac-address]",
     "ethernet": "[/interface/ethernet/print as-value proplist=name,running,disabled,default-name,mtu,l2mtu,max-l2mtu,rx-flow-control,tx-flow-control,loop-protect,loop-protect-status]",
-    "wifi": "[/interface/wireless/print as-value proplist=name,ssid,band,frequency,channel-width,running,disabled,mode,master-interface,security-profile,hide-ssid,default-forwarding,default-ap-tx-limit,default-client-tx-limit,multicast-helper,rate-set,basic-rates-b,supported-rates-b,basic-rates-a/g,supported-rates-a/g,comment]",
+    "wifi": "[/interface/wireless/print as-value proplist=name,ssid,band,frequency,channel-width,running,disabled,mode,master-interface,security-profile,hide-ssid,default-forwarding,default-ap-tx-limit,default-client-tx-limit,multicast-helper,rate-set,basic-rates-b,supported-rates-b,basic-rates-a/g,supported-rates-a/g,wps-mode,comment]",
     "stations": "[/interface/wireless/registration-table/print as-value proplist=interface,mac-address,signal-strength,tx-rate,rx-rate,uptime,bytes,last-ip]",
     "leases": "[/ip/dhcp-server/lease/print as-value proplist=address,mac-address,host-name,comment,status,dynamic,last-seen,class-id]",
     "arp": "[/ip/arp/print as-value proplist=address,mac-address,interface,status,dynamic]",
@@ -34,7 +34,7 @@ Q = {
     "linkQuality": "[/interface/wireless/registration-table/print as-value proplist=mac-address,tx-ccq,p-throughput]",
     "radios": "[/interface/wireless/monitor [find] once as-value]",
     # newer boards use the `wifi` package instead; each router answers one of the two sets
-    "wifiNew": "[/interface/wifi/print as-value proplist=name,channel.band,channel.frequency,channel.width,configuration.ssid,running,disabled,master-interface,configuration.hide-ssid,datapath.client-isolation,security.authentication-types,comment]",
+    "wifiNew": "[/interface/wifi/print as-value proplist=name,channel.band,channel.frequency,channel.width,configuration.ssid,running,disabled,master-interface,configuration.hide-ssid,datapath.client-isolation,security.authentication-types,security.management-protection,security.wps,configuration.mode,comment]",
     "radiosNew": "[/interface/wifi/monitor [find] once as-value]",
     "stationsNew": "[/interface/wifi/registration-table/print as-value proplist=interface,mac-address,signal,tx-rate,rx-rate,uptime,bytes,last-ip,band,ssid]",
     # --- settings pages (explicit proplists: never keys, passphrases or script bodies) ---
