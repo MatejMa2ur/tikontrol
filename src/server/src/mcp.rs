@@ -788,7 +788,7 @@ fn has_secret_field(v: &Value) -> bool {
 /// proposing its controller's own WireGuard key, and a busy admin might apply it. Domain routes reroute traffic (over a WAN
 /// or a VPN of the assistant's choosing, or back off the VPN when removed); OpenVPN site certificates and their key files
 /// are key material. These are made in the web UI only.
-const ACCESS_KINDS: &[&str] = &["wifi-ap-lock", "wifi-enterprise", "remove-wifi-enterprise", "wireguard-peer", "wireguard-server", "wireguard-peer-enabled", "vpn-server", "vpn-user", "site-to-site", "back-to-home", "port-forward", "one-to-one-nat", "set-service", "set-upnp", "dhcp-relay", "igmp-proxy", "walled-garden", "wan-failover", "wan-balance", "wan-weights", "domain-route", "remove-domain-route", "ovpn-site", "ovpn-client", "ovpn-client-certificate", "remove-ovpn-site-key"];
+const ACCESS_KINDS: &[&str] = &["wifi-ap-lock", "wifi-enterprise", "remove-wifi-enterprise", "wireguard-peer", "wireguard-server", "wireguard-peer-enabled", "vpn-server", "vpn-user", "site-to-site", "back-to-home", "port-forward", "one-to-one-nat", "set-service", "set-upnp", "dhcp-relay", "igmp-proxy", "walled-garden", "wan-failover", "wan-balance", "wan-weights", "domain-route", "remove-domain-route", "ovpn-site", "ovpn-client", "ovpn-client-certificate", "remove-ovpn-site-key", "wifi-mesh-uplink"];
 
 /// Whether the intent, or any intent inside a batch, grants access (or takes DNS protection away).
 fn grants_access(v: &Value) -> bool {
@@ -809,7 +809,9 @@ fn grants_access(v: &Value) -> bool {
                 // whose offers get through: both stay with the person
                 || (m.get("kind").and_then(Value::as_str) == Some("dhcp-snooping") && (m.get("enabled").and_then(Value::as_bool) != Some(true) || m.get("trusted").and_then(Value::as_array).is_none_or(|t| !t.is_empty())))
                 // and traffic logging off hides a rule's matches from Events and the SIEM
-                || (m.get("kind").and_then(Value::as_str) == Some("firewall-log") && m.get("enabled").and_then(Value::as_bool) != Some(true));
+                || (m.get("kind").and_then(Value::as_str) == Some("firewall-log") && m.get("enabled").and_then(Value::as_bool) != Some(true))
+                // WPS on lets anyone at the button (or a PIN attack) join without the password
+                || (m.get("kind").and_then(Value::as_str) == Some("wifi-tuning") && m.get("wps").and_then(Value::as_bool) == Some(true));
             // a pinned SLA probe routes a host through a WAN of the caller's choosing
             let pinned = m.get("kind").and_then(Value::as_str) == Some("wan-probe") && m.get("gateway").and_then(Value::as_str).is_some_and(|g| !g.trim().is_empty());
             // isolation taken away from a network, or a Wi-Fi that puts clients on a VLAN or lets them see each other
@@ -1129,6 +1131,12 @@ mod tests {
         assert!(grants_access(&json!({ "kind": "batch", "title": "t", "intents": [{ "kind": "wifi-guest", "master": "wlan1", "ssid": "x", "vlan": 30 }] })));
         assert!(grants_access(&json!({ "kind": "wifi-guest", "master": "wlan1", "ssid": "x", "isolated": false })));
         assert!(!grants_access(&json!({ "kind": "wifi-guest", "master": "wlan1", "ssid": "x" })));
+        // a wireless uplink joins another device to the LAN bridge; WPS on lets devices in without the password
+        assert!(grants_access(&json!({ "kind": "wifi-mesh-uplink", "radio": "wlan2", "ssid": "up", "passphrase": "x" })));
+        assert!(grants_access(&json!({ "kind": "batch", "title": "t", "intents": [{ "kind": "wifi-mesh-uplink" }] })));
+        assert!(grants_access(&json!({ "kind": "wifi-tuning", "interfaces": ["wlan1"], "wps": true })));
+        assert!(!grants_access(&json!({ "kind": "wifi-tuning", "interfaces": ["wlan1"], "wps": false })));
+        assert!(!grants_access(&json!({ "kind": "remove-wifi-mesh-uplink" })));
         assert!(grants_access(&json!({ "kind": "batch", "title": "t", "intents": [{ "kind": "remove-safe-search" }] })));
         assert!(grants_access(&json!({ "kind": "vpn-kill-switch", "name": "vpn1", "enabled": false })));
         assert!(grants_access(&json!({ "kind": "domain-route", "name": "s", "domains": ["example.com"], "via": "wan", "interface": "ether2", "gateway": "203.0.113.1" })));

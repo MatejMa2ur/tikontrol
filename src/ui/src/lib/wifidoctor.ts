@@ -16,13 +16,13 @@ export type Pkg = 'wireless' | 'wifi'
 type Radio = {
   name: string; ssid: string; band: string; master: string; width: string
   freq?: number; auto: boolean; dfs: boolean; auth?: string[]; pmf: string; isolated: boolean
-  rateSet: string; bRates: string[]
+  rateSet: string; bRates: string[]; wps: boolean; comment: string
 }
 
 const PSK = ['wpa-psk', 'wpa2-psk', 'wpa3-psk']
 const ROS: Record<Pkg, string> = {
-  wireless: '/interface/wireless/print proplist=name,ssid,band,frequency,channel-width,security-profile,default-forwarding,rate-set,supported-rates-b; /interface/wireless/security-profiles/print proplist=name,mode,authentication-types,management-protection',
-  wifi: '/interface/wifi/print proplist=name,configuration.ssid,channel.band,channel.frequency,channel.width,security.authentication-types,security.management-protection,datapath.client-isolation',
+  wireless: '/interface/wireless/print proplist=name,ssid,band,frequency,channel-width,security-profile,default-forwarding,rate-set,supported-rates-b,wps-mode; /interface/wireless/security-profiles/print proplist=name,mode,authentication-types,management-protection',
+  wifi: '/interface/wifi/print proplist=name,configuration.ssid,channel.band,channel.frequency,channel.width,security.authentication-types,security.management-protection,security.wps,datapath.client-isolation',
 }
 
 /** A fixed frequency in MHz, or undefined for auto / a list or range of frequencies. */
@@ -50,7 +50,7 @@ function rowsOf(raw: any): { pkg: Pkg; rows: Radio[] } {
         freq, auto: fixedFreq(w.frequency) === undefined, dfs: !!ch.dfs || (!!freq && freq >= 5260 && freq <= 5720),
         auth: p ? (p.mode === 'none' ? [] : list(p['authentication-types'])) : undefined,
         pmf: str(p?.['management-protection']), isolated: w['default-forwarding'] === false || w['default-forwarding'] === 'false',
-        rateSet: str(w['rate-set']), bRates: list(w['supported-rates-b']),
+        rateSet: str(w['rate-set']), bRates: list(w['supported-rates-b']), wps: /^push-button/.test(str(w['wps-mode'])), comment: str(w.comment),
       })
     } else {
       const freq = ch.freq ?? fixedFreq(w['channel.frequency'])
@@ -59,7 +59,7 @@ function rowsOf(raw: any): { pkg: Pkg; rows: Radio[] } {
         freq, auto: fixedFreq(w['channel.frequency']) === undefined, dfs: !!ch.dfs || (!!freq && freq >= 5260 && freq <= 5720),
         auth: Array.isArray(w['security.authentication-types']) ? w['security.authentication-types'] : undefined,
         pmf: str(w['security.management-protection']), isolated: on(w['datapath.client-isolation']),
-        rateSet: '', bRates: [],
+        rateSet: '', bRates: [], wps: str(w['security.wps']) === 'push-button', comment: str(w.comment),
       })
     }
   })
@@ -89,6 +89,10 @@ export function wifiDoctor(raw: any): Finding[] {
   const href = '#/settings/wifi'
   const add = (f: Omit<Finding, 'ros' | 'href'>) => out.push({ ...f, ros, href })
   const phys = rows.filter((r) => !r.master)
+  // interfaces behind a hotspot login: the hotspot runs on the interface itself or on the bridge it is a port of
+  const hs = new Set(list(raw?.hotspot).filter((h) => !on(h?.disabled)).map((h) => str(h?.interface)))
+  const bridgeOf = (n: string) => str(list(raw?.bridgePorts).find((p) => p?.interface === n)?.bridge)
+  const guestLike = (r: Radio) => /^tik:(guest|hotspot)/.test(r.comment) || hs.has(r.name) || (!!bridgeOf(r.name) && hs.has(bridgeOf(r.name)))
 
   // ---- radios ----
   for (const r of phys.filter(is24)) {
@@ -164,11 +168,18 @@ export function wifiDoctor(raw: any): Finding[] {
       detail: `WPA3 requires PMF (802.11w): with it off, WPA3 devices can't join or fall back to WPA2. "Allowed" turns it on for devices that support it and still lets older ones in. Seen on ${names(noPmf)}.${pkg === 'wireless' ? ' On this router PMF is set on the security profile, which other SSIDs may share.' : ''}${REJOIN}`,
       fix: { label: 'Allow PMF', title: `PMF allowed on ${s}`, intent: { kind: 'wifi-tuning', package: pkg, interfaces: noPmf.map((r) => r.name), pmf: 'allowed' } },
     })
-    const open = g.filter((r) => r.auth && r.auth.length === 0 && !r.isolated)
+    // a guest network or one behind the hotspot login is meant to be open
+    const open = g.filter((r) => r.auth && r.auth.length === 0 && !r.isolated && !guestLike(r))
     if (open.length) add({
       id: `open:${s}`, level: 'warn', title: `"${s}" is open and clients can see each other`,
-      detail: `Anyone in range can join "${s}" without a password, and then reach every other device on it. Turn on client isolation, or give it a password.`,
+      detail: `Anyone in range can join "${s}" without a password, and then reach every other device on it. It isn't a guest network or behind the hotspot login. Turn on client isolation, or give it a password.`,
       fix: { label: 'Isolate clients', title: `Client isolation on ${s}`, intent: { kind: 'wifi-network', package: pkg, interfaces: open.map((r) => r.name), isolated: true } },
+    })
+    const wps = g.filter((r) => r.wps)
+    if (wps.length) add({
+      id: `wps:${s}`, level: 'warn', title: `WPS is on for "${s}"`,
+      detail: `With WPS (Wi-Fi Protected Setup), a device joins after a button press instead of the password, and WPS has well-known weaknesses. Phones and laptops don't need it. Seen on ${names(wps)}.`,
+      fix: { label: 'Turn WPS off', title: `WPS off on ${s}`, intent: { kind: 'wifi-tuning', package: pkg, interfaces: wps.map((r) => r.name), wps: false } },
     })
   }
   return out.sort((a, b) => LEVEL[a.level] - LEVEL[b.level])

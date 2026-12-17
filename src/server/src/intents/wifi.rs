@@ -174,6 +174,8 @@ enum W {
         multicast_unicast: Option<bool>,
         /// lowest rate in Mbps: 1 (all rates, the default), 6, 12 or 24. Legacy wireless only.
         min_rate: Option<u8>,
+        /// WPS push button on (true) or off (false)
+        wps: Option<bool>,
     },
 }
 
@@ -843,7 +845,7 @@ fn build(w: W, r: &mut dyn Router) -> Result<Plan, String> {
                 revertible: false,
             })
         }
-        W::WifiTuning { package: pkg, interfaces, pmf, dtim, group_rekey, multicast_unicast, min_rate } => {
+        W::WifiTuning { package: pkg, interfaces, pmf, dtim, group_rekey, multicast_unicast, min_rate, wps } => {
             if interfaces.is_empty() || interfaces.len() > 8 {
                 return Err("pick 1-8 Wi-Fi interfaces".into());
             }
@@ -860,7 +862,7 @@ fn build(w: W, r: &mut dyn Router) -> Result<Plan, String> {
             if min_rate.is_some_and(|m| ![1, 6, 12, 24].contains(&m)) {
                 return Err("minimum rate must be 1, 6, 12 or 24 Mbps".into());
             }
-            if pmf.is_none() && dtim.is_none() && rekey.is_none() && multicast_unicast.is_none() && min_rate.is_none() {
+            if pmf.is_none() && dtim.is_none() && rekey.is_none() && multicast_unicast.is_none() && min_rate.is_none() && wps.is_none() {
                 return Err("nothing to change".into());
             }
             if pkg == Pkg::Wireless && dtim.is_some() {
@@ -878,6 +880,13 @@ fn build(w: W, r: &mut dyn Router) -> Result<Plan, String> {
                     f.push(match pkg {
                         Pkg::Wireless => ("multicast-helper", Some(if on { "full" } else { "default" }.into())),
                         Pkg::Wifi => ("configuration.multicast-enhance", Some(if on { "enabled" } else { "disabled" }.into())),
+                    });
+                }
+                if let Some(on) = wps {
+                    // ponytail: legacy `wps-mode` and wifi `security.wps` from the manuals, unverified on hardware
+                    f.push(match pkg {
+                        Pkg::Wireless => ("wps-mode", Some(if on { "push-button" } else { "disabled" }.into())),
+                        Pkg::Wifi => ("security.wps", Some(if on { "push-button" } else { "disable" }.into())),
                     });
                 }
                 if pkg == Pkg::Wifi {
@@ -945,6 +954,9 @@ fn build(w: W, r: &mut dyn Router) -> Result<Plan, String> {
             }
             if multicast_unicast == Some(true) {
                 warnings.push("Each client gets its own copy of multicast traffic (IPTV, casting): more reliable, but it uses more airtime when many clients watch the same stream.".into());
+            }
+            if wps == Some(true) {
+                warnings.push("With WPS on, anyone who can press the router's button (or a device that fakes it) joins without the password. WPS PIN attacks are well known; tikontrol only turns on the push button.".into());
             }
             if min_rate.is_some_and(|m| m > 1) {
                 warnings.push("Old 802.11b-only devices can no longer join, and devices at the edge of coverage drop sooner and roam to a closer access point.".into());
@@ -1366,6 +1378,24 @@ mod tests {
         assert!(go(json!({"kind": "wifi-tuning", "interfaces": ["wlan1"], "min_rate": 6}), &mut f).unwrap_err().contains("802.11b only"));
         assert!(go(json!({"kind": "wifi-tuning", "interfaces": ["wlan1"], "dtim": 2}), &mut f).unwrap_err().contains("new wifi package"));
         assert!(go(json!({"kind": "wifi-tuning", "interfaces": ["wlan1"], "min_rate": 5}), &mut f).unwrap_err().contains("minimum rate"));
+    }
+
+    #[test]
+    fn tuning_turns_wps_off_on_both_packages_with_exact_undo() {
+        let mut f = legacy();
+        f.answers.insert("/interface/wireless/print".into(), Ok(vec![row(&[("name", "wlan1"), ("wps-mode", "push-button")])]));
+        let p = go(json!({"kind": "wifi-tuning", "interfaces": ["wlan1"], "wps": false}), &mut f).unwrap();
+        assert_eq!(p.cli(), [r#"/interface/wireless/set [find name="wlan1"] wps-mode=disabled"#]);
+        assert_eq!(p.undo_cli(), [r#"/interface/wireless/set [find name="wlan1"] wps-mode=push-button"#]);
+        assert_eq!(p.risk, Risk::Medium);
+        let mut f = new_pkg();
+        // wifi package: no value read back means it was unset, so the undo unsets it again
+        f.answers.insert("/interface/wifi/print".into(), Ok(vec![row(&[("name", "wifi1")])]));
+        let p = go(json!({"kind": "wifi-tuning", "package": "wifi", "interfaces": ["wifi1"], "wps": false}), &mut f).unwrap();
+        assert_eq!(p.cli(), [r#"/interface/wifi/set [find name="wifi1"] security.wps=disable"#]);
+        assert_eq!(p.undo_cli(), [r#"/interface/wifi/unset [find name="wifi1"] value-name=security.wps"#]);
+        let on = go(json!({"kind": "wifi-tuning", "package": "wifi", "interfaces": ["wifi1"], "wps": true}), &mut f).unwrap();
+        assert!(on.cli()[0].ends_with("security.wps=push-button") && on.warnings.iter().any(|w| w.contains("WPS")));
     }
 
     #[test]

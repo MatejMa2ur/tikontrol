@@ -111,3 +111,34 @@ test('legacy: WPA2/WPA3 only when every profile has WPA3; a virtual AP on anothe
   assert.deepEqual(wpa1.fix!.intent, { kind: 'wifi-network', package: 'wireless', interfaces: ['wlan1', 'wlan3'], security: 'wpa2-wpa3' })
   assert.match(wpa1.detail, /Every client on this SSID disconnects/)
 })
+
+test('WPS on: one finding per SSID with a wifi-tuning fix, on both packages', () => {
+  const legacyWps = {
+    wifi: [
+      { name: 'wlan1', ssid: 'Net', band: '2ghz-g/n', frequency: 2412, 'channel-width': '20mhz', 'security-profile': 'p', 'wps-mode': 'push-button', disabled: false },
+      { name: 'wlan2', ssid: 'Net', band: '5ghz-a/n/ac', frequency: 5180, 'channel-width': '20mhz', 'security-profile': 'p', 'wps-mode': 'push-button-virtual-only', disabled: false },
+      { name: 'wlan3', ssid: 'Other', 'master-interface': 'wlan1', 'security-profile': 'p', 'wps-mode': 'disabled', disabled: false },
+    ],
+    secProfiles: [{ name: 'p', mode: 'dynamic-keys', 'authentication-types': ['wpa2-psk'] }],
+  }
+  const f = wifiDoctor(legacyWps)
+  assert.deepEqual(f.map((x) => x.id), ['wps:Net'])
+  assert.deepEqual(f[0].fix!.intent, { kind: 'wifi-tuning', package: 'wireless', interfaces: ['wlan1', 'wlan2'], wps: false })
+  const g = wifiDoctor({ wifiNew: [{ name: 'wifi1', 'channel.band': '5ghz-ax', 'channel.frequency': '5180', 'configuration.ssid': 'N', 'security.authentication-types': ['wpa2-psk'], 'security.wps': 'push-button', disabled: false }, { name: 'wifi2', 'channel.band': '2ghz-ax', 'configuration.ssid': 'M', 'security.authentication-types': ['wpa2-psk'], 'security.wps': 'disable', disabled: false }] })
+  assert.deepEqual(g.map((x) => [x.id, x.fix?.intent]), [['wps:N', { kind: 'wifi-tuning', package: 'wifi', interfaces: ['wifi1'], wps: false }]])
+})
+
+test('an open SSID behind the hotspot login or made as a guest network is not flagged', () => {
+  const base = (extra: object, wlan: object) => ({
+    wifi: [{ name: 'wlan1', ssid: 'Free', band: '2ghz-g/n', frequency: 2412, 'channel-width': '20mhz', 'security-profile': 'open', 'default-forwarding': true, disabled: false, ...wlan }],
+    secProfiles: [{ name: 'open', mode: 'none' }],
+    ...extra,
+  })
+  assert.deepEqual(wifiDoctor(base({}, {})).map((x) => x.id), ['open:Free'])
+  assert.deepEqual(wifiDoctor(base({ hotspot: [{ name: 'hs', interface: 'wlan1', disabled: false }] }, {})), [])
+  // the hotspot on the bridge the SSID is a port of
+  assert.deepEqual(wifiDoctor(base({ hotspot: [{ name: 'hs', interface: 'br-guest' }], bridgePorts: [{ interface: 'wlan1', bridge: 'br-guest' }] }, {})), [])
+  // a disabled hotspot doesn't count
+  assert.deepEqual(wifiDoctor(base({ hotspot: [{ name: 'hs', interface: 'wlan1', disabled: true }] }, {})).map((x) => x.id), ['open:Free'])
+  assert.deepEqual(wifiDoctor(base({}, { comment: 'tik:guest:free:wlan1' })), [])
+})

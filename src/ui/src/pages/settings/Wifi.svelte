@@ -12,6 +12,7 @@
   import { nightOptimise, validTime, tuningOf, tuningIntent, tuningValid, validRekey, MIN_RATES, sigRangeOf, sigRangeIntent, SIG_MIN, SIG_MAX, type Tuning } from '../../lib/wifiplus'
   import { wifiDoctor } from '../../lib/wifidoctor'
   import { eapIfaces, enterpriseIntent, enterpriseProblem, radiusForWifi, type Enterprise } from '../../lib/wifiwatch'
+  import { generatePassphrase, linkQuality, meshUplink, remoteScript, uplinkCmds, validRemoteName, validUplinkSsid, MESH_TAG } from '../../lib/meshlink'
 
   const legacy = hw.wifiPackage !== 'wifi'
   // WiFi Doctor (lib/wifidoctor.ts): config mistakes with a Safe-apply fix where one exists
@@ -185,11 +186,28 @@
     const i: Intent = legacy ? { kind: 'remove-wifi-enterprise', interfaces: onEap, security_profile: back.profile } : { kind: 'remove-wifi-enterprise', interfaces: onEap, security: back.security }
     review(`Wi-Fi password instead of Enterprise on ${onEap.join(', ')}`, onEap.map((f) => legacy ? `/interface/wireless/set [find name="${f}"] security-profile=${back.profile}` : `/interface/wifi/set [find name="${f}"] security.authentication-types=${back.security === 'wpa2' ? 'wpa2-psk' : back.security === 'wpa3' ? 'wpa3-psk' : 'wpa2-psk,wpa3-psk'}`), i)
   }
+  // Wireless uplink to another AP (server: wifi-mesh-uplink in intents/wifimesh.rs). The passphrase is made in this
+  // browser, sent to the router once and shown only in the script for the other AP; tikontrol never reads it back.
+  const uplink = meshUplink(raw)
+  const meshRadios = phys.filter((r) => !String(W.find((w) => w.name === r.name)?.mode ?? '').includes('station') && W.find((w) => w.name === r.name)?.comment !== 'tik:wifiwan')
+  let mesh = $state({ radio: meshRadios.find((r) => r.band.startsWith('5'))?.name ?? meshRadios[0]?.name ?? '', ssid: 'tik-uplink', pass: generatePassphrase(), pkg: pkg as 'wireless' | 'wifi', remoteRadio: legacy ? 'wlan1' : 'wifi1', remoteBridge: 'bridge', copied: false })
+  const meshBridge = $derived(String((raw.bridgePorts ?? []).find((p: any) => p.interface === mesh.radio)?.bridge ?? '') || undefined)
+  const meshScript = $derived(remoteScript(mesh.ssid, mesh.pass, { pkg: mesh.pkg, radio: mesh.remoteRadio, bridge: mesh.remoteBridge }))
+  async function copyMesh() {
+    try { await navigator.clipboard.writeText(meshScript ?? ''); mesh.copied = true } catch { mesh.copied = false }
+  }
+  function reviewMesh() {
+    const i: Intent = { kind: 'wifi-mesh-uplink', radio: mesh.radio, ssid: mesh.ssid, passphrase: mesh.pass }
+    review(`Wireless uplink ${mesh.ssid} on ${mesh.radio}`, uplinkCmds(pkg, mesh.radio, mesh.ssid, meshBridge), i)
+  }
+  function reviewMeshRemove() {
+    review('Remove the wireless uplink', [...(legacy ? [`/interface/bridge/port/remove [find comment="${MESH_TAG}"]`] : []), `${pkgPath}/remove [find comment="${MESH_TAG}"]`, ...(legacy ? [`/interface/wireless/security-profiles/remove [find comment="${MESH_TAG}"]`] : [])], { kind: 'remove-wifi-mesh-uplink' })
+  }
   const channels = (band: string) => (band.startsWith('2') ? ['auto', '1', '6', '11'] : band.startsWith('6') ? ['auto', '5', '37', '69', '101', '133', '165', '197'] : ['auto', '36', '44', '52', '100', '116', '132', '149'])
 </script>
 
 {#if doctor.length}
-  <Section title="WiFi Doctor" desc="Checks of the current Wi-Fi settings. Each fix opens Safe apply: you see the change first, and it reverts unless you keep it." ros={legacy ? '/interface/wireless/print proplist=name,ssid,band,frequency,channel-width,security-profile,default-forwarding,rate-set,supported-rates-b; /interface/wireless/security-profiles/print proplist=name,mode,authentication-types,management-protection; /interface/wireless/monitor [find] once' : '/interface/wifi/print proplist=name,configuration.ssid,channel.band,channel.frequency,channel.width,security.authentication-types,security.management-protection,datapath.client-isolation; /interface/wifi/monitor [find] once'}>
+  <Section title="WiFi Doctor" desc="Checks of the current Wi-Fi settings. Each fix opens Safe apply: you see the change first, and it reverts unless you keep it." ros={legacy ? '/interface/wireless/print proplist=name,ssid,band,frequency,channel-width,security-profile,default-forwarding,rate-set,supported-rates-b,wps-mode; /interface/wireless/security-profiles/print proplist=name,mode,authentication-types,management-protection; /interface/wireless/monitor [find] once' : '/interface/wifi/print proplist=name,configuration.ssid,channel.band,channel.frequency,channel.width,security.authentication-types,security.management-protection,security.wps,datapath.client-isolation; /interface/wifi/monitor [find] once'}>
     <ul class="doctor">
       {#each doctor as d (d.id)}
         <li><span class="dot {d.level}" aria-hidden="true"></span><div><b>{d.title}</b><span class="muted small"> · {d.level === 'bad' ? 'problem' : d.level === 'warn' ? 'warning' : 'note'}</span><div class="muted small">{d.detail}</div></div>
@@ -237,6 +255,51 @@
     {#if !legacy && nightDirty}<button class="btn small" disabled={nightEd.on && !validTime(nightEd.time)} onclick={reviewNight}>Review</button>{/if}
   </Field>
   <div class="r"><button class="btn" disabled={!rf.length} onclick={() => review('Radio settings', rf.map(radioCli), rf.length === 1 ? radioIntent(rf[0]) : { kind: 'batch', title: 'Radio settings', intents: rf.slice(0, 8).map(radioIntent) })}>Apply all radios</button></div>
+</Section>
+
+<Section title="Wireless uplink to another access point" desc="Connect a second MikroTik access point over Wi-Fi instead of a cable: this router gets a hidden uplink network in its LAN, and the other access point joins it as a station-bridge. tikontrol only changes this router: you run the script on the other one." ros={legacy ? '/interface/wireless/print proplist=name,ssid,master-interface,comment; /interface/wireless/registration-table/print proplist=interface,mac-address,signal-strength,tx-rate,uptime' : '/interface/wifi/print proplist=name,configuration.ssid,master-interface,comment; /interface/wifi/registration-table/print proplist=interface,mac-address,signal,tx-rate,uptime'}>
+  {#if uplink}
+    <p class="small">Uplink network <b>{uplink.ssid}</b> (hidden) on <b>{uplink.radio}</b>, interface {uplink.iface}.</p>
+    {#if uplink.peers.length}
+      <table>
+        <caption class="muted small">Access points connected now</caption>
+        <thead><tr><th>Access point (MAC)</th><th>Signal</th><th>Rate</th><th>Connected for</th></tr></thead>
+        <tbody>
+          {#each uplink.peers as p (p.mac)}
+            <tr><td class="mono">{p.mac}</td><td>{p.signal ?? '?'} dBm <span class="pill {linkQuality(p.signal) === 'good' ? 'ok' : linkQuality(p.signal) === 'weak' ? 'bad' : ''}">{linkQuality(p.signal)}</span></td><td>{p.rate || '?'}</td><td>{p.uptime || '?'}</td></tr>
+          {/each}
+        </tbody>
+      </table>
+      {#if uplink.peers.some((p) => linkQuality(p.signal) === 'weak')}<p class="muted small">A weak uplink is slow and drops: move the access point closer, or use a cable.</p>{/if}
+    {:else}<p class="muted small">No access point is connected to the uplink yet. Run the script on the other access point, then reload.</p>{/if}
+    <div class="r"><button class="btn" onclick={reviewMeshRemove}>Remove uplink…</button></div>
+  {:else if meshRadios.length}
+    <Field label="Radio on this router" help="The uplink shares this radio's channel with its clients. 5 GHz is faster, 2.4 GHz reaches further">
+      <select bind:value={mesh.radio} aria-label="Radio for the uplink">{#each meshRadios as r}<option value={r.name}>{r.band} · {r.name}</option>{/each}</select>
+    </Field>
+    <Field label="Uplink network name" help="Hidden, used only by your access points. Letters, digits, '.', '_' and '-'">
+      <input type="text" bind:value={mesh.ssid} maxlength="32" autocomplete="off" spellcheck="false" aria-invalid={!validUplinkSsid(mesh.ssid)} aria-describedby="mesh-ssid-err" />
+      {#if !validUplinkSsid(mesh.ssid)}<span id="mesh-ssid-err" class="err small" role="alert">1-32 letters, digits, '.', '_' or '-'</span>{/if}
+    </Field>
+    <Field label="Passphrase" help="Generated in this browser (24 random characters). Sent to the router once; tikontrol never reads it back">
+      <span class="muted small">In the script below</span>
+      <button class="btn small" onclick={() => { mesh.pass = generatePassphrase(); mesh.copied = false }}>New passphrase</button>
+    </Field>
+    <h4 class="sub">The other access point</h4>
+    <Field label="Its Wi-Fi package" help={mesh.pkg !== pkg ? 'Station-bridge needs the same package on both: this router uses ' + pkg : 'MikroTik station-bridge works only between MikroTik devices'}>
+      <select bind:value={mesh.pkg} aria-label="Wi-Fi package of the other access point"><option value="wireless">wireless (older models)</option><option value="wifi">wifi (hAP ax and newer)</option></select>
+    </Field>
+    <Field label="Its radio and bridge" help="Names on the other access point, e.g. wlan1 or wifi1, and bridge">
+      <input type="text" bind:value={mesh.remoteRadio} maxlength="32" aria-label="Radio name on the other access point" spellcheck="false" aria-invalid={!validRemoteName(mesh.remoteRadio)} />
+      <input type="text" bind:value={mesh.remoteBridge} maxlength="32" aria-label="Bridge name on the other access point" spellcheck="false" aria-invalid={!validRemoteName(mesh.remoteBridge)} />
+    </Field>
+    {#if meshScript}
+      <label class="small" for="mesh-script"><b>Script for the other access point</b> (not for this router). Copy it now: the passphrase can't be shown again later.</label>
+      <textarea id="mesh-script" class="mono script" readonly rows="9" value={meshScript}></textarea>
+      <div class="row"><button class="btn small" onclick={copyMesh}>Copy script</button><span class="muted small" role="status" aria-live="polite">{mesh.copied ? 'Copied' : ''}</span></div>
+    {:else}<p class="err small" role="alert">Fix the names above to see the script.</p>{/if}
+    <div class="r"><button class="btn" disabled={!meshScript || !mesh.radio} onclick={reviewMesh}>Review uplink on this router…</button></div>
+  {:else}<Field label="Wireless uplink" na="This router has no radio that can serve an uplink"><span></span></Field>{/if}
 </Section>
 
 <Section title="Access rules" desc="Allow or deny single devices by MAC address. The router uses the first matching rule, so tikontrol puts new ones on top." ros={legacy ? '/interface/wireless/access-list/print proplist=mac-address,interface,signal-range,authentication,forwarding,vlan-id,comment; /system/scheduler/print where name~"^tik-wifi-"' : '/interface/wifi/access-list/print proplist=mac-address,interface,signal-range,action,vlan-id,comment; /system/scheduler/print where name~"^tik-wifi-"'}>
@@ -372,6 +435,7 @@
   .qrbox { display: grid; justify-items: center; gap: 8px; margin-top: 12px; }
   .pill { margin-left: 6px; }
   .sig { gap: 6px; margin-right: 12px; }
+  .script { width: 100%; font-size: 12px; margin: 6px 0; resize: vertical; }
   .doctor { list-style: none; margin: 0; padding: 0; }
   .doctor li { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-bottom: 1px solid var(--line); }
   .doctor li > div { flex: 1; }
