@@ -104,7 +104,10 @@ const QUERIES: &[Q] = &[
     q("hotspotProfiles", "/ip/hotspot/profile/print", &["name", "hotspot-address", "login-by", "html-directory", "trial-uptime-limit"]).arrays(&["login-by"]),
     q("hotspotUserProfiles", "/ip/hotspot/user/profile/print", &["name", "session-timeout", "rate-limit", "shared-users"]),
     // vouchers: never the password field
-    q("hotspotUsers", "/ip/hotspot/user/print", &["name", "profile", "limit-uptime", "uptime", "comment", "disabled"]),
+    q("hotspotUsers", "/ip/hotspot/user/print", &["name", "profile", "limit-uptime", "limit-bytes-total", "uptime", "comment", "disabled"]),
+    // pre-login access (walled garden): RouterOS adds dynamic entries for its own hotspot pages
+    q("walledGarden", "/ip/hotspot/walled-garden/print", &["dst-host", "action", "server", "comment", "disabled", "dynamic"]),
+    q("walledGardenIp", "/ip/hotspot/walled-garden/ip/print", &["dst-address", "dst-address-list", "action", "server", "comment", "disabled", "dynamic"]),
     q("users", "/user/print", &["name", "group", "last-logged-in", "disabled", "comment"]),
     // fingerprints only, never the key itself (public, but not needed)
     q("sshKeys", "/user/ssh-keys/print", &["user", "key-type", "bits", "info", "fingerprint", "comment"]),

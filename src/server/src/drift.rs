@@ -18,7 +18,7 @@ use std::sync::Arc;
 const MENUS: &[&str] = &[
     "addresses", "adlist", "bonds", "bridgeFilter", "bridgePorts", "bridgeVlans", "bridges", "bthUsers", "dhcpClientOptions", "dhcpNetworks", "dhcpOptions", "dhcpRelays", "dhcpServers", "discovery", "dnsCfg", "dnsStatic", "filter", "hotspot", "ipv6DhcpServers", "kidControl", "igmpProxy", "listMembers",
     "loggingRules", "mangle", "nat", "ntp", "ntpServer", "ovpn", "pools", "pppoe", "queues", "radius", "routes", "routingRules", "routingTables", "scheduler", "services", "snmp", "sshKeys", "trafficFlow", "upnp", "userGroups", "users",
-    "vlans", "wgPeers", "wifi", "wifiNew", "wireguard",
+    "vlans", "walledGarden", "walledGardenIp", "wgPeers", "wifi", "wifiNew", "wireguard",
 ];
 /// Fields that change without anyone changing the configuration.
 const VOLATILE: &[&str] = &["last-logged-in", "next-run", "running", "last-handshake", "rx", "tx", "name-count", "match-count", "status", "active", "last-seen", "bytes", "packets", "uptime"];

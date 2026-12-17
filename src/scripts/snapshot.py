@@ -62,7 +62,9 @@ Q = {
     "hotspotProfiles": "[/ip/hotspot/profile/print as-value proplist=name,hotspot-address,login-by,html-directory,trial-uptime-limit]",
     "hotspotUserProfiles": "[/ip/hotspot/user/profile/print as-value proplist=name,session-timeout,rate-limit,shared-users]",
     # vouchers: never the password field
-    "hotspotUsers": "[/ip/hotspot/user/print as-value proplist=name,profile,limit-uptime,uptime,comment,disabled]",
+    "hotspotUsers": "[/ip/hotspot/user/print as-value proplist=name,profile,limit-uptime,limit-bytes-total,uptime,comment,disabled]",
+    "walledGarden": "[/ip/hotspot/walled-garden/print as-value proplist=dst-host,action,server,comment,disabled,dynamic]",
+    "walledGardenIp": "[/ip/hotspot/walled-garden/ip/print as-value proplist=dst-address,dst-address-list,action,server,comment,disabled,dynamic]",
     "users": "[/user/print as-value proplist=name,group,last-logged-in,disabled,comment]",
     "userGroups": "[/user/group/print as-value proplist=name,policy]",
     "scheduler": "[/system/scheduler/print as-value proplist=name,start-time,interval,disabled,next-run,comment]",
