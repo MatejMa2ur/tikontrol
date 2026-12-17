@@ -308,7 +308,9 @@ pub struct Logins {
 /// its disable time, and a loop that is still there trips it again, which would fire on every cycle.
 /// An STP topology change is true for one poll; held, a flapping link or a root that keeps moving stays one alert
 /// until the topology has been quiet for 10 minutes (hysteresis).
-const HOLD: &[(&str, u64)] = &[("loopDetected", 900), ("stpChange", 600)];
+/// A rogue AP missing from one scan (out of range for a moment, a scan on another channel) holds for an hour, so it
+/// clears only after one to a few scans without it, depending on the scan interval.
+const HOLD: &[(&str, u64)] = &[("loopDetected", 900), ("stpChange", 600), ("rogueAp", 3600)];
 
 fn hold(key: &str) -> Option<u64> {
     let rule = key.split(':').next().unwrap_or("");
@@ -438,8 +440,8 @@ pub fn conditions(r: &Rules, i: &Inputs) -> (Vec<Cond>, BTreeSet<&'static str>) 
         // only when a Wi-Fi scan ran (wifiwatch.rs): tikontrol never scans unless the admin turned it on
         if let Some(found) = crate::wifiwatch::rogue_aps(s) {
             evaluated.insert("rogueAp");
-            for x in found.into_iter().filter(|_| r.rogue_ap.enabled) {
-                c(format!("rogueAp:{}", x.bssid), "rogueAp", x.text());
+            if r.rogue_ap.enabled {
+                extra.extend(crate::wifiwatch::rogue_conds(&found));
             }
         }
         if r.insecure_service.enabled {

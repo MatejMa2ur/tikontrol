@@ -30,14 +30,15 @@ still waiting for a test on real hardware.
   accept or fasttrack rule can't be proposed by an assistant.
 - **Wi-Fi: lock a client to an access point** (client drawer → Settings): the device is accepted on one interface
   and refused on every other radio, band and virtual AP (`wifi-ap-lock` / `remove-wifi-ap-lock`, access-list entries
-  tagged `tik:aplock:<MAC>`, exact undo).
+  tagged `tik:aplock:<MAC>`, exact undo; High risk, web only, refused while another access-list entry has that MAC).
 - **Wi-Fi: WPA2/WPA3-Enterprise** (Settings → WiFi → WPA-Enterprise): 802.1X logins checked by a RADIUS server, which
   can also hand out the VLAN (`wifi-enterprise`, High risk, both Wi-Fi packages; legacy wireless is WPA2-Enterprise
   only). The RADIUS shared secret goes to the router once: masked in the review, never stored, logged or put in the
   revert job, and an assistant can't propose it over MCP. `remove-wifi-enterprise` goes back to the stored password.
 - **Rogue AP watch** (Radios, Alarm Manager `rogueAp`): warns about an unknown access point with your Wi-Fi name or
   one using your radio's address. tikontrol only looks at scans: the neighbour scan you run by hand, or an opt-in
-  background scan (off by default; read-write mode with a stored writer), with a list of your own other APs to ignore.
+  background scan (off by default, turned on with an explicit confirm; read-write mode with a stored writer), with a
+  list of your own other APs to ignore. One alert per spoofed radio and one for all look-alikes together.
 - **Time Machine for Wi-Fi radios** (Radios): each radio's channel, width, transmit power, noise floor and clients
   every 10 minutes for up to 7 days, with a time slider and the latest channel changes (`GET /api/v1/history/radios`).
 

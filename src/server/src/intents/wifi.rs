@@ -658,6 +658,7 @@ fn build(w: W, r: &mut dyn Router) -> Result<Plan, String> {
                 return Err("VLAN ID must be 1-4094".into());
             }
             let pkg = detect(r)?;
+            not_locked(r, pkg, &mac)?;
             let c = format!("tik:vlan:{mac}");
             let mut keys = acl_keys(pkg);
             keys.extend(["vlan-mode", "vlan-id"]);
@@ -695,6 +696,7 @@ fn build(w: W, r: &mut dyn Router) -> Result<Plan, String> {
         W::WifiAccessList { package: pkg, mac, allow, interface } => {
             let mac = norm_mac(&mac)?;
             let ifn = interface.as_deref().filter(|i| !i.is_empty()).map(ifname).transpose()?;
+            not_locked(r, pkg, &mac)?;
             let c = format!("tik:acl:{mac}");
             let keys = acl_keys(pkg);
             let old = r.run(&Cmd::new(&format!("{}/print", pkg.acl())).proplist(&keys).query("comment", &c))?;
@@ -800,6 +802,7 @@ fn build(w: W, r: &mut dyn Router) -> Result<Plan, String> {
             let (mac, pass) = (norm_mac(&mac)?, passphrase(&pass)?);
             let pkg = detect(r)?;
             // first match wins: a second tikontrol entry for the same device would hide this one (or be hidden)
+            not_locked(r, pkg, &mac)?;
             for (tag, what) in [("vlan", "a VLAN override"), ("acl", "an allow/deny rule")] {
                 if !r.run(&Cmd::new(&format!("{}/print", pkg.acl())).proplist(&["comment"]).query("comment", &format!("tik:{tag}:{mac}")))?.is_empty() {
                     return Err(format!("{mac} already has {what} from tikontrol: remove it first (the router only uses the first matching access-list entry)"));
@@ -1194,6 +1197,16 @@ fn range_keys(pkg: Pkg) -> Vec<&'static str> {
 
 const SCHED_KEYS: [&str; 6] = ["name", "start-time", "interval", "policy", "on-event", "comment"];
 
+/// Refuses while the device is locked to an access point (`wifi-ap-lock`): first match wins, so another
+/// access-list entry for it would hide the lock or be hidden by it. Rows are compared in code.
+fn not_locked(r: &mut dyn Router, pkg: Pkg, mac: &str) -> Result<(), String> {
+    let tag = crate::intents::wifisec::lock_tag(mac);
+    if r.run(&Cmd::new(&format!("{}/print", pkg.acl())).proplist(&["comment"]).query("comment", &tag))?.iter().any(|x| x.get("comment") == Some(&tag)) {
+        return Err(format!("{mac} is locked to an access point by tikontrol: unlock it first (the router only uses the first matching access-list entry)"));
+    }
+    Ok(())
+}
+
 pub(crate) fn acl_keys(pkg: Pkg) -> Vec<&'static str> {
     match pkg {
         Pkg::Wireless => vec!["mac-address", "interface", "authentication", "forwarding", "comment"],
@@ -1232,6 +1245,21 @@ mod tests {
         let mut f = Fake::default();
         f.answers.insert("/interface/wireless/print".into(), Err("no such command prefix".into()));
         f
+    }
+
+    #[test]
+    fn per_client_entries_refuse_a_device_locked_to_an_ap() {
+        let mut f = new_pkg();
+        f.answers.insert("/interface/wifi/access-list/print".into(), Ok(vec![row(&[("mac-address", "02:00:00:AA:BB:01"), ("comment", "tik:aplock:02:00:00:AA:BB:01")])]));
+        for v in [
+            json!({"kind": "wifi-private-psk", "mac": "02:00:00:aa:bb:01", "passphrase": "own secret 123"}),
+            json!({"kind": "wifi-client-vlan", "mac": "02:00:00:aa:bb:01", "vlan_id": 30}),
+            json!({"kind": "wifi-access-list", "package": "wifi", "mac": "02:00:00:aa:bb:01", "allow": false}),
+        ] {
+            assert!(go(v.clone(), &mut f).unwrap_err().contains("locked to an access point"), "{v}");
+        }
+        // another device's lock doesn't matter
+        assert!(go(json!({"kind": "wifi-client-vlan", "mac": "02:00:00:aa:bb:02", "vlan_id": 30}), &mut f).is_ok());
     }
 
     #[test]

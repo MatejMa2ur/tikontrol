@@ -131,6 +131,10 @@ impl Default for RogueCfg {
 }
 
 pub const MAX_TRUSTED: usize = 32;
+
+fn sixty() -> u32 {
+    60
+}
 /// A scan's results count for a day; after that the rule is not evaluated (its alerts stay as they are).
 pub const SCAN_TTL: u64 = 86400;
 
@@ -200,6 +204,23 @@ fn s(v: &Value) -> String {
     }
 }
 
+/// A radio a CAPsMAN controller runs on a remote AP: its BSSID is ours (known), but its channel and SSID live on
+/// that AP, so it is never used for the spoofing check. Legacy CAPsMAN interfaces have type `cap`; the wifi package's
+/// remote interfaces are named `cap…` by default.
+fn capsman(i: &Value) -> bool {
+    i["type"].as_str() == Some("cap") || i["name"].as_str().is_some_and(|n| n.to_ascii_lowercase().starts_with("cap"))
+}
+
+/// Radar (DFS) channels: the radio may have moved between our snapshot and the scan.
+fn dfs(f: u32) -> bool {
+    (5250..=5730).contains(&f)
+}
+
+/// Text from other devices for alerts and the UI: control, zero-width and bidi characters out, length capped.
+fn untrusted(v: &str, max: usize) -> String {
+    crate::mcp::clean_n(v, max).trim().to_string()
+}
+
 fn mac(v: &Value) -> Option<String> {
     crate::apply::norm_mac(&s(v)).ok()
 }
@@ -210,7 +231,7 @@ type Ours = (String, String, String, Option<u32>);
 /// Our SSIDs and radios from the snapshot.
 fn ours(d: &Value) -> (BTreeSet<String>, Vec<Ours>) {
     let mut ssids = BTreeSet::new();
-    let macs: BTreeMap<String, String> = d["interfaces"].as_array().into_iter().flatten().filter_map(|i| Some((s(&i["name"]), mac(&i["mac-address"])?))).collect();
+    let macs: BTreeMap<String, String> = d["interfaces"].as_array().into_iter().flatten().filter(|i| !capsman(i)).filter_map(|i| Some((s(&i["name"]), mac(&i["mac-address"])?))).collect();
     let mut radios = vec![];
     for (list, key, mon) in [("wifi", "ssid", "radios"), ("wifiNew", "configuration.ssid", "radiosNew")] {
         for (i, w) in d[list].as_array().into_iter().flatten().enumerate() {
@@ -250,23 +271,46 @@ pub fn rogue_aps(d: &Value) -> Option<Vec<Rogue>> {
             continue;
         }
         let ssid = s(&r["ssid"]);
-        let channel = clean(&s(&r["channel"]), 40);
+        let channel = untrusted(&s(&r["channel"]), 40);
         let freq = parse_channel(&channel).0;
-        let signal = clean(&s(if r["signal"].is_null() { &r["signal-strength"] } else { &r["signal"] }), 16);
-        let spoofs = radios.iter().find(|(_, m, our_ssid, our_freq)| *m == bssid && (ssid != *our_ssid || matches!((freq, our_freq), (Some(a), Some(b)) if a != *b))).map(|x| x.0.clone());
+        let signal = untrusted(&s(if r["signal"].is_null() { &r["signal-strength"] } else { &r["signal"] }), 16);
+        // SSIDs only count when both are known (hidden networks scan empty); channels only when both are known and
+        // ours is not a radar channel it may have left since
+        let other_ssid = |ours: &str| !ssid.is_empty() && !ours.is_empty() && ssid != ours;
+        let other_freq = |ours: &Option<u32>| matches!((freq, ours), (Some(a), Some(b)) if a != *b && !dfs(*b) && !dfs(a));
+        let spoofs = radios.iter().find(|(_, m, our_ssid, our_freq)| *m == bssid && (other_ssid(our_ssid) || other_freq(our_freq))).map(|x| x.0.clone());
         let rogue = match spoofs {
-            Some(name) => Some(clean(&name, 64)),
+            Some(name) => Some(untrusted(&name, 64)),
             None if !ssid.is_empty() && ssids.contains(&ssid) && !known.contains(&bssid) => Some(String::new()),
             None => None,
         };
         if let Some(spoofs) = rogue {
-            out.push(Rogue { bssid, ssid: clean(&ssid, 32), channel, signal, spoofs });
+            out.push(Rogue { bssid, ssid: untrusted(&ssid, 32), channel, signal, spoofs });
         }
         if out.len() >= 50 {
             break;
         }
     }
     Some(out)
+}
+
+/// Alarm conditions: one per spoofed radio, and one for all unknown APs with our SSID together (the list in the
+/// local-only detail), so a crowd of look-alike networks raises one alert, not one per BSSID.
+pub fn rogue_conds(found: &[Rogue]) -> Vec<crate::alerts::Cond> {
+    let mut out: Vec<crate::alerts::Cond> = vec![];
+    for x in found.iter().filter(|x| !x.spoofs.is_empty()) {
+        if !out.iter().any(|c| c.key == format!("rogueAp:spoof:{}", x.spoofs)) {
+            out.push(crate::alerts::Cond { key: format!("rogueAp:spoof:{}", x.spoofs), rule: "rogueAp", text: x.text(), detail: None });
+        }
+    }
+    let unknown: Vec<&Rogue> = found.iter().filter(|x| x.spoofs.is_empty()).collect();
+    if !unknown.is_empty() {
+        let n = unknown.len();
+        let text = if n == 1 { unknown[0].text() } else { format!("{n} unknown access points broadcast your Wi-Fi name") };
+        let detail = unknown.iter().map(|x| format!("{} \"{}\" {} {}", x.bssid, x.ssid, x.channel, x.signal).trim().to_string()).collect::<Vec<_>>().join("\n");
+        out.push(crate::alerts::Cond { key: "rogueAp:ssid".into(), rule: "rogueAp", text, detail: Some(detail) });
+    }
+    out
 }
 
 // ---------- the periodic scan ----------
@@ -296,6 +340,10 @@ fn scan_now(app: &App, cfg: &RogueCfg) {
     }
 }
 
+fn can_scan(app: &App) -> bool {
+    app.demo.is_none() && app.router_cfg().is_some_and(|r| r.mode == crate::store::Mode::ReadWrite && r.writer.is_some())
+}
+
 /// Checks once a minute whether this router's background scan is due. Never scans while it is off.
 pub fn spawn(app: Arc<App>) {
     std::thread::spawn(move || {
@@ -305,6 +353,17 @@ pub fn spawn(app: Arc<App>) {
                 continue;
             }
             let Some(cfg) = lock(&app.store).state.rogue.get(&app.site).filter(|c| c.enabled).cloned() else { continue };
+            // switched to read-only (or the writer was removed) since: the scan turns off and stays off
+            if !can_scan(&app) {
+                let mut st = lock(&app.store);
+                if let Some(c) = st.state.rogue.get_mut(&app.site) {
+                    c.enabled = false;
+                }
+                let _ = st.save();
+                drop(st);
+                lock(&app.live.history).event(crate::live::Ev { t: now(), cat: "Admin".into(), level: "warning".into(), text: "The rogue AP background scan was turned off: tikontrol has no stored writer in read-write mode any more".into(), mac: None, port: None });
+                continue;
+            }
             let last = lock(&LAST_TRY).get(&app.site).copied().unwrap_or(0);
             if now() >= last + u64::from(cfg.every_min) * 60 {
                 scan_now(&app, &cfg);
@@ -355,10 +414,28 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
         }
         ("PUT", "/api/v1/wifi/rogue") if s.role != crate::store::Role::Admin => Some(Resp::error(403, "admin role required")),
         ("PUT", "/api/v1/wifi/rogue") => {
-            let b: RogueCfg = match crate::api::body(req) {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct In {
+                enabled: bool,
+                #[serde(default)]
+                interface: String,
+                #[serde(default = "sixty")]
+                every_min: u32,
+                #[serde(default)]
+                trusted: Vec<String>,
+                /// the browser showed "clients may disconnect" and the admin agreed
+                #[serde(default)]
+                confirm: bool,
+            }
+            let b: In = match crate::api::body(req) {
                 Ok(b) => b,
                 Err(r) => return Some(r),
             };
+            if b.enabled && !b.confirm {
+                return Some(Resp::error(400, "a scan can make clients on that radio disconnect briefly: confirm it first"));
+            }
+            let b = RogueCfg { enabled: b.enabled, interface: b.interface, every_min: b.every_min, trusted: b.trusted };
             let c = {
                 let snap = app.snap.read().unwrap_or_else(|e| e.into_inner());
                 match check(b, snap.data.as_deref()) {
@@ -371,8 +448,7 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
                 if app.demo.is_some() {
                     return Some(Resp::error(403, "demo mode: scanning is disabled"));
                 }
-                let ok = app.router_cfg().is_some_and(|r| r.mode == crate::store::Mode::ReadWrite && r.writer.is_some());
-                if !ok {
+                if !can_scan(app) {
                     return Some(Resp::error(403, "the background scan needs read-write mode with a stored writer: tikontrol scans on its own, without your sign-in"));
                 }
             }
@@ -469,18 +545,61 @@ mod tests {
     }
 
     #[test]
-    fn the_alarm_rule_fires_per_bssid_and_is_only_evaluated_with_a_scan() {
-        use crate::alerts::{conditions, Inputs, Rules};
+    fn the_alarm_raises_one_alert_per_spoofed_radio_and_one_for_all_look_alikes() {
+        use crate::alerts::{conditions, Alerts, Inputs, Rules};
         let mut d = snap();
         let (c, ev) = conditions(&Rules::default(), &Inputs { snap: Some(&d), ..Default::default() });
         assert!(!ev.contains("rogueAp") && !c.iter().any(|x| x.rule == "rogueAp"), "no scan: neither fires nor clears");
-        d["wifiScan"] = json!({ "t": 1, "rows": [{ "address": "02:00:00:00:99:02", "ssid": "Example Home", "channel": "2462/20/gn" }] });
+        // a flood: 40 look-alikes with our SSID and two rows spoofing wlan1
+        let mut rows: Vec<Value> = (0..40).map(|i| json!({ "address": format!("02:00:00:00:98:{i:02X}"), "ssid": "Example Home", "channel": "2462/20/gn" })).collect();
+        rows.push(json!({ "address": "02:00:00:00:01:01", "ssid": "Other", "channel": "2412/20/gn" }));
+        rows.push(json!({ "address": "02:00:00:00:01:01", "ssid": "Other 2", "channel": "2412/20/gn" }));
+        d["wifiScan"] = json!({ "t": 1, "rows": rows });
         let (c, ev) = conditions(&Rules::default(), &Inputs { snap: Some(&d), ..Default::default() });
         assert!(ev.contains("rogueAp"));
-        assert_eq!(c.iter().filter(|x| x.rule == "rogueAp").map(|x| x.key.as_str()).collect::<Vec<_>>(), ["rogueAp:02:00:00:00:99:02"]);
+        let mine: Vec<&crate::alerts::Cond> = c.iter().filter(|x| x.rule == "rogueAp").collect();
+        assert_eq!(mine.iter().map(|x| x.key.as_str()).collect::<Vec<_>>(), ["rogueAp:spoof:wlan1", "rogueAp:ssid"]);
+        assert_eq!(mine[1].text, "40 unknown access points broadcast your Wi-Fi name");
+        assert!(mine[1].detail.as_deref().unwrap().contains("02:00:00:00:98:00"));
         let mut off = Rules::default();
         off.rogue_ap.enabled = false;
         assert!(!conditions(&off, &Inputs { snap: Some(&d), ..Default::default() }).0.iter().any(|x| x.rule == "rogueAp"));
+
+        // a rogue missing from one scan holds for an hour before it clears
+        let mut a = Alerts::default();
+        let (c, ev) = conditions(&a.rules, &Inputs { snap: Some(&d), ..Default::default() });
+        a.step(1000, c, &ev, &[]);
+        assert!(a.active.contains_key("rogueAp:ssid"));
+        d["wifiScan"]["rows"] = json!([]);
+        let (c, ev) = conditions(&a.rules, &Inputs { snap: Some(&d), ..Default::default() });
+        a.step(1000 + 1800, c.clone(), &ev, &[]);
+        assert!(a.active.contains_key("rogueAp:ssid"), "held");
+        a.step(1000 + 3600, c, &ev, &[]);
+        assert!(!a.active.contains_key("rogueAp:ssid") && !a.active.contains_key("rogueAp:spoof:wlan1"), "cleared after the hold");
+    }
+
+    #[test]
+    fn spoofing_ignores_unknown_ssids_dfs_moves_and_capsman_radios() {
+        let mut d = snap();
+        d["radios"][1]["channel"] = json!("5500/20-Ceee/ac");
+        d["interfaces"].as_array_mut().unwrap().push(json!({ "name": "cap1", "type": "cap", "mac-address": "02:00:00:00:01:07" }));
+        d["wifi"].as_array_mut().unwrap().push(json!({ "name": "cap1", "ssid": "Example Home" }));
+        d["wifiScan"] = json!({ "t": 1, "rows": [
+            // our 2.4 GHz BSSID seen hidden (empty SSID): not a mismatch
+            { "address": "02:00:00:00:01:01", "ssid": "", "channel": "2412/20/gn" },
+            // our 5 GHz radio is on a radar channel: it may have moved, so another channel isn't spoofing
+            { "address": "02:00:00:00:01:02", "ssid": "Example Home", "channel": "5180/20-Ceee/ac" },
+            // a CAPsMAN radio on a remote AP: ours, whatever its channel
+            { "address": "02:00:00:00:01:07", "ssid": "Example Home", "channel": "2437/20/gn" },
+            // our BSSID without a channel in the row: only the SSID is compared
+            { "address": "02:00:00:00:01:03", "ssid": "Example Guest" }
+        ] });
+        assert_eq!(rogue_aps(&d), Some(vec![]));
+        // a look-alike with zero-width and bidi characters in its name is shown without them
+        d["wifiScan"]["rows"] = json!([{ "address": "02:00:00:00:01:01", "ssid": "Free\u{200B}Wi\u{202E}Fi", "channel": "2412/20/gn" }]);
+        let r = rogue_aps(&d).unwrap();
+        assert_eq!(r.len(), 1);
+        assert!(!r[0].ssid.contains('\u{200B}') && !r[0].ssid.contains('\u{202E}'), "{:?}", r[0].ssid);
     }
 
     #[test]

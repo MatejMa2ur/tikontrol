@@ -173,7 +173,7 @@
   let back = $state({ profile: backProfiles[0] ?? '', security: 'wpa2-wpa3' })
   function reviewEnterprise() {
     const i = enterpriseIntent(ent) as Intent, has = radiusForWifi(raw, ent.radius)
-    const set = ent.interfaces.map((f) => legacy ? `/interface/wireless/set [find name="${f}"] security-profile=tik-eap vlan-mode=use-tag${ent.vlan ? ` vlan-id=${+ent.vlan}` : ''}` : `/interface/wifi/set [find name="${f}"] security.authentication-types=wpa2-eap,wpa3-eap${ent.vlan ? ` datapath.vlan-id=${+ent.vlan}` : ''}`)
+    const set = ent.interfaces.map((f) => legacy ? `/interface/wireless/set [find name="${f}"] security-profile=tik-eap${ent.vlan ? ` vlan-mode=use-tag vlan-id=${+ent.vlan}` : ''}` : `/interface/wifi/set [find name="${f}"] security.authentication-types=wpa2-eap,wpa3-eap${ent.vlan ? ` datapath.vlan-id=${+ent.vlan}` : ''}`)
     review(`WPA-Enterprise on ${ent.interfaces.join(', ')}`, [
       ...(has ? [] : [`/radius/add address=${ent.radius.trim()} secret="********" service=wireless comment=tik:radius:${ent.radius.trim()}`]),
       ...(legacy && !(raw.secProfiles ?? []).some((p: any) => p.name === 'tik-eap') ? ['/interface/wireless/security-profiles/add name=tik-eap mode=dynamic-keys authentication-types=wpa2-eap eap-methods=passthrough comment=tik:eap'] : []),
@@ -280,7 +280,7 @@
     <Field label="RADIUS server" help="IPv4 address of the server that checks the logins"><input type="text" bind:value={ent.radius} placeholder="192.0.2.10" autocomplete="off" spellcheck="false" /></Field>
     <Field label="Shared secret" help={ent.radius && radiusForWifi(raw, ent.radius) ? 'The router already has this server for Wi-Fi: its own secret is kept' : 'Sent to the router once; tikontrol never stores, shows or reads it back'}><input type="password" bind:value={ent.secret} autocomplete="new-password" placeholder="8-64 characters" disabled={!!ent.radius && radiusForWifi(raw, ent.radius)} /></Field>
     <Field label="Default VLAN" help="For users the RADIUS reply gives no VLAN (empty: the interface's own network)"><input type="text" inputmode="numeric" bind:value={ent.vlan} placeholder="none" /></Field>
-    {#if legacy}<p class="muted small">Legacy wireless supports WPA2-Enterprise only; the VLAN comes from the Mikrotik-Wireless-VLANID attribute.</p>{/if}
+    {#if legacy}<p class="muted small">Legacy wireless supports WPA2-Enterprise only; the VLAN comes from the Mikrotik-Wireless-VLANID attribute, and only applies with a default VLAN set (vlan-mode=use-tag).</p>{/if}
     <p class="small muted" role="status" aria-live="polite">{entWhy}</p>
     <div class="r"><button class="btn" disabled={!!entWhy} onclick={reviewEnterprise}>Review…</button></div>
     {#if onEap.length}
