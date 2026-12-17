@@ -1,14 +1,21 @@
 # Desktop companion
 
-A small app for Windows, macOS and Linux that sits in the tray (menu bar) next to a self-hosted tikontrol. Unofficial
+A small app for Windows, macOS and Linux that lives in the tray (menu bar) next to a self-hosted tikontrol. Unofficial
 personal project, not by MikroTik.
 
-- **VPN home in one click**, from the tray or the window. It uses the computer's own WireGuard, so tikontrol ships no
+**Mostly a tray icon.** Click it to open tikontrol in the browser, where everything else is done. Its menu (right
+click on Windows, any click on macOS's menu bar and on Linux) shows whether the VPN is on and whether you're at home,
+connects or disconnects, turns "connect by itself" and "start with the computer" on or off, and opens Settings. The
+icon is green while the VPN is up and gets an amber dot when something waits for you. The small Settings window is
+for setting up; once set up, the app starts in the tray without it, and brings it up only for a new VPN profile or to
+ask whether this network is home.
+
+- **VPN home in one click**, from the tray menu or Settings. It uses the computer's own WireGuard, so tikontrol ships no
   VPN code or driver.
 - **Connects by itself when you're away** from home and disconnects when you're back. Turning it on or off yourself
   holds until the computer changes network.
 - **This computer**: Wi-Fi name, signal, band and link speed, the router it uses and the delay to it.
-- **tikontrol**: whether it can be reached, and a button that opens it in the browser.
+- **tikontrol**: whether it can be reached; the tray icon and a big button open it in the browser.
 - **MikroTik devices nearby**: what announces itself on the LAN (MNDP), with model and address.
 
 About 6 MB, no installer, no account and no telemetry. It talks only to the local network, your router's VPN endpoint
@@ -59,11 +66,14 @@ The builds aren't signed (that needs paid certificates, and this is a free perso
 ## Limits
 
 - Windows asks for admin rights once, at the first connect. The right it grants is narrow: your Windows user may
-  start, stop and query that one tunnel service, nothing else.
+  start, stop and query that one tunnel service, nothing else. The service runs as SYSTEM and reads the profile from
+  your folder, so a profile you edit can still set routes and DNS for the whole computer. If an administrator has
+  turned on WireGuard's `DangerousScriptExecution` (profile scripts), the app refuses to install or start the service,
+  because that would let a profile run commands as SYSTEM.
 - While the window is hidden, Wi-Fi details and delays are read once a minute instead of every 10 seconds; the VPN
   and home detection stay current.
 - **Copy report** (bottom of the window) copies versions and states for an issue, without addresses, network or
-  tunnel names, URLs or keys. Read it before you paste it.
+  tunnel names, URLs, keys or the text of messages. Read it before you paste it.
 - The app's tunnels are always named `tik-…`, so it never replaces one of your own connections.
 - Wi-Fi details on Windows are read from `netsh`, which only answers in English on English Windows; other languages
   show no details rather than wrong ones. Newer macOS hides the network name unless the app has location access.

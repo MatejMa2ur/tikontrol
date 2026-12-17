@@ -33,6 +33,19 @@ pub fn run(prog: &str, args: &[&str]) -> Option<String> {
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
+/// Runs a program like `run` and returns only its exit code (None if it couldn't start).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn code(prog: &str, args: &[&str]) -> Option<i32> {
+    let mut c = std::process::Command::new(prog);
+    c.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
+    }
+    c.status().ok()?.code()
+}
+
 /// "aa-bb-cc-dd-ee-ff" or "a:b:c:d:e:f" (macOS drops leading zeros) → "AA:BB:CC:DD:EE:FF".
 pub fn norm_mac(m: &str) -> Option<String> {
     let parts: Vec<&str> = m.split([':', '-']).collect();

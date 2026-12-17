@@ -24,8 +24,12 @@ still waiting for a test on real hardware.
 - **Networks:** internet on or off for any existing network; DHCP conflict detection; a DHCP relay to a server
   elsewhere for networks this router doesn't serve; VLAN-only networks (no router address, the router only carries
   the VLAN between ports); and the router as NTP server for devices, handed out over DHCP.
-- **Desktop companion:** Windows asks for admin rights once, at the first connect, instead of on every connect and
-  disconnect; a "Copy report" button for issues (no addresses or names); slow reads pause while the window is hidden.
+- **Desktop companion:** it now lives in the tray. Clicking the icon opens tikontrol in the browser; the menu shows
+  the VPN and home state, connects and disconnects, and switches "connect by itself" and "start with the computer";
+  the restyled window is only for settings and opens by itself for a new profile or the "is this home?" question.
+  Windows asks for admin rights once, at the first connect, instead of on every connect and disconnect, and refuses
+  when WireGuard profile scripts are enabled; a "Copy report" button for issues (no addresses, names or messages);
+  slow reads pause while the window is hidden.
 - Profiles from Connect a device carry tikontrol's address as a comment, so the companion needs no typing.
 
 ## [0.1.0] - 2026-12-16

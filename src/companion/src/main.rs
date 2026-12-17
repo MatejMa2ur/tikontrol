@@ -3,7 +3,9 @@
 //! into tikontrol. Unofficial personal project, not by MikroTik. No telemetry: it talks only to the local network,
 //! the router's VPN endpoint and the tikontrol address you enter.
 //!
-//! Each feature is its own module and window card (`ui.rs`), so new ones (remote desktop is planned) slot in.
+//! It lives in the tray (menu bar): the menu shows the VPN and home state, connects and disconnects, and opens
+//! tikontrol in the browser, which is where everything else is done. The small window is for setting up.
+//! Each feature is its own module and window section (`ui.rs`), so new ones (remote desktop is planned) slot in.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod autostart;
@@ -37,7 +39,7 @@ fn main() -> eframe::Result {
     let seen: Arc<Mutex<mndp::Seen>> = Arc::default();
     let nearby = mndp::listen(seen.clone()).err();
     let opts = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default().with_title("tikontrol companion").with_inner_size([380.0, 600.0]).with_min_inner_size([320.0, 400.0]),
+        viewport: eframe::egui::ViewportBuilder::default().with_title("tikontrol companion").with_inner_size([360.0, 560.0]).with_min_inner_size([320.0, 380.0]),
         ..Default::default()
     };
     eframe::run_native(
@@ -45,21 +47,26 @@ fn main() -> eframe::Result {
         opts,
         Box::new(move |cc| {
             let ctx = cc.egui_ctx.clone();
-            ctx.set_theme(eframe::egui::Theme::Light); // the cards are drawn for a light window
+            ui::style(&ctx);
             let wake = { let c = ctx.clone(); move || c.request_repaint() };
             let tx = worker::spawn(shared.clone(), seen.clone(), wake);
             let menu_tx = std::sync::Mutex::new(tx.clone());
             let (menu_ctx, menu_state) = (ctx.clone(), shared.clone());
             tray::on_menu(move |id| {
                 let send = |c| { if let Ok(t) = menu_tx.lock() { let _ = t.send(c); } };
+                let st = menu_state.lock().map(|s| s.clone()).unwrap_or_default();
+                let show = || {
+                    menu_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
+                    menu_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
+                };
                 match id {
-                    tray::SHOW => {
-                        menu_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
-                        menu_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
-                    }
-                    tray::CONNECT => send(worker::Cmd::Vpn(true)),
-                    tray::DISCONNECT => send(worker::Cmd::Vpn(false)),
-                    tray::OPEN => { if let Ok(s) = menu_state.lock() { ui::open_url(&s.cfg.tikontrol_url); } }
+                    // no address yet: the window, where it is entered
+                    tray::OPEN if st.cfg.tikontrol_url.is_empty() => show(),
+                    tray::OPEN => ui::open_url(&st.cfg.tikontrol_url),
+                    tray::SETTINGS => show(),
+                    tray::TOGGLE if st.cfg.tunnel.is_some() => send(worker::Cmd::Vpn(!st.vpn_up)),
+                    tray::AUTO if st.cfg.tunnel.is_some() => send(worker::Cmd::Save(config::Config { auto_connect: !st.cfg.auto_connect, ..st.cfg.clone() })),
+                    tray::START => send(worker::Cmd::Autostart(!st.autostart)),
                     tray::QUIT => std::process::exit(0),
                     _ => {}
                 }
@@ -80,6 +87,11 @@ fn main() -> eframe::Result {
                 }
             });
             let tray = start_tray(shared.clone());
+            // set up already and there is a tray: live there, the window is for settings
+            let cfg = config::load();
+            if tray.exists && (cfg.tunnel.is_some() || !cfg.tikontrol_url.is_empty()) {
+                ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(false));
+            }
             Ok(Box::new(ui::App::new(shared, seen, tx, tray, nearby)))
         }),
     )
@@ -99,7 +111,7 @@ fn start_tray(shared: worker::Shared) -> ui::TrayHandle {
             Ok(mut t) => {
                 let _ = ok_tx.send(true);
                 gtk::glib::timeout_add_local(std::time::Duration::from_secs(1), move || {
-                    t.show(shared.lock().map(|s| s.vpn_up).unwrap_or(false));
+                    if let Ok(s) = shared.lock() { t.show(tray::View::of(&s)); }
                     gtk::glib::ControlFlow::Continue
                 });
                 gtk::main();

@@ -141,15 +141,22 @@ fn windows_service(_: &str, _: bool, _: &Path) -> Result<bool, String> {
 #[cfg(windows)]
 fn windows_service(name: &str, up: bool, dir: &Path) -> Result<bool, String> {
     let svc = format!("WireGuardTunnel${name}");
+    if up && scripts_allowed() {
+        return Err(SCRIPTS.into());
+    }
     let installed = run("sc", &["query", &svc]).is_some();
     if installed {
-        // started or stopped as this user, if the earlier prompt gave the rights; otherwise fall through
-        if run("sc", &[if up { "start" } else { "stop" }, &svc]).is_some() {
-            return Ok(true);
+        // started or stopped as this user, if the earlier prompt gave the rights. sc's exit code is the Windows
+        // error: 1056 already running and 1062 not started are fine; only 5 (access denied) needs the prompt.
+        match (up, crate::net::code("sc", &[if up { "start" } else { "stop" }, &svc])) {
+            (_, Some(0)) | (true, Some(1056)) | (false, Some(1062)) => return Ok(true),
+            (_, Some(5)) => {}
+            (_, c) => return Err(format!("Windows couldn't {} the tunnel (error {})", if up { "start" } else { "stop" }, c.map_or("unknown".into(), |c| c.to_string()))),
         }
         if !up {
             // stopping without the rights (installed by an older version): one prompt to remove it
-            return elevated(&format!("$p = Start-Process -FilePath '{}' -ArgumentList '/uninstalltunnelservice','{name}' -Verb RunAs -Wait -WindowStyle Hidden -PassThru; exit $p.ExitCode", exe_path()?));
+            let exe = exe_path()?;
+            return elevated(&format!("$p = Start-Process -FilePath '{exe}' -ArgumentList '/uninstalltunnelservice','{name}' -Verb RunAs -Wait -WindowStyle Hidden -PassThru; exit $p.ExitCode"));
         }
     }
     if !up {
@@ -162,17 +169,30 @@ fn windows_service(name: &str, up: bool, dir: &Path) -> Result<bool, String> {
     if !plain(conf) || !plain(name) {
         return Err("the user folder's path has characters tikontrol won't pass to an admin prompt; please report this".into());
     }
-    // install (or reinstall) the service, make it manual-start, and let this user start, stop and query it:
-    // RP start, WP stop, LC query status, RC read its permissions
-    let reinstall = if installed { format!("& '{exe}' /uninstalltunnelservice '{name}'; Start-Sleep -Seconds 1; ") } else { String::new() };
+    // wireguard.exe is a GUI program: PowerShell's `&` neither waits for it nor sets $LASTEXITCODE, so it is run
+    // with Start-Process -Wait and its ExitCode checked. Steps: refuse when WireGuard runs profile scripts (the
+    // profile file is the user's, the service is SYSTEM); (re)install the service; make it manual-start; let this
+    // user start, stop and query it (RP start, WP stop, LC query status, RC read its permissions).
+    let reinstall = if installed { format!("$q = Start-Process -FilePath '{exe}' -ArgumentList '/uninstalltunnelservice','{name}' -Wait -PassThru -WindowStyle Hidden; if ($q.ExitCode -ne 0) {{ exit 1 }}; ") } else { String::new() };
     let script = format!(
-        "{reinstall}& '{exe}' /installtunnelservice '{conf}'; if ($LASTEXITCODE -ne 0) {{ exit 1 }}; \
-         $n = 'WireGuardTunnel${name}'; & sc.exe config $n start= demand | Out-Null; \
+        "if ((Get-ItemProperty -Path 'HKLM:\\Software\\WireGuard' -Name DangerousScriptExecution -ErrorAction SilentlyContinue).DangerousScriptExecution -eq 1) {{ exit 3 }}; \
+         {reinstall}$q = Start-Process -FilePath '{exe}' -ArgumentList '/installtunnelservice','\"{conf}\"' -Wait -PassThru -WindowStyle Hidden; if ($q.ExitCode -ne 0) {{ exit 1 }}; \
+         $n = 'WireGuardTunnel${name}'; & sc.exe config $n start= demand | Out-Null; if ($LASTEXITCODE -ne 0) {{ exit 4 }}; \
          $s = (& sc.exe sdshow $n | Where-Object {{ $_ -like 'D:*' }}); if (-not $s) {{ exit 2 }}; \
-         & sc.exe sdset $n ($s -replace '^D:', 'D:(A;;RPWPLCRC;;;{sid})') | Out-Null; exit $LASTEXITCODE"
+         & sc.exe sdset $n ($s -replace '^D:([A-Z]*)', 'D:$1(A;;RPWPLCRC;;;{sid})') | Out-Null; exit $LASTEXITCODE"
     );
     // the admin PowerShell gets the script base64-encoded: nothing in it is split or re-quoted on the way
     elevated(&format!("$p = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','{}' -Verb RunAs -Wait -WindowStyle Hidden -PassThru; exit $p.ExitCode", encoded(&script)))
+}
+
+#[cfg(windows)]
+const SCRIPTS: &str = "WireGuard is set to run profile scripts (DangerousScriptExecution), so tikontrol won't let this user start the tunnel service; turn that off or use the WireGuard app";
+
+/// Whether an admin set WireGuard to run Pre/PostUp scripts. The tunnel service runs as SYSTEM and reads a profile
+/// this user can edit, so with scripts on, starting it would run the user's commands as SYSTEM.
+#[cfg(windows)]
+fn scripts_allowed() -> bool {
+    run("reg", &["query", r"HKLM\Software\WireGuard", "/v", "DangerousScriptExecution"]).is_some_and(|o| o.lines().any(|l| l.split_whitespace().last() == Some("0x1")))
 }
 
 #[cfg(windows)]
@@ -185,7 +205,14 @@ fn exe_path() -> Result<String, String> {
 /// Runs a PowerShell line (that itself asks for admin rights) and reports whether it ended well.
 #[cfg(windows)]
 fn elevated(cmd: &str) -> Result<bool, String> {
-    Ok(run("powershell", &["-NoProfile", "-NonInteractive", "-Command", cmd]).is_some())
+    // a cancelled prompt leaves $p empty: report it as error 1223 (cancelled), never as success
+    let cmd = cmd.replacen("-PassThru; exit $p.ExitCode", "-PassThru; if (-not $p) { exit 1223 }; exit $p.ExitCode", 1);
+    match crate::net::code("powershell", &["-NoProfile", "-NonInteractive", "-Command", &cmd]) {
+        Some(0) => Ok(true),
+        Some(1223) => Err("the admin prompt was cancelled".into()),
+        Some(3) => Err(SCRIPTS.into()),
+        _ => Ok(false),
+    }
 }
 
 /// PowerShell's `-EncodedCommand`: the script as UTF-16LE, base64.
