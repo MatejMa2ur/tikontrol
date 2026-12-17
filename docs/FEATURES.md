@@ -13,7 +13,7 @@ Clean-room: we copy the behaviour, never the assets.
 **Backing:** `ROS` = RouterOS API on the router · `CMR` = MikroTik CMR server · `tik` = our own logic/DB · `✗` = nothing can back it
 
 <!-- progress:start -->
-**Progress:** 133 ✅ · 133 🟨 · 0 🎨 · 54 ⬜ · 18 ➖ (338 items, 42% done) · 133 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
+**Progress:** 133 ✅ · 135 🟨 · 0 🎨 · 52 ⬜ · 18 ➖ (338 items, 42% done) · 135 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
 <!-- progress:end -->
 
 ---
@@ -412,8 +412,8 @@ before building it. Each row names the RouterOS feature that could back it.
 | VPN | Teleport-style invites: a one-time link that expires (UniFi: 24 h, one device) and gives a new device its VPN profile, opened in the companion app or the OS VPN client | tik (expiring one-time WireGuard peer download) · ROS BTH users (`/ip/cloud/back-to-home-user`, 7.14+; check whether they expire) | 3 | ⬜ |
 | VPN | OpenVPN site-to-site (only WireGuard and IPsec are tracked) | ROS ovpn-server + ovpn-client with certificates | 4 | ⬜ |
 | VPN | Site Magic: automatic mesh of site-to-site tunnels between all of the user's sites, with subnets exchanged automatically | tik across sites → ROS WireGuard + routes per site (Supernets already prevent overlaps) | 4 | ⬜ |
-| Security / CyberSecure | Enforce SafeSearch / YouTube Restricted Mode for a network or client group | ROS `/ip/dns/static` CNAME (or FWD) to forcesafesearch.google.com, strict.bing.com, restrict(moderate).youtube.com, safe.duckduckgo.com | 3 | ⬜ |
-| Security / CyberSecure | Force local DNS / stop DNS bypass: redirect port 53, block DoT 853 and known DoH resolvers, so ad blocking and content filtering can't be skipped. The current row says it is bypassable. | ROS dst-nat `dst-port=53 to router`, filter 853, address-list of DoH endpoints | 3 | ⬜ |
+| Security / CyberSecure | Enforce SafeSearch / YouTube Restricted Mode for the whole router (Settings › Security › DNS protection; per network is not possible with one router resolver) 🔌 a device gets forcesafesearch.google.com for www.google.com and google.de (regexp entry), and restrict.youtube.com for YouTube | ROS `/ip/dns/static` CNAME (or FWD) to forcesafesearch.google.com, strict.bing.com, restrict(moderate).youtube.com, safe.duckduckgo.com | 3 | 🟨 |
+| Security / CyberSecure | Force local DNS / stop DNS bypass: redirect port 53, block DoT 853 and known DoH resolvers, so ad blocking and content filtering can't be skipped (IPv4; IPv6 DNS is not redirected) 🔌 `nslookup example.com 9.9.9.9` from the LAN is answered by the router, DoT to 1.1.1.1:853 fails, Firefox turns its DoH off | ROS dst-nat `dst-port=53 to router`, filter 853, address-list of DoH endpoints | 3 | 🟨 |
 | Profiles | Granular and custom admin roles: per-site access, View Only vs Site Admin vs custom permission sets, hotspot operator. tikontrol has only `admin` and `viewer` (`src/server/src/admins.rs`). | tik | 3 | ⬜ |
 | Control plane / System | MFA for sign-in (TOTP and/or WebAuthn passkeys). UniFi requires MFA for cloud accounts and offers it for local ones. tikontrol has password-only local admins. | tik | 2 | ⬜ |
 | Control plane / System | Off-router backup copies with retention: keep N automatic backups off the router (UniFi: cloud or other console). tikontrol keeps `.rsc` exports; full `.backup` files stay on the router. | tik pulls an encrypted `.backup` (`/system/backup save encryption=aes-sha256 password=`); `/file/read` needs `ftp`, so the writer would need it (least-privilege trade-off) | 3 | ⬜ |

@@ -75,6 +75,14 @@ enum S {
     RemoveUrlGroup { name: String },
     IsolateDevice { mac: String },
     UnisolateDevice { mac: String },
+    /// SafeSearch for the whole router: search engines answer with their filtered results. `youtube` is
+    /// off, moderate or strict (YouTube Restricted Mode). Replaces any earlier SafeSearch setting.
+    SafeSearch { youtube: String },
+    RemoveSafeSearch {},
+    /// Stop devices on the LAN list from skipping the router's DNS: plain DNS to other servers is answered by the
+    /// router, DNS over TLS/QUIC and well-known DNS-over-HTTPS resolvers are blocked.
+    ForceLocalDns {},
+    RemoveForceLocalDns {},
 }
 
 const KINDS: &[&str] = &[
@@ -98,6 +106,44 @@ const KINDS: &[&str] = &[
     "remove-url-group",
     "isolate-device",
     "unisolate-device",
+    "safe-search",
+    "remove-safe-search",
+    "force-local-dns",
+    "remove-force-local-dns",
+];
+
+const NAT: &str = "/ip/firewall/nat";
+const SAFE: &str = "tik:safesearch";
+const GUARD: &str = "tik:dnsguard";
+const DOH_LIST: &str = "tik-doh";
+/// Fields of a `/ip/dns/static` row that SafeSearch and the DNS guard create, for undo.
+const STATIC_FIELDS: &[&str] = &["name", "regexp", "type", "cname", "match-subdomain"];
+/// Every Google search country domain: google.de, google.co.uk, google.com.au ...
+const GOOGLE_CC: &str = r"^(www\.)?google\.([a-z][a-z]|com?\.[a-z][a-z])$";
+
+/// (name, CNAME target) per search engine; YouTube is added by level.
+const SAFE_NAMES: &[(&str, &str)] = &[
+    ("google.com", "forcesafesearch.google.com"),
+    ("www.google.com", "forcesafesearch.google.com"),
+    ("www.bing.com", "strict.bing.com"),
+    ("duckduckgo.com", "safe.duckduckgo.com"),
+    ("www.duckduckgo.com", "safe.duckduckgo.com"),
+];
+const YOUTUBE_NAMES: &[&str] = &["www.youtube.com", "m.youtube.com", "youtubei.googleapis.com", "youtube.googleapis.com", "www.youtube-nocookie.com"];
+
+/// Public DNS-over-HTTPS resolvers blocked on 443 by the DNS guard (IPv4). Browsers fall back to the system DNS
+/// (the router) when these can't be reached. Not complete: any HTTPS server can also answer DNS.
+pub const DOH_RESOLVERS: &[&str] = &[
+    "1.1.1.1", "1.0.0.1", "1.1.1.2", "1.0.0.2", "1.1.1.3", "1.0.0.3", // Cloudflare
+    "8.8.8.8", "8.8.4.4", // Google
+    "9.9.9.9", "149.112.112.112", "9.9.9.11", "149.112.112.11", // Quad9
+    "208.67.222.222", "208.67.220.220", // OpenDNS
+    "94.140.14.14", "94.140.15.15", // AdGuard
+    "185.228.168.9", "185.228.169.9", // CleanBrowsing
+    "194.242.2.2", // Mullvad
+    "86.54.11.1", "86.54.11.100", // DNS4EU
+    "45.90.28.0/24", "45.90.30.0/24", // NextDNS
+    "76.76.2.0/24", "76.76.10.0/24", // Control D
 ];
 
 /// Content filter presets: (id, label, URL). Well-known public hosts lists the router downloads itself from a third
@@ -531,6 +577,98 @@ fn build(i: &S, r: &mut dyn Router) -> Result<Plan, String> {
             p.warnings.push("Bridge filters only see traffic the CPU handles: on ports with hardware offloading, switched traffic between two local ports can bypass them.".into());
             p
         }
+        SafeSearch { youtube } => {
+            let yt = match youtube.as_str() {
+                "off" => None,
+                "moderate" => Some("restrictmoderate.youtube.com"),
+                "strict" => Some("restrict.youtube.com"),
+                _ => return Err("youtube must be off, moderate or strict".into()),
+            };
+            let cname = |name: &str, target: &str| Op::add(STATIC, vec![("name", name.to_string()), ("type", "CNAME".into()), ("cname", target.to_string()), ("comment", SAFE.to_string())]);
+            let mut ops = vec![remove(STATIC, SAFE)];
+            ops.extend(SAFE_NAMES.iter().map(|(n, t)| cname(n, t)));
+            ops.push(Op::add(STATIC, vec![("regexp", GOOGLE_CC.to_string()), ("type", "CNAME".into()), ("cname", "forcesafesearch.google.com".into()), ("comment", SAFE.to_string())]));
+            if let Some(t) = yt {
+                ops.extend(YOUTUBE_NAMES.iter().map(|n| cname(n, t)));
+            }
+            let mut undo = vec![remove(STATIC, SAFE)];
+            undo.extend(rebuild(r, STATIC, STATIC_FIELDS, SAFE)?);
+            // records for the same names made outside tikontrol: a CNAME can't share its name with them
+            let names: Vec<&str> = SAFE_NAMES.iter().map(|(n, _)| *n).chain(if yt.is_some() { YOUTUBE_NAMES.to_vec() } else { vec![] }).collect();
+            let clash: Vec<String> = print(r, STATIC, &["name", "comment"], None)?
+                .iter()
+                .filter(|x| x.get("comment").is_none_or(|c| !c.starts_with("tik:safesearch")) && x.get("name").is_some_and(|n| names.iter().any(|m| n.eq_ignore_ascii_case(m))))
+                .filter_map(|x| x.get("name").cloned())
+                .collect();
+            let level = match youtube.as_str() { "off" => "YouTube unrestricted", "moderate" => "YouTube moderate", _ => "YouTube strict" };
+            let mut p = plan(format!("SafeSearch on ({level})"), Risk::Low, ops, undo);
+            if !clash.is_empty() {
+                p.warnings.push(format!("The router already has DNS records for {} made outside tikontrol; remove them, or SafeSearch may not apply to those names.", clash.join(", ")));
+            }
+            p.warnings.push("SafeSearch applies to every device that uses this router for DNS. Devices with their own DNS or DNS over HTTPS skip it: turn on \"Stop DNS bypass\" too.".into());
+            p
+        }
+        RemoveSafeSearch {} => {
+            let undo = rebuild(r, STATIC, STATIC_FIELDS, SAFE)?;
+            if undo.is_empty() {
+                return Err("SafeSearch is not on".into());
+            }
+            plan("SafeSearch off".into(), Risk::Low, vec![remove(STATIC, SAFE)], undo)
+        }
+        ForceLocalDns {} => {
+            let on = |r: &mut dyn Router, path| -> Result<bool, String> { Ok(print(r, path, &["comment"], Some(("comment", GUARD)))?.iter().any(|x| x.get("comment").is_some_and(|v| v == GUARD))) };
+            if on(r, NAT)? || on(r, FILTER)? {
+                return Err("Stop DNS bypass is already on".into());
+            }
+            if print(r, "/interface/list", &["name"], Some(("name", "LAN")))?.iter().all(|x| x.get("name").is_none_or(|n| n != "LAN")) {
+                return Err("this needs the LAN interface list (RouterOS default setup) to know which devices to guard".into());
+            }
+            let remote = print(r, "/ip/dns", &["allow-remote-requests"], None)?;
+            if !remote.first().and_then(|x| x.get("allow-remote-requests")).is_some_and(|v| v == "true" || v == "yes") {
+                return Err("the router doesn't answer DNS for devices (/ip/dns allow-remote-requests is off): turn that on first".into());
+            }
+            let lan = |mut a: Vec<(&'static str, String)>| {
+                a.insert(1, ("in-interface-list", "LAN".to_string()));
+                a
+            };
+            let nat_first = first_rule(r, NAT, "dstnat")?;
+            let fw_first = first_rule(r, FILTER, "forward")?;
+            let mut ops: Vec<Op> = DOH_RESOLVERS.iter().map(|a| Op::add(ALIST, vec![("list", DOH_LIST.to_string()), ("address", a.to_string()), ("comment", GUARD.to_string())])).collect();
+            for proto in ["udp", "tcp"] {
+                let a = lan(vec![("chain", "dstnat".into()), ("protocol", proto.into()), ("dst-port", "53".into()), ("dst-address-type", "!local".into()), ("action", "redirect".into()), ("to-ports", "53".into())]);
+                ops.push(Op::add(NAT, tagged(a, GUARD, &nat_first)));
+            }
+            for (proto, extra) in [("tcp", vec![("dst-port", "853".to_string())]), ("udp", vec![("dst-port", "853".into())]), ("tcp", vec![("dst-address-list", DOH_LIST.into()), ("dst-port", "443".into())]), ("udp", vec![("dst-address-list", DOH_LIST.into()), ("dst-port", "443".into())])] {
+                let mut a = lan(vec![("chain", "forward".into()), ("protocol", proto.into())]);
+                a.extend(extra);
+                if proto == "tcp" {
+                    a.extend([("action", "reject".to_string()), ("reject-with", "tcp-reset".into())]);
+                } else {
+                    a.push(("action", "drop".into()));
+                }
+                ops.push(Op::add(FILTER, tagged(a, GUARD, &fw_first)));
+            }
+            // Firefox turns its own DNS over HTTPS off on networks where this name doesn't exist
+            ops.push(Op::add(STATIC, vec![("name", "use-application-dns.net".into()), ("type", "NXDOMAIN".into()), ("comment", GUARD.into())]));
+            let undo = vec![remove(STATIC, GUARD), remove(FILTER, GUARD), remove(NAT, GUARD), remove(ALIST, GUARD)];
+            let mut p = plan("Stop DNS bypass".into(), Risk::Medium, ops, undo);
+            p.warnings.push("Devices on the LAN list can only use the router for DNS: questions sent to any other DNS server are answered by the router instead, and DNS over TLS and well-known DNS-over-HTTPS servers are blocked.".into());
+            p.warnings.push("Not complete: apps can hide DNS inside any HTTPS connection or a VPN, and IPv6 DNS is not redirected.".into());
+            p.warnings.push("Pages and apps of those DNS providers on the same addresses (e.g. the 1.1.1.1 website) stop working from the LAN.".into());
+            p
+        }
+        RemoveForceLocalDns {} => {
+            let nat_fields = &["chain", "in-interface-list", "protocol", "dst-port", "dst-address-type", "action", "to-ports"];
+            let fw_fields = &["chain", "in-interface-list", "protocol", "dst-port", "dst-address-list", "action", "reject-with"];
+            let mut undo = rebuild(r, ALIST, &["list", "address"], GUARD)?;
+            undo.extend(anchored(r, NAT, Some(("chain", "dstnat")), nat_fields, GUARD)?);
+            undo.extend(rebuild_in_place(r, "forward", fw_fields, GUARD)?);
+            undo.extend(rebuild(r, STATIC, STATIC_FIELDS, GUARD)?);
+            if undo.is_empty() {
+                return Err("Stop DNS bypass is not on".into());
+            }
+            plan("Allow DNS bypass again".into(), Risk::Low, vec![remove(STATIC, GUARD), remove(FILTER, GUARD), remove(NAT, GUARD), remove(ALIST, GUARD)], undo)
+        }
         UnisolateDevice { mac } => {
             let mac = norm_mac(mac)?;
             let c = format!("tik:isolate:{mac}");
@@ -801,6 +939,71 @@ mod tests {
         let mut f = fake();
         f.answers.insert("/ip/dns/adlist/print".into(), Ok(vec![row(&[("url", ADLIST_PRESETS[0].2)])]));
         assert!(go(json!({"kind":"add-adlist-preset","preset":"adult"}), &mut f).unwrap_err().contains("already"));
+    }
+
+    #[test]
+    fn safe_search_points_search_engines_at_their_filtered_names() {
+        let p = go(json!({"kind":"safe-search","youtube":"moderate"}), &mut fake()).unwrap();
+        let cli = p.cli();
+        assert_eq!(cli[0], r#"/ip/dns/static/remove [find comment="tik:safesearch"]"#);
+        assert!(cli.contains(&"/ip/dns/static/add name=www.google.com type=CNAME cname=forcesafesearch.google.com comment=tik:safesearch".to_string()));
+        assert!(cli.iter().any(|c| c.contains("regexp=") && c.contains("google")), "{cli:?}");
+        assert!(cli.iter().any(|c| c.contains("name=www.youtube.com") && c.contains("cname=restrictmoderate.youtube.com")));
+        assert_eq!(p.undo_cli(), [r#"/ip/dns/static/remove [find comment="tik:safesearch"]"#]);
+        // YouTube off leaves it alone; strict uses restrict.youtube.com
+        assert!(!go(json!({"kind":"safe-search","youtube":"off"}), &mut fake()).unwrap().cli().iter().any(|c| c.contains("youtube")));
+        assert!(go(json!({"kind":"safe-search","youtube":"strict"}), &mut fake()).unwrap().cli().iter().any(|c| c.contains("cname=restrict.youtube.com")));
+        for bad in [json!({"kind":"safe-search","youtube":"on"}), json!({"kind":"safe-search"}), json!({"kind":"safe-search","youtube":"off","x":1})] {
+            assert!(go(bad.clone(), &mut fake()).is_err(), "{bad}");
+        }
+        // changing the level puts the old records back on undo; a record made by hand is warned about
+        let mut f = fake();
+        f.answers.insert("/ip/dns/static/print".into(), Ok(vec![
+            row(&[("name", "www.youtube.com"), ("type", "CNAME"), ("cname", "restrict.youtube.com"), ("comment", "tik:safesearch")]),
+            row(&[("name", "www.bing.com"), ("type", "A")]),
+        ]));
+        let p = go(json!({"kind":"safe-search","youtube":"off"}), &mut f).unwrap();
+        assert_eq!(p.undo_cli()[1], "/ip/dns/static/add name=www.youtube.com type=CNAME cname=restrict.youtube.com comment=tik:safesearch");
+        assert!(p.warnings.iter().any(|w| w.contains("www.bing.com")));
+        let off = go(json!({"kind":"remove-safe-search"}), &mut f).unwrap();
+        assert_eq!(off.cli(), [r#"/ip/dns/static/remove [find comment="tik:safesearch"]"#]);
+        assert!(go(json!({"kind":"remove-safe-search"}), &mut fake()).is_err());
+    }
+
+    #[test]
+    fn dns_guard_needs_the_lan_list_and_the_router_resolver() {
+        let ready = || {
+            let mut f = fake();
+            f.answers.insert("/interface/list/print".into(), Ok(vec![row(&[("name", "LAN")])]));
+            f.answers.insert("/ip/dns/print".into(), Ok(vec![row(&[("allow-remote-requests", "true")])]));
+            f.answers.insert("/ip/firewall/filter/print".into(), Ok(vec![row(&[(".id", "*7"), ("chain", "forward")])]));
+            f
+        };
+        let p = go(json!({"kind":"force-local-dns"}), &mut ready()).unwrap();
+        let cli = p.cli();
+        assert_eq!(cli.iter().filter(|c| c.starts_with("/ip/firewall/address-list/add list=tik-doh")).count(), DOH_RESOLVERS.len());
+        assert!(cli.contains(&"/ip/firewall/nat/add chain=dstnat in-interface-list=LAN protocol=udp dst-port=53 dst-address-type=\"!local\" action=redirect to-ports=53 comment=tik:dnsguard".to_string()), "{cli:?}");
+        assert!(cli.contains(&"/ip/firewall/filter/add chain=forward in-interface-list=LAN protocol=tcp dst-port=853 action=reject reject-with=tcp-reset place-before=*7 comment=tik:dnsguard".to_string()), "{cli:?}");
+        assert!(cli.iter().any(|c| c.contains("dst-address-list=tik-doh dst-port=443")));
+        assert!(cli.last().unwrap().contains("use-application-dns.net type=NXDOMAIN"));
+        assert_eq!(p.undo_cli().len(), 4);
+        assert!(matches!(p.risk, Risk::Medium));
+        // no LAN list, or the router doesn't answer DNS: refused, nothing half done
+        let mut f = ready();
+        f.answers.insert("/interface/list/print".into(), Ok(vec![row(&[("name", "WAN")])]));
+        assert!(go(json!({"kind":"force-local-dns"}), &mut f).unwrap_err().contains("LAN"));
+        let mut f = ready();
+        f.answers.insert("/ip/dns/print".into(), Ok(vec![row(&[("allow-remote-requests", "false")])]));
+        assert!(go(json!({"kind":"force-local-dns"}), &mut f).unwrap_err().contains("allow-remote-requests"));
+        // already on
+        let mut f = ready();
+        f.answers.insert("/ip/firewall/nat/print".into(), Ok(vec![row(&[(".id", "*1"), ("comment", "tik:dnsguard")])]));
+        assert!(go(json!({"kind":"force-local-dns"}), &mut f).unwrap_err().contains("already"));
+        // off: every part comes back on undo
+        let off = go(json!({"kind":"remove-force-local-dns"}), &mut f).unwrap();
+        assert_eq!(off.cli().len(), 4);
+        assert!(!off.undo_cli().is_empty());
+        assert!(go(json!({"kind":"remove-force-local-dns"}), &mut fake()).is_err());
     }
 
     #[test]
