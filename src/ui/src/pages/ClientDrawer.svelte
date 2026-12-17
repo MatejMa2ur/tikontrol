@@ -10,6 +10,7 @@
   import { review } from '../lib/apply.svelte'
   import { trafficDraft } from './settings/Security.svelte'
   import { heardFrom, identity, loadDiscovery, saidBy, SOURCES } from '../lib/discovery.svelte'
+  import { moveDevice } from '../lib/iot'
   import Icon from '../lib/Icon.svelte'
   import Ros from '../lib/Ros.svelte'
   import Field from '../lib/ui/Field.svelte'
@@ -73,6 +74,19 @@
   const dropCmd = (kind: string) => `/ip/firewall/filter/add chain=forward src-mac-address=${c.mac} action=drop comment=tik:${kind}:${c.mac} place-before=[first forward rule]`
   const removeCmd = (kind: string) => `/ip/firewall/filter/remove [find comment="tik:${kind}:${c.mac}"]`
   let psk = $state('')
+  // "Move to network": Wi-Fi → per-client VLAN override, wired → its port's PVID when it's alone on that port (lib/iot.ts)
+  const bports: any[] = raw.bridgePorts ?? []
+  const defPvid = +((raw.bridges ?? [])[0]?.pvid ?? 1)
+  const moveNets = [{ name: 'Default', vlan: defPvid }, ...(raw.vlans ?? []).map((v: any) => ({ name: String(v.comment ?? '').startsWith('tik:net:') ? String(v.comment).slice(8) : String(v.name), vlan: +v['vlan-id'] }))]
+  let moveTo = $state('')
+  const moveNet = $derived(moveNets.find((x) => String(x.vlan) === moveTo))
+  const move = $derived(moveNet ? moveDevice({ mac: c.mac, wired: c.wired, port: c.port }, moveNet, {
+    bridgePorts: bports,
+    macsOnPort: (p) => (raw.bridgeHosts ?? []).filter((h: any) => !h.local && h['on-interface'] === p).map((h: any) => String(h['mac-address'] ?? '')),
+    wifiPorts: (raw.wifi ?? []).map((w: any) => String(w.name)),
+  }) : undefined)
+  // Wi-Fi networks already on that VLAN: joining one of them moves the device too, with no per-device entry
+  const moveSsids = $derived(moveNet && !c.wired ? [...new Set((raw.wifi ?? []).filter((w: any) => +(bports.find((p) => p.interface === w.name)?.pvid ?? -1) === moveNet.vlan).map((w: any) => String(w.ssid ?? '')).filter(Boolean))] : [])
   const KINDS = ['phone', 'computer', 'server', 'vm', 'speaker', 'iot', 'devices', 'unknown']
 
   // 24h per-client traffic (synthetic, seeded by MAC) until history is stored
@@ -385,6 +399,12 @@
     <Field label="Notes"><input type="text" value={prefs.notes[c.mac] ?? ''} oninput={(e) => (prefs.notes[c.mac] = (e.target as HTMLInputElement).value)} placeholder="e.g. Living room TV" /></Field>
     <Field label="Fixed IP"><input type="text" bind:value={s.fixedIp} /></Field>
     <Field label="Local DNS name" help="Reach it as name.lan"><input type="text" bind:value={s.dns} placeholder="tv" /></Field>
+    <Field label="Move to network" help={c.wired ? 'Changes the network of the port this device is plugged into' : 'This device reconnects onto the network you pick'}>
+      <select aria-label="Network to move to" bind:value={moveTo}><option value="">Choose a network</option>{#each moveNets as x}<option value={String(x.vlan)}>{x.name} (VLAN {x.vlan})</option>{/each}</select>
+      <button class="btn" disabled={!move || 'why' in move} onclick={() => { if (move && !('why' in move)) review(move.title, move.cmds, move.intent) }}>Move</button>
+      {#if move && 'why' in move}<p class="small muted" role="status">{move.why}</p>{/if}
+      {#if moveSsids.length}<p class="small muted">Or join it to the Wi-Fi {moveSsids.map((x) => `“${x}”`).join(', ')}, which is on that network already.</p>{/if}
+    </Field>
     <Field label="Network override" help={c.wired ? 'Wi-Fi clients only: this router\'s switch chip has no per-device VLAN for wired ports (use a port profile instead)' : 'Put this Wi-Fi device on another VLAN'}><input type="text" inputmode="numeric" bind:value={s.vlan} placeholder={vlanNow ? `VLAN ${vlanNow} now` : 'VLAN ID (none)'} disabled={c.wired} />
       {#if vlanNow}<button class="btn ghost" onclick={() => review(`Remove VLAN override for ${displayName(c)}`, [`# remove-wifi-client-vlan ${c.mac}`], { kind: 'remove-wifi-client-vlan', mac: c.mac })}>Remove</button>{/if}</Field>
     {#if !c.wired}

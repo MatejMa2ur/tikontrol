@@ -13,7 +13,7 @@ Clean-room: we copy the behaviour, never the assets.
 **Backing:** `ROS` = RouterOS API on the router · `CMR` = MikroTik CMR server · `tik` = our own logic/DB · `✗` = nothing can back it
 
 <!-- progress:start -->
-**Progress:** 137 ✅ · 162 🟨 · 0 🎨 · 25 ⬜ · 18 ➖ (342 items, 42% done) · 162 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
+**Progress:** 137 ✅ · 165 🟨 · 0 🎨 · 25 ⬜ · 18 ➖ (345 items, 42% done) · 165 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
 <!-- progress:end -->
 
 ---
@@ -401,6 +401,9 @@ before building it. Each row names the RouterOS feature that could back it.
 | Networks | Ping conflict detection before handing out a lease (Edit network) 🔌 an address answering ping is skipped | ROS `/ip/dhcp-server` `conflict-detection=yes` | 3 | 🟨 |
 | Networks | Router as NTP server, handed out over DHCP (Network-wide options) 🔌 a device gets the gateway as NTP server and syncs from it | ROS `/system/ntp/server` + dhcp-server network `ntp-server` | 3 | 🟨 |
 | Networks | Internet access on/off per network, also for existing networks (Edit network) 🔌 a device there reaches the router and LAN but not the internet | ROS filter forward `out-interface-list=WAN` drop for that network | 3 | 🟨 |
+| Networks | One-way isolation for IoT ("others can reach it, it can't reach them": a forward drop for new connections out of the network, replies still flow), as a choice on New network and changeable on existing tikontrol networks (Edit network, `set-network-isolation`, exact undo, tested) 🔌 a phone on the LAN opens a device on the IoT network, that device can't open a connection back, and both still reach the internet and the router's DNS/DHCP | ROS filter forward `in-interface=<vlan> out-interface-list=!WAN connection-state=new` drop | 3 | 🟨 |
+| Networks | IoT network preset: network (one-way isolated) + its own WPA2 Wi-Fi on that VLAN (2.4 GHz by default, client isolation off) + optional mDNS repeater, one Safe apply (`wifi-guest` with `vlan`, tested) 🔌 on both Wi-Fi packages: the virtual AP joins the bridge with that PVID, a 2.4 GHz-only device joins and gets an address from the IoT network, casting is found from the LAN with the mDNS repeater on, and removing the SSID removes its bridge port | ROS composite: VLAN network + virtual AP + bridge port `pvid` + `/ip/dns mdns-repeat-ifaces` | 3 | 🟨 |
+| Clients | Move a device to another network in one click (client drawer): Wi-Fi → per-client VLAN override, wired → its port's PVID, refused when other devices share that port (`lib/iot.ts`, tested) 🔌 a Wi-Fi client reconnects onto the IoT VLAN; a wired device alone on a port moves with the PVID change (VLAN filtering on) | ROS wifi access-list `vlan-id` / bridge port `pvid` | 3 | 🟨 |
 | Internet (WAN) | IGMP proxy for ISP IPTV (common with European ISPs) (ISP extras) 🔌 a TV box on the LAN plays a multicast channel; turning it off removes the proxy and firewall rules | ROS `/routing/igmp-proxy` (upstream = WAN or IPTV VLAN) | 4 | 🟨 |
 | Internet (WAN) | WAN MAC address clone (ISP extras) 🔌 the ISP hands out an address to the cloned MAC; "use the port's own MAC" restores it | ROS `/interface/ethernet set mac-address=` | 3 | 🟨 |
 | Internet (WAN) | DHCP client options for the ISP: option 60 vendor class, 61 client-id, 77 user class, often with 802.1p CoS on the WAN VLAN (some EU fibre ISPs require them). Options done (ISP extras); CoS still to do 🔌 the ISP's DHCP server answers with the options set | ROS `/ip/dhcp-client/option` + `dhcp-options=`; CoS via bridge filter or mangle `set-priority` on the WAN VLAN | 4 |🟨 |

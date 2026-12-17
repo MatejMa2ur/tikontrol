@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { raw, adblock, isBackend } from '../../lib/data'
+  import { raw, adblock, isBackend, radios, hw } from '../../lib/data'
   import { api, site } from '../../lib/backend'
   import { prefs, prefsSave, canEditShared } from '../../lib/live.svelte'
   import { cleanRules, parseTagged, ruleProblem, MAX_RULES, MAX_TAGGED } from '../../lib/provision'
@@ -9,6 +9,7 @@
   import Field from '../../lib/ui/Field.svelte'
   import Toggle from '../../lib/ui/Toggle.svelte'
   import Modal from '../../lib/ui/Modal.svelte'
+  import { ISOLATION, isolationOf, isolationCli, iotRadio, iotBatch, iotWifiProblem, type Isolation } from '../../lib/iot'
   import { poolUsage, overlap, suggest, span, subnetFor, siteClash, insideSupernet, supernetProblem, cleanSites, type SiteNets } from '../../lib/pool'
 
   const addrs: any[] = raw.addresses ?? []
@@ -73,6 +74,7 @@
       relay: relay ? String(relay['dhcp-server'] ?? '') : '', relayTik: relay?.comment === `tik:relay:${a.interface}`,
       alertOn: !!alert && alert.disabled !== true && alert.disabled !== 'true', alertExists: !!alert, alertTik: alert?.comment === `tik:dhcp-alert:${a.interface}`,
       rogue: alert?.disabled === true || alert?.disabled === 'true' ? [] : macList(alert?.['unknown-server']).filter((m) => !valid.includes(m.toUpperCase())),
+      isolation: (tikName ? isolationOf(fw, a.interface, tikName) : 'none') as Isolation,
     }
   })
   type Net = (typeof existing)[number]
@@ -98,6 +100,7 @@
     }
     if (e.server && e.lease.trim() !== before.lease) out.push({ intent: { kind: 'set-dhcp-lease', server: e.server, lease_time: e.lease.trim() }, cli: `/ip/dhcp-server/set [find name="${e.server}"] lease-time=${e.lease.trim()}` })
     if (e.pool && e.range.trim() !== before.range) out.push({ intent: { kind: 'set-dhcp-range', pool: e.pool, range: e.range.trim() }, cli: `/ip/pool/set [find name="${e.pool}"] ranges=${e.range.trim()}` })
+    if (e.tikName && e.isolation !== before.isolation) out.push({ intent: { kind: 'set-network-isolation', name: e.tikName, isolation: e.isolation }, cli: [`# isolation of ${e.name}: replace its isolation rules`, ...isolationCli(e.iface, e.isolation, `tik:netiso:${e.tikName}`)].join('\n') })
     return out
   }
   const edBad = $derived(!!ed && ((!!ed.server && !DURATION.test(ed.lease.trim())) || (!!ed.pool && ed.range.trim() !== existing.find((x) => x.iface === ed!.iface)?.range && !RANGE.test(ed.range.trim()))))
@@ -121,13 +124,20 @@
   const others = $derived(sites.filter((x) => x.id !== site).flatMap((x) => x.subnets))
   const sn = $derived(supernetProblem(prefs.supernet) ? '' : prefs.supernet.trim())
   const first = suggest(vlanIds, addrList)
-  function newNet() {
+  function newNet(iot = false) {
     const s0 = suggest(vlanIds, addrList, others, sn)
     n.vlan = s0.vlan
     n.subnet = s0.subnet
+    n.iot = iot
+    if (iot) Object.assign(n, { l2: false, name: freeName('IoT'), isolation: 'one-way', dhcp: true, internet: true, mdns: mdnsSupported, ssid: freeName('IoT'), pass: '', radio: iotRadio(wifiRadios)?.name ?? '', clientIso: false, igmp: false, ipv6: false })
     open = true
   }
-  let n = $state({ l2: false, name: 'IoT', vlan: first.vlan, subnet: first.subnet, dhcp: true, lease: '1d', dns: 'router', isolate: true, internet: true, mdns: false, igmp: false, ipv6: false, domain: 'iot.lan', filter: 'none' })
+  const freeName = (b: string) => { let x = b, i = 2; while (existing.some((e) => e.name.toLowerCase() === x.toLowerCase())) x = `${b}${i++}`; return x }
+  // physical radios for the IoT Wi-Fi (virtual APs ride on a master); 2.4 GHz first, many IoT devices have nothing else
+  const wifiPkg: 'wireless' | 'wifi' = hw.wifiPackage === 'wifi' ? 'wifi' : 'wireless'
+  const wifiRadios = radios.map((r) => ({ name: r.name, band: r.band, master: !!(raw.wifi ?? []).find((w: any) => w.name === r.name)?.['master-interface'] }))
+  let n = $state({ l2: false, name: 'IoT', vlan: first.vlan, subnet: first.subnet, dhcp: true, lease: '1d', dns: 'router', isolation: 'both' as Isolation, internet: true, mdns: false, igmp: false, ipv6: false, domain: 'iot.lan', filter: 'none',
+    iot: false, ssid: '', pass: '', radio: '', clientIso: false })
   $effect(() => { n.subnet = subnetFor(n.vlan, [...addrList, ...others], sn) ?? '' })
   // warnings, not refusals: another site's subnet only clashes once the sites are linked (VPN)
   const clash = $derived(span(n.subnet) ? siteClash(n.subnet, sites, site) : undefined)
@@ -151,12 +161,16 @@
       `/ip/dhcp-server/network/add address=${n.subnet} gateway=${gw} dns-server=${nDns.length ? nDns.join(',') : gw}${n.domain ? ` domain=${n.domain}` : ''}`,
     ] : []),
     `/interface/list/member/add list=LAN interface=vlan${n.vlan}`,
-    ...(n.isolate ? [`/ip/firewall/filter/add chain=forward in-interface=vlan${n.vlan} out-interface-list=!WAN action=drop comment="tik:net:${n.name}" place-before=0`] : []),
+    ...isolationCli(`vlan${n.vlan}`, n.iot ? 'one-way' : n.isolation, `tik:net:${n.name}`),
     ...(!n.internet ? [`/ip/firewall/filter/add chain=forward in-interface=vlan${n.vlan} out-interface-list=WAN action=drop comment="tik:net:${n.name}"`] : []),
     ...(n.mdns ? [`/ip/dns/set mdns-repeat-ifaces=${nMdns.join(',')}`] : []),
     ...(n.igmp && !bridge['igmp-snooping'] ? [`/interface/bridge/set ${bridge.name ?? 'bridge'} igmp-snooping=yes`] : []),
     ...(n.ipv6 && v6pool ? [`/ipv6/address/add interface=vlan${n.vlan} from-pool=${v6pool} advertise=yes`] : []),
     ...(n.filter !== 'none' ? [`# content filter: clients get DNS ${nDns.join(',')}`] : []),
+    ...(n.iot ? [
+      `${wifiPkg === 'wifi' ? '/interface/wifi' : '/interface/wireless'}/add master-interface=${n.radio} ssid="${n.ssid}" (WPA2, password not shown) client-isolation=${n.clientIso ? 'yes' : 'no'}`,
+      `/interface/bridge/port/add bridge=(bridge of ${n.radio}) interface=(the new Wi-Fi) pvid=${n.vlan}`,
+    ] : []),
   ])
   const objects = $derived(cmds.filter((c) => !c.startsWith('#')).length)
   const nProblem = $derived(
@@ -168,13 +182,18 @@
     : !n.subnet ? `No free /24 left${sn ? ` in the supernet ${sn}` : ''}: type a subnet.`
     : !/^\d+\.\d+\.\d+\.\d+\/(1[6-9]|2[0-9]|30)$/.test(n.subnet) || !span(n.subnet) ? 'Subnet: like 192.168.30.0/24 (prefix /16 to /30).'
     : overlap(n.subnet, addrList) ? `${n.subnet} overlaps ${overlap(n.subnet, addrList)} on this router.`
-    : n.ipv6 && !v6pool ? 'IPv6 needs a delegated prefix.' : '')
+    : n.ipv6 && !v6pool ? 'IPv6 needs a delegated prefix.'
+    : n.iot ? iotWifiProblem({ ssid: n.ssid, password: n.pass, radio: n.radio }) : '')
   // create-network, plus the network-wide extras it asks for, as one batch (one Safe apply, one undo)
   const intent = $derived.by((): Intent | undefined => {
     if (n.l2) return { kind: 'create-network', name: n.name, vlan: n.vlan, l2_only: true }
     if (n.ipv6 && !v6pool) return undefined
+    if (n.iot) {
+      // network + its Wi-Fi (+ mDNS) as one batch; the extras below (IGMP, IPv6) stay in the plain form
+      return iotBatch({ name: n.name, vlan: n.vlan, subnet: n.subnet, lease: n.lease, dns: nDns, domain: n.domain, internet: n.internet, ssid: n.ssid, password: n.pass, radio: n.radio, pkg: wifiPkg, clientIsolation: n.clientIso, mdns: n.mdns && mdnsSupported ? nMdns : null })
+    }
     const parts: Intent[] = [
-      { kind: 'create-network', name: n.name, vlan: n.vlan, subnet: n.subnet, dhcp: n.dhcp, lease_time: n.lease, dns: nDns, domain: n.domain, isolated: n.isolate, internet: n.internet, ...(n.ipv6 ? { ipv6_pool: v6pool } : {}) },
+      { kind: 'create-network', name: n.name, vlan: n.vlan, subnet: n.subnet, dhcp: n.dhcp, lease_time: n.lease, dns: nDns, domain: n.domain, isolation: n.isolation, internet: n.internet, ...(n.ipv6 ? { ipv6_pool: v6pool } : {}) },
       ...(n.mdns ? [{ kind: 'set-mdns-repeat', interfaces: nMdns }] : []),
       ...(n.igmp && !bridge['igmp-snooping'] && bridge.name ? [{ kind: 'set-igmp-snooping', bridge: bridge.name, enabled: true }] : []),
     ]
@@ -232,7 +251,7 @@
 </script>
 
 <Section title="Networks" desc="Each network is a subnet with its own DHCP, optionally on its own VLAN." ros="/ip/address/print; /ip/pool/print; /ip/dhcp-server/print; /ip/dhcp-server/network/print; /interface/vlan/print; /ipv6/address/print; /ipv6/dhcp-server/print">
-  {#snippet actions()}<button class="btn primary" onclick={newNet}><Icon name="plus" size={14} /> New Network</button>{/snippet}
+  {#snippet actions()}<button class="btn" onclick={() => newNet(true)} title="A network for smart-home devices with its own Wi-Fi: your devices can reach them, they can't reach yours"><Icon name="plus" size={14} /> IoT network</button><button class="btn primary" onclick={() => newNet()}><Icon name="plus" size={14} /> New Network</button>{/snippet}
   <table>
     <thead><tr><th>Name</th><th>VLAN</th><th>Subnet</th><th>Gateway</th><th>DHCP range</th><th>Leases used</th><th>Lease</th><th>Domain</th><th>Filter</th><th>IPv6</th></tr></thead>
     <tbody>
@@ -316,7 +335,7 @@
 </Section>
 
 {#if open}
-  <Modal title="New network" onclose={() => (open = false)} wide>
+  <Modal title={n.iot ? 'New IoT network' : 'New network'} onclose={() => (open = false)} wide>
     <div class="cols">
       <div>
         <Field label="Name"><input type="text" bind:value={n.name} /></Field>
@@ -324,19 +343,34 @@
         <Field label="Subnet" help="Gateway {gw}{sn ? ` · suggested inside the supernet ${sn}` : ''}"><input type="text" bind:value={n.subnet} /></Field>
         {#if clash}<p class="warnbox small" role="status"><Icon name="alert" size={14} /> {n.subnet} overlaps {clash.subnet} at the site “{clash.site}”. Fine while the sites stay apart; linking them (site-to-site VPN) would make addresses ambiguous.</p>{/if}
         {#if outside}<p class="warnbox small" role="status"><Icon name="alert" size={14} /> {n.subnet} is outside the supernet {sn} set for your sites.</p>{/if}
-        <Field label="VLAN only" help="No router address and no DHCP on it: the router only carries the VLAN between ports (the gateway is another device)"><Toggle bind:checked={n.l2} label="VLAN only" /></Field>
+        {#if !n.iot}<Field label="VLAN only" help="No router address and no DHCP on it: the router only carries the VLAN between ports (the gateway is another device)"><Toggle bind:checked={n.l2} label="VLAN only" /></Field>{/if}
         {#if !n.l2}
-        <Field label="Isolate network" help="No access to other networks, internet only"><Toggle bind:checked={n.isolate} label="Isolate" /></Field>
+        {#if n.iot}
+          <p class="muted small">{ISOLATION[2].help}. Devices move here by joining its Wi-Fi, or from a client's settings (Move to network).</p>
+          <Field label="Wi-Fi name"><input type="text" bind:value={n.ssid} maxlength="32" autocomplete="off" /></Field>
+          <Field label="Wi-Fi password" help="WPA2, 8 to 63 characters: most IoT devices can't join WPA3"><input type="password" bind:value={n.pass} autocomplete="new-password" /></Field>
+          <Field label="Radio" help="2.4 GHz reaches further and many IoT devices have nothing else" na={wifiRadios.length ? undefined : 'This router has no Wi-Fi radio'}>
+            <select aria-label="Radio" bind:value={n.radio}>{#each wifiRadios.filter((r) => !r.master) as r}<option value={r.name}>{r.band ?? r.name} ({r.name})</option>{/each}</select></Field>
+          <Field label="Client isolation" help="Devices on this Wi-Fi can't talk to each other. Off by default: hubs, bridges and speakers often need to"><Toggle bind:checked={n.clientIso} label="Client isolation" /></Field>
+          <Field label="Let phones find IoT devices" help="Casting, AirPlay and HomeKit discovery across networks (mDNS repeater)" na={mdnsSupported ? undefined : 'Needs RouterOS 7.16 or later'}><Toggle bind:checked={n.mdns} disabled={!mdnsSupported} label="mDNS across networks" /></Field>
+        {:else}
+        <fieldset class="iso"><legend>Isolation</legend>
+          {#each ISOLATION as o}<label class="small"><input type="radio" name="iso-new" value={o.value} bind:group={n.isolation} /> {o.label}</label>{/each}
+          <p class="muted small">{ISOLATION.find((o) => o.value === n.isolation)?.help}</p>
+        </fieldset>
+        {/if}
         <Field label="Internet access"><Toggle bind:checked={n.internet} label="Internet" /></Field>
         <details><summary class="small">Advanced</summary>
-          <Field label="DHCP server"><Toggle bind:checked={n.dhcp} label="DHCP" /></Field>
+          {#if !n.iot}<Field label="DHCP server"><Toggle bind:checked={n.dhcp} label="DHCP" /></Field>{/if}
           <Field label="Lease time"><select bind:value={n.lease}><option>30m</option><option>1h</option><option>1d</option><option>7d</option></select></Field>
           <Field label="DNS for clients"><select bind:value={n.dns}><option value="router">Router ({gw})</option><option value="1.1.1.1">Cloudflare</option><option value="9.9.9.9">Quad9</option></select></Field>
           <Field label="Domain name"><input type="text" bind:value={n.domain} /></Field>
           <Field label="Content filtering" help={FILTER_HELP}><select bind:value={n.filter}><option value="none">None</option><option value="family">Family-safe (Cloudflare for Families)</option><option value="ads" disabled={!adblock.names}>Block ads (router DNS + ad list){adblock.names ? '' : ': add an ad list first'}</option></select></Field>
+          {#if !n.iot}
           <Field label="mDNS reflector" help="Adds this network to mDNS across networks" na={mdnsSupported ? undefined : 'Needs RouterOS 7.16 or later'}><Toggle bind:checked={n.mdns} disabled={!mdnsSupported} label="mDNS" /></Field>
           <Field label="IGMP snooping" help={bridge['igmp-snooping'] ? 'Already on for the bridge' : 'Turns it on for the whole bridge'}><Toggle bind:checked={n.igmp} disabled={!!bridge['igmp-snooping']} label="IGMP" /></Field>
           <Field label="IPv6 (SLAAC)" na={v6pools.length ? undefined : 'Needs a delegated IPv6 prefix: turn on IPv6 under Internet first'} help="From the delegated prefix {v6pool}"><Toggle bind:checked={n.ipv6} disabled={!v6pools.length} label="IPv6" /></Field>
+          {/if}
           <p class="muted small">DHCP options are added under DHCP options once the network exists.</p>
         </details>
         {/if}
@@ -359,6 +393,9 @@
     <Field label="DHCP range" help="First-last address handed out; current leases stay until they expire" na={ed.pool ? undefined : 'No DHCP server on this network'}><input type="text" aria-label="DHCP range" bind:value={ed.range} placeholder="10.0.30.10-10.0.30.200" disabled={!ed.pool} /></Field>
     <Field label="Lease time" help="e.g. 30m, 1d" na={ed.server ? undefined : 'No DHCP server on this network'}><input type="text" aria-label="Lease time" bind:value={ed.lease} list="lease-times" disabled={!ed.server} /></Field>
     <datalist id="lease-times"><option value="30m"></option><option value="1h"></option><option value="1d"></option><option value="7d"></option></datalist>
+    <Field label="Isolation" help={ed.tikName ? ISOLATION.find((o) => o.value === ed!.isolation)?.help : 'Only for networks created by tikontrol'}>
+      <select aria-label="Isolation" bind:value={ed.isolation} disabled={!ed.tikName}>{#each ISOLATION as o}<option value={o.value}>{o.label}</option>{/each}</select>
+    </Field>
     <Field label="Internet access" help={ed.noWanWhy || 'No new connections to the internet; devices keep reaching the router and, unless isolated, your other networks'}>
       <span class="pill" class:ok={!ed.noWan}>{ed.noWan ? 'Off' : 'On'}</span>
       {#if !ed.noWan || ed.noWanTik}<button class="btn small" onclick={() => { setInternet(ed!, ed!.noWan); ed = null }}>{ed.noWan ? 'Turn on' : 'Turn off'}</button>{/if}
@@ -447,5 +484,7 @@
   .prov { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-top: 12px; }
   .prov label { display: flex; flex-direction: column; gap: 3px; color: var(--muted); }
   .prov input { width: 150px; }
+  .iso { border: 0; padding: 0; margin: 0 0 12px; display: grid; gap: 6px; }
+  .iso legend { font-weight: 600; font-size: 13px; margin-bottom: 4px; }
   @media (max-width: 800px) { .cols { grid-template-columns: minmax(0, 1fr); } }
 </style>

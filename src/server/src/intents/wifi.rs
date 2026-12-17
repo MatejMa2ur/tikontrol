@@ -75,13 +75,23 @@ enum W {
         interface: String,
         enabled: bool,
     },
-    /// Virtual AP with its own security, isolated clients.
+    /// Virtual AP with its own security, isolated clients. With `vlan` it joins the master's bridge on that VLAN
+    /// (an IoT or guest network): a bridge port with that PVID, tagged like the virtual AP.
     WifiGuest {
         #[serde(default)]
         package: Pkg,
         master: String,
         ssid: String,
         passphrase: String,
+        #[serde(default)]
+        vlan: Option<u16>,
+        /// client isolation (clients can't see each other); default on
+        #[serde(default)]
+        isolated: Option<bool>,
+        /// WPA2 only, for devices that can't join a WPA2/WPA3 network (many IoT devices); new wifi package only,
+        /// legacy wireless guest networks are WPA2 already
+        #[serde(default)]
+        wpa2_only: bool,
     },
     RemoveWifiGuest {
         #[serde(default)]
@@ -549,23 +559,52 @@ fn build(w: W, r: &mut dyn Router) -> Result<Plan, String> {
             }
             Ok(p)
         }
-        W::WifiGuest { package: pkg, master, ssid: name, passphrase: pass } => {
+        W::WifiGuest { package: pkg, master, ssid: name, passphrase: pass, vlan, isolated, wpa2_only } => {
             let (m, name, pass) = (ifname(&master)?, ssid(&name)?, passphrase(&pass)?);
+            if vlan.is_some_and(|v| !(1..=4094).contains(&v)) {
+                return Err("VLAN must be 1-4094".into());
+            }
+            let iso = isolated.unwrap_or(true);
             let c = format!("tik:guest:{}:{m}", slug(&name));
             let obj = guest_iface(&m, &name)?;
+            // the virtual AP joins the bridge its master is on (the master's own row, compared: queries aren't trusted to filter)
+            let bridge = match vlan {
+                None => None,
+                Some(_) => Some(
+                    r.run(&Cmd::new("/interface/bridge/port/print").proplist(&["interface", "bridge"]).query("interface", &m))?
+                        .into_iter()
+                        .find(|x| x.get("interface") == Some(&m))
+                        .and_then(|x| x.get("bridge").cloned())
+                        .ok_or_else(|| format!("{m} is not a bridge port: the Wi-Fi network can't join a VLAN"))?,
+                ),
+            };
             let mut ops = vec![];
             let mut undo = vec![Op::on(pkg.path(), "remove", "comment", &c, vec![])];
             match pkg {
                 Pkg::Wireless => {
                     let prof = "/interface/wireless/security-profiles";
                     ops.push(Op::add(prof, vec![("name", obj.clone()), ("mode", "dynamic-keys".into()), ("authentication-types", "wpa2-psk".into()), ("wpa2-pre-shared-key", pass), ("comment", c.clone())]));
-                    ops.push(Op::add(pkg.path(), vec![("master-interface", m.clone()), ("name", obj.clone()), ("ssid", name.clone()), ("security-profile", obj), ("default-forwarding", "no".into()), ("disabled", "no".into()), ("comment", c.clone())]));
+                    ops.push(Op::add(pkg.path(), vec![("master-interface", m.clone()), ("name", obj.clone()), ("ssid", name.clone()), ("security-profile", obj.clone()), ("default-forwarding", yn(!iso)), ("disabled", "no".into()), ("comment", c.clone())]));
                     undo.push(Op::on(prof, "remove", "comment", &c, vec![]));
                 }
-                Pkg::Wifi => ops.push(Op::add(pkg.path(), vec![("master-interface", m.clone()), ("name", obj), ("configuration.ssid", name.clone()), ("security.authentication-types", "wpa2-psk,wpa3-psk".into()), ("security.passphrase", pass), ("datapath.client-isolation", "yes".into()), ("disabled", "no".into()), ("comment", c.clone())])),
+                Pkg::Wifi => {
+                    let auth = if wpa2_only { "wpa2-psk" } else { "wpa2-psk,wpa3-psk" };
+                    ops.push(Op::add(pkg.path(), vec![("master-interface", m.clone()), ("name", obj.clone()), ("configuration.ssid", name.clone()), ("security.authentication-types", auth.into()), ("security.passphrase", pass), ("datapath.client-isolation", yn(iso)), ("disabled", "no".into()), ("comment", c.clone())]))
+                }
             }
-            let mut p = plan(format!("Add guest network {name} on {m}"), Risk::Medium, ops, undo);
-            p.warnings.push("Guest clients can't see each other, but they can still reach your LAN: give the guest network its own VLAN or bridge and firewall it off (Networks).".into());
+            if let (Some(v), Some(b)) = (vlan, &bridge) {
+                ops.push(Op::add("/interface/bridge/port", vec![("bridge", b.clone()), ("interface", obj.clone()), ("pvid", v.to_string()), ("comment", c.clone())]));
+                undo.insert(0, Op::on("/interface/bridge/port", "remove", "comment", &c, vec![]));
+            }
+            let title = match vlan {
+                Some(v) => format!("Add Wi-Fi {name} on {m} (VLAN {v})"),
+                None => format!("Add guest network {name} on {m}"),
+            };
+            let mut p = plan(title, Risk::Medium, ops, undo);
+            match vlan {
+                Some(v) => p.warnings.push(format!("Clients of {name} land on VLAN {v}. That only works once VLAN {v} has a network (address and DHCP) and bridge VLAN filtering is on; until then they get no address.")),
+                None => p.warnings.push("Guest clients can't see each other, but they can still reach your LAN: give the guest network its own VLAN or bridge and firewall it off (Networks).".into()),
+            }
             p.warnings.push("The radio restarts briefly; its clients reconnect.".into());
             Ok(p)
         }
@@ -575,7 +614,12 @@ fn build(w: W, r: &mut dyn Router) -> Result<Plan, String> {
             if r.run(&Cmd::new(&format!("{}/print", pkg.path())).proplist(&["name"]).query("comment", &c))?.is_empty() {
                 return Err("only guest networks created by tikontrol can be removed here".into());
             }
-            let mut ops = vec![Op::on(pkg.path(), "remove", "comment", &c, vec![])];
+            let mut ops = vec![];
+            let ports = r.run(&Cmd::new("/interface/bridge/port/print").proplist(&["comment"]).query("comment", &c))?;
+            if ports.iter().any(|x| x.get("comment") == Some(&c)) {
+                ops.push(Op::on("/interface/bridge/port", "remove", "comment", &c, vec![]));
+            }
+            ops.push(Op::on(pkg.path(), "remove", "comment", &c, vec![]));
             if pkg == Pkg::Wireless {
                 ops.push(Op::on("/interface/wireless/security-profiles", "remove", "comment", &c, vec![]));
             }
@@ -1543,6 +1587,27 @@ mod tests {
         assert!(!revert_script("g", &p).unwrap().contains("guestpass1"));
         let w = go(json!({"kind": "wifi-guest", "package": "wifi", "master": "wifi1", "ssid": "G", "passphrase": "guestpass1"}), &mut Fake::default()).unwrap();
         assert!(w.cli()[0].contains("datapath.client-isolation=yes") && w.cli()[0].contains(r#"security.passphrase="********""#));
+    }
+
+    #[test]
+    fn iot_wifi_joins_the_vlan_as_a_bridge_port_and_leaves_it_first() {
+        let mut f = Fake::default();
+        f.answers.insert("/interface/bridge/port/print".into(), Ok(vec![row(&[("interface", "wifi1"), ("bridge", "bridge")]), row(&[("interface", "wifi2"), ("bridge", "br2")])]));
+        let v = json!({"kind": "wifi-guest", "package": "wifi", "master": "wifi2", "ssid": "Things", "passphrase": "iotpass123", "vlan": 30, "isolated": false, "wpa2_only": true});
+        let p = go(v, &mut f).unwrap();
+        let cli = p.cli();
+        assert!(cli[0].contains("security.authentication-types=wpa2-psk ") && cli[0].contains("datapath.client-isolation=no"), "{cli:?}");
+        assert_eq!(cli[1], "/interface/bridge/port/add bridge=br2 interface=tik-guest-things-wifi2 pvid=30 comment=tik:guest:things:wifi2");
+        assert_eq!(p.undo_cli()[0], r#"/interface/bridge/port/remove [find comment="tik:guest:things:wifi2"]"#);
+        assert!(p.title.contains("VLAN 30") && p.warnings[0].contains("VLAN 30"));
+        // the master must be on a bridge, and the VLAN must be valid
+        assert!(go(json!({"kind": "wifi-guest", "package": "wifi", "master": "wifi3", "ssid": "T", "passphrase": "iotpass123", "vlan": 30}), &mut f).unwrap_err().contains("not a bridge port"));
+        assert!(go(json!({"kind": "wifi-guest", "package": "wifi", "master": "wifi2", "ssid": "T", "passphrase": "iotpass123", "vlan": 5000}), &mut f).is_err());
+        // removing it takes the bridge port off first
+        f.answers.insert("/interface/bridge/port/print".into(), Ok(vec![row(&[("comment", "tik:guest:things:wifi2")])]));
+        f.answers.insert("/interface/wifi/print".into(), Ok(vec![row(&[("name", "tik-guest-things-wifi2")])]));
+        let rm = go(json!({"kind": "remove-wifi-guest", "package": "wifi", "master": "wifi2", "ssid": "Things"}), &mut f).unwrap();
+        assert_eq!(rm.cli(), [r#"/interface/bridge/port/remove [find comment="tik:guest:things:wifi2"]"#, r#"/interface/wifi/remove [find comment="tik:guest:things:wifi2"]"#]);
     }
 
     #[test]
