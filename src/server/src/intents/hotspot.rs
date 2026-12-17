@@ -1,10 +1,12 @@
 //! Hotspot / guest portal: a RouterOS hotspot on a guest interface (address, pool, DHCP, hotspot
 //! profile, user profile, server), terms-only login (trial) or voucher login, and voucher batches as
 //! `/ip/hotspot/user` entries, and an optional branded login page (title, message, colour) generated
-//! here and written to the router as a file. Untested on a real router.
+//! here and written to the router as a file. Vouchers can carry a data quota (`limit-bytes-total` on each
+//! `/ip/hotspot/user`) and a speed limit (a per-batch user profile with `rate-limit`). The walled garden lets guests
+//! reach chosen hosts or addresses before they log in. Untested on a real router.
 
 use super::internet::{duration, fresh, parse, readd, rm, rows, with};
-use crate::apply::{ipv4, plan, rate, ros_name, Op, Plan, Risk};
+use crate::apply::{cidr, dns_name, ipv4, plan, rate, ros_name, Op, Plan, Risk};
 use crate::ros::cmd::Cmd;
 use crate::ros::conn::Router;
 use serde::Deserialize;
@@ -33,10 +35,33 @@ enum I {
         login: String,
     },
     RemoveGuestHotspot {},
-    HotspotVouchers { codes: Vec<String>, uptime: String, #[serde(default = "one")] shared_users: u8 },
+    HotspotVouchers {
+        codes: Vec<String>,
+        uptime: String,
+        #[serde(default = "one")]
+        shared_users: u8,
+        /// data per voucher, download and upload together, e.g. 1G; empty for none
+        #[serde(default)]
+        quota: String,
+        /// speed per device, e.g. 10M down / 2M up; both empty for the guest profile's limit
+        #[serde(default)]
+        down: String,
+        #[serde(default)]
+        up: String,
+    },
     RemoveHotspotVouchers { batch: String },
     HotspotPage { title: String, message: String, color: String },
     RemoveHotspotPage {},
+    /// exactly one of host (dst-host: a name or *.name), address (a CIDR) or address_list
+    WalledGarden {
+        #[serde(default)]
+        host: String,
+        #[serde(default)]
+        address: String,
+        #[serde(default)]
+        address_list: String,
+    },
+    RemoveWalledGarden { key: String },
 }
 
 #[derive(Debug, Deserialize)]
@@ -56,7 +81,7 @@ fn one() -> u8 {
     1
 }
 
-const KINDS: &[&str] = &["guest-hotspot", "remove-guest-hotspot", "hotspot-vouchers", "remove-hotspot-vouchers", "hotspot-page", "remove-hotspot-page"];
+const KINDS: &[&str] = &["guest-hotspot", "remove-guest-hotspot", "hotspot-vouchers", "remove-hotspot-vouchers", "hotspot-page", "remove-hotspot-page", "walled-garden", "remove-walled-garden"];
 
 pub fn compile(v: &Value, r: &mut dyn Router) -> Option<Result<Plan, String>> {
     parse::<I>(v, KINDS).map(|i| i.and_then(|i| build(i, r)))
@@ -72,6 +97,10 @@ const UPROF: &str = "/ip/hotspot/user/profile";
 const HPROF: &str = "/ip/hotspot/profile";
 const HS: &str = "/ip/hotspot";
 const USER: &str = "/ip/hotspot/user";
+const WG: &str = "/ip/hotspot/walled-garden";
+const WGIP: &str = "/ip/hotspot/walled-garden/ip";
+/// a voucher batch with its own speed limit gets its own user profile, removed with the batch
+const VPROF: &str = "tik-voucher-";
 // RouterOS adds these disabled placeholders (chain unused-hs-chain) a moment after a hotspot is enabled, too late to
 // remove in the same apply, and leaves them behind when the hotspot goes
 const PLACEHOLDER: &str = "place hotspot rules here";
@@ -182,6 +211,64 @@ fn code(s: &str) -> Result<String, String> {
     ok.then(|| s.to_string()).ok_or_else(|| "voucher codes are 4-16 capital letters and digits".into())
 }
 
+/// A data quota such as 500M or 1G, in bytes (binary units, as RouterOS counts them): 1 MiB to 100 TiB.
+pub fn quota_bytes(s: &str) -> Result<u64, String> {
+    let s = s.trim();
+    let bad = || format!("invalid data quota {s:?} (e.g. 500M, 1G)");
+    let (n, unit) = match s.char_indices().last() {
+        Some((i, c)) if c.is_ascii_alphabetic() => (&s[..i], c),
+        _ => (s, ' '),
+    };
+    let mul: u64 = match unit {
+        ' ' => 1,
+        'k' | 'K' => 1 << 10,
+        'M' => 1 << 20,
+        'G' => 1 << 30,
+        'T' => 1 << 40,
+        _ => return Err(bad()),
+    };
+    if n.is_empty() || n.len() > 15 || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad());
+    }
+    let b = n.parse::<u64>().map_err(|_| bad())?.checked_mul(mul).ok_or_else(bad)?;
+    (1 << 20..=100 << 40).contains(&b).then_some(b).ok_or_else(|| "a data quota is 1M to 100T".into())
+}
+
+/// A walled-garden host: a DNS name, optionally `*.` for its subdomains. Lower-cased.
+fn wg_host(s: &str) -> Result<String, String> {
+    let s = s.trim();
+    let (star, name) = s.strip_prefix("*.").map_or((false, s), |n| (true, n));
+    let n = dns_name(name).map_err(|_| "the host must be a domain name such as example.net or *.example.net".to_string())?;
+    if star && !n.contains('.') {
+        return Err("a wildcard needs a domain under it, e.g. *.example.net".into());
+    }
+    Ok(if star { format!("*.{n}") } else { n })
+}
+
+/// A walled-garden address: a network (host bits zero) of /8 or longer, so a typo can't open the whole internet.
+fn wg_net(s: &str) -> Result<String, String> {
+    let c = cidr(s)?;
+    let (a, n) = c.split_once('/').unwrap_or((&c, "32"));
+    let (a, n): (Ipv4Addr, u32) = (a.parse().map_err(|_| "invalid address")?, n.parse().map_err(|_| "invalid prefix length")?);
+    if n < 8 {
+        return Err("a walled-garden address range is /8 or smaller: guests would skip the login for all of it".into());
+    }
+    if u32::from(a) & !(u32::MAX.checked_shl(32 - n).unwrap_or(0)) != 0 {
+        return Err(format!("{c} is not a network address: use the first address of the range"));
+    }
+    Ok(c)
+}
+
+/// The row's walled-garden address as a normalised CIDR (RouterOS may print a /32 without its prefix).
+fn row_net(v: Option<&String>) -> Option<String> {
+    v.filter(|v| !v.is_empty()).and_then(|v| cidr(v).ok())
+}
+
+/// The rows of `path` whose `k` is exactly `v` (compared here, not only by the router's query).
+fn matching(r: &mut dyn Router, path: &str, keys: &[&str], k: &str, v: &str) -> Result<Vec<crate::ros::conn::Row>, String> {
+    Ok(rows(r, path, keys, k, v)?.into_iter().filter(|row| row.get(k).map(String::as_str) == Some(v)).collect())
+}
+
 fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
     use I::*;
     Ok(match i {
@@ -271,7 +358,7 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
             }
             with(plan("Remove the guest hotspot".into(), Risk::Medium, ops, undo), &["Guests are disconnected. Voucher users and the branded login page file stay until you remove them."])
         }
-        HotspotVouchers { codes, uptime, shared_users } => {
+        HotspotVouchers { codes, uptime, shared_users, quota, down, up } => {
             if codes.is_empty() || codes.len() > 100 {
                 return Err("create 1 to 100 vouchers at a time".into());
             }
@@ -283,13 +370,35 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
             if !(1..=10).contains(&shared_users) {
                 return Err("a voucher can be shared by 1-10 devices".into());
             }
+            let quota = if quota.trim().is_empty() { None } else { Some(quota_bytes(&quota)?) };
+            // rate-limit is rx/tx as the router sees it: guest upload / guest download
+            let limit = if down.trim().is_empty() && up.trim().is_empty() { None } else { Some(format!("{}/{}", rate(&up)?, rate(&down)?)) };
             let c = format!("tik:voucher:{}", codes[0]);
             // shared-users is a user-profile setting on RouterOS, not a per-user one: a voucher for several devices
             // uses profile tik-guest-xN (made on first use, copying the guest profile's limits).
             // ponytail: profile is left after its vouchers are removed; clean up with the guest hotspot if it matters
             let guest = rows(r, UPROF, &["session-timeout", "rate-limit"], "name", NAME)?;
-            let (mut ops, mut undo, profile) = (vec![], vec![], if shared_users > 1 { Some(format!("{NAME}-x{shared_users}")) } else { guest.first().map(|_| NAME.to_string()) });
-            if let Some(p) = profile.as_deref().filter(|p| *p != NAME) {
+            let (mut ops, mut undo) = (vec![], vec![]);
+            let profile = if let Some(l) = &limit {
+                // its own profile (tik-voucher-<batch>): the speed limit, the guest profile's session timeout, shared-users
+                let p = format!("{VPROF}{}", codes[0]);
+                if !matching(r, UPROF, &[".id", "name"], "name", &p)?.is_empty() {
+                    return Err(format!("user profile {p} already exists: remove it first"));
+                }
+                let mut a = vec![("name", p.clone()), ("shared-users", shared_users.to_string())];
+                if let Some(t) = guest.first().and_then(|g| g.get("session-timeout")).filter(|v| !v.is_empty()) {
+                    a.push(("session-timeout", t.clone()));
+                }
+                a.push(("rate-limit", l.clone()));
+                ops.push(Op::add(UPROF, a));
+                undo.push(rm(UPROF, "name", &p));
+                Some(p)
+            } else if shared_users > 1 {
+                Some(format!("{NAME}-x{shared_users}"))
+            } else {
+                guest.first().map(|_| NAME.to_string())
+            };
+            if let Some(p) = profile.as_deref().filter(|p| *p != NAME && limit.is_none()) {
                 if rows(r, UPROF, &[".id"], "name", p)?.is_empty() {
                     let mut a = vec![("name", p.to_string()), ("shared-users", shared_users.to_string())];
                     if let Some(g) = guest.first() {
@@ -301,6 +410,9 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
             }
             for code in &codes {
                 let mut a = vec![("name", code.clone()), ("limit-uptime", uptime.clone())];
+                if let Some(q) = quota {
+                    a.push(("limit-bytes-total", q.to_string()));
+                }
                 if let Some(p) = &profile {
                     a.push(("profile", p.clone()));
                 }
@@ -308,18 +420,39 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
                 ops.push(Op::add(USER, a));
             }
             undo.insert(0, rm(USER, "comment", &c));
-            with(plan(format!("Create {} voucher{} ({uptime} each)", codes.len(), if codes.len() == 1 { "" } else { "s" }), Risk::Low, ops, undo), &[
+            let mut each = vec![uptime.clone()];
+            each.extend(quota.map(|q| format!("{} MiB", q >> 20)));
+            each.extend(limit.as_ref().map(|_| format!("{}/{}", down.trim(), up.trim())));
+            let mut p = with(plan(format!("Create {} voucher{} ({} each)", codes.len(), if codes.len() == 1 { "" } else { "s" }, each.join(", ")), Risk::Low, ops, undo), &[
                 "Each code is the guest's login (no password): anyone holding one gets online. Print or hand them out, don't post them.",
                 "The hotspot profile must allow voucher login (http-chap/http-pap).",
-            ])
+            ]);
+            if quota.is_some() {
+                p.warnings.push("The data quota counts download and upload together; when it is used up the guest is logged out and can't log in again with that code.".into());
+            }
+            if limit.is_some() {
+                p.warnings.push("The speed limit is per device, through this batch's own user profile (removed with the batch).".into());
+            }
+            p
         }
         RemoveHotspotVouchers { batch } => {
-            let c = format!("tik:voucher:{}", code(&batch)?);
-            let undo = readd(r, USER, "comment", &c, &["name", "limit-uptime", "profile"])?;
-            if undo.is_empty() {
+            let batch = code(&batch)?;
+            let c = format!("tik:voucher:{batch}");
+            let users = readd(r, USER, "comment", &c, &["name", "limit-uptime", "limit-bytes-total", "profile"])?;
+            if users.is_empty() {
                 return Err("no vouchers from that batch".into());
             }
-            plan(format!("Remove {} voucher{}", undo.len(), if undo.len() == 1 { "" } else { "s" }), Risk::Low, vec![rm(USER, "comment", &c)], undo)
+            let n = users.len();
+            let (mut ops, mut undo) = (vec![rm(USER, "comment", &c)], vec![]);
+            // the batch's own speed-limit profile goes with it, and comes back first on undo
+            let p = format!("{VPROF}{batch}");
+            let prof = matching(r, UPROF, &["name", "shared-users", "session-timeout", "rate-limit"], "name", &p)?;
+            if let Some(row) = prof.first() {
+                ops.push(rm(UPROF, "name", &p));
+                undo.push(Op::add(UPROF, ["name", "shared-users", "session-timeout", "rate-limit"].into_iter().filter_map(|k| row.get(k).filter(|v| !v.is_empty()).map(|v| (k, v.clone()))).collect()));
+            }
+            undo.extend(users);
+            plan(format!("Remove {n} voucher{}", if n == 1 { "" } else { "s" }), Risk::Low, ops, undo)
         }
         HotspotPage { title, message, color } => {
             let prof = rows(r, HPROF, &["login-by", "html-directory"], "name", NAME)?;
@@ -369,6 +502,67 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
             }
             undo.push(Op::on(HPROF, "set", "name", NAME, vec![("html-directory", DIR.into())]));
             with(plan("Use RouterOS's default login page".into(), Risk::Low, ops, undo), &["Guests see RouterOS's default login page again."])
+        }
+        WalledGarden { host, address, address_list } => {
+            let given = [&host, &address, &address_list].iter().filter(|v| !v.trim().is_empty()).count();
+            if given != 1 {
+                return Err("give exactly one of a host, an address or an address list".into());
+            }
+            let (key, op, warn) = if !host.trim().is_empty() {
+                let h = wg_host(&host)?;
+                if !matching(r, WG, &[".id", "dst-host"], "dst-host", &h)?.is_empty() {
+                    return Err(format!("{h} is already in the walled garden"));
+                }
+                let c = format!("tik:wg:{h}");
+                (h.clone(), Op::add(WG, vec![("dst-host", h), ("action", "allow".into()), ("comment", c)]), "Guests reach this host's web pages before logging in (HTTP is matched by name; HTTPS by the name the router resolves).")
+            } else if !address.trim().is_empty() {
+                let a = wg_net(&address)?;
+                let ex = rows(r, WGIP, &[".id", "dst-address"], "dst-address", &a)?;
+                if ex.iter().any(|row| row_net(row.get("dst-address")).as_deref() == Some(a.as_str())) {
+                    return Err(format!("{a} is already in the walled garden"));
+                }
+                let c = format!("tik:wg:{a}");
+                (a.clone(), Op::add(WGIP, vec![("dst-address", a), ("action", "accept".into()), ("comment", c)]), "Guests reach these addresses on every port before logging in.")
+            } else {
+                let l = ros_name(&address_list)?;
+                if !matching(r, WGIP, &[".id", "dst-address-list"], "dst-address-list", &l)?.is_empty() {
+                    return Err(format!("address list {l} is already in the walled garden"));
+                }
+                let c = format!("tik:wg:{l}");
+                (l.clone(), Op::add(WGIP, vec![("dst-address-list", l), ("action", "accept".into()), ("comment", c)]), "Guests reach every address in this list on every port before logging in, including addresses added to the list later.")
+            };
+            let c = format!("tik:wg:{key}");
+            for p in [WG, WGIP] {
+                if !matching(r, p, &[".id", "comment"], "comment", &c)?.is_empty() {
+                    return Err(format!("{key} is already in the walled garden"));
+                }
+            }
+            let undo = vec![rm(op.path, "comment", &c)];
+            with(plan(format!("Walled garden: allow {key} before login"), Risk::Medium, vec![op], undo), &[warn, "Only the hotspot's guests are affected; your other networks don't go through the walled garden."])
+        }
+        RemoveWalledGarden { key } => {
+            // the key as tikontrol wrote it (a host, a network or a list name), read back from the comment
+            let key = key.trim().to_string();
+            if wg_host(&key).is_err() && wg_net(&key).is_err() && ros_name(&key).is_err() {
+                return Err("invalid walled-garden entry".into());
+            }
+            let c = format!("tik:wg:{key}");
+            let (mut ops, mut undo) = (vec![], vec![]);
+            for (p, keys) in [(WG, &["dst-host", "action", "disabled", "comment"][..]), (WGIP, &["dst-address", "dst-address-list", "action", "disabled", "comment"][..])] {
+                let found = matching(r, p, keys, "comment", &c)?;
+                if found.is_empty() {
+                    continue;
+                }
+                ops.push(rm(p, "comment", &c));
+                // put back exactly what was there; booleans come back as true/false and are written as yes/no
+                undo.extend(found.iter().map(|row| {
+                    Op::add(p, keys.iter().filter_map(|k| row.get(*k).filter(|v| !v.is_empty()).map(|v| (*k, if v == "true" || v == "false" { crate::apply::yn(v == "true") } else { v.clone() }))).collect())
+                }));
+            }
+            if ops.is_empty() {
+                return Err("only walled-garden entries added by tikontrol can be removed here".into());
+            }
+            with(plan(format!("Walled garden: remove {key}"), Risk::Low, ops, undo), &["Guests must log in again before reaching it."])
         }
     })
 }
@@ -557,5 +751,110 @@ mod tests {
         assert_eq!(p.cli(), [r#"/ip/hotspot/profile/set [find name="tik-guest"] html-directory=hotspot"#, r#"/file/remove [find name="tik-guest-html"]"#]);
         assert_eq!(p.undo_cli().last().unwrap(), r#"/ip/hotspot/profile/set [find name="tik-guest"] html-directory=tik-guest-html"#);
         assert_eq!(p.undo.len(), 3);
+    }
+
+    #[test]
+    fn vouchers_carry_a_quota_and_a_speed_limit() {
+        let mut f = Fake::default();
+        f.answers.insert("/ip/hotspot/user/profile/print".into(), Ok(vec![row(&[("session-timeout", "1d"), ("rate-limit", "5M/20M")])]));
+        let p = ok(json!({"kind": "hotspot-vouchers", "codes": ["ABCDE", "FGHJK"], "uptime": "1d", "quota": "1G", "down": "10M", "up": "2M", "shared_users": 2}), &mut f);
+        assert_eq!(p.cli()[0], "/ip/hotspot/user/profile/add name=tik-voucher-ABCDE shared-users=2 session-timeout=1d rate-limit=2M/10M");
+        assert_eq!(p.cli()[1], "/ip/hotspot/user/add name=ABCDE limit-uptime=1d limit-bytes-total=1073741824 profile=tik-voucher-ABCDE comment=tik:voucher:ABCDE");
+        assert_eq!(p.ops.len(), 3);
+        assert_eq!(p.undo_cli(), [r#"/ip/hotspot/user/remove [find comment="tik:voucher:ABCDE"]"#, r#"/ip/hotspot/user/profile/remove [find name="tik-voucher-ABCDE"]"#]);
+        assert!(p.title.contains("1024 MiB") && p.title.contains("10M/2M"), "{}", p.title);
+        // a quota alone keeps the guest profile
+        let p = ok(json!({"kind": "hotspot-vouchers", "codes": ["ABCDE"], "uptime": "1h", "quota": "500M"}), &mut Fake::default());
+        assert_eq!(p.cli(), ["/ip/hotspot/user/add name=ABCDE limit-uptime=1h limit-bytes-total=524288000 comment=tik:voucher:ABCDE"]);
+        // the batch's profile name is taken: no add whose undo would remove someone else's profile
+        let mut f = Fake::default();
+        f.answers.insert("/ip/hotspot/user/profile/print".into(), Ok(vec![row(&[(".id", "*3"), ("name", "tik-voucher-ABCDE")])]));
+        assert!(compile(&json!({"kind": "hotspot-vouchers", "codes": ["ABCDE"], "uptime": "1d", "down": "10M", "up": "2M"}), &mut f).unwrap().is_err());
+        for bad in [json!({"quota": "1X"}), json!({"quota": "-1G"}), json!({"quota": "100"}), json!({"quota": "1 G"}), json!({"quota": "200T"}), json!({"down": "10M"}), json!({"down": "10M", "up": "fast"}), json!({"down": "10M;", "up": "2M"})] {
+            let mut v = json!({"kind": "hotspot-vouchers", "codes": ["ABCDE"], "uptime": "1d"});
+            v.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
+            assert!(compile(&v, &mut Fake::default()).unwrap().is_err(), "{v}");
+        }
+        assert_eq!(quota_bytes("2048k"), Ok(2 << 20));
+        assert_eq!(quota_bytes("1T"), Ok(1 << 40));
+    }
+
+    #[test]
+    fn removing_a_speed_limited_batch_takes_its_profile() {
+        let mut f = Fake::default();
+        f.answers.insert("/ip/hotspot/user/print".into(), Ok(vec![row(&[("name", "ABCDE"), ("limit-uptime", "1d"), ("limit-bytes-total", "1073741824"), ("profile", "tik-voucher-ABCDE")])]));
+        f.answers.insert("/ip/hotspot/user/profile/print".into(), Ok(vec![row(&[("name", "tik-guest"), ("rate-limit", "5M/20M")]), row(&[("name", "tik-voucher-ABCDE"), ("shared-users", "2"), ("session-timeout", "1d"), ("rate-limit", "2M/10M")])]));
+        let p = ok(json!({"kind": "remove-hotspot-vouchers", "batch": "ABCDE"}), &mut f);
+        assert_eq!(p.cli(), [r#"/ip/hotspot/user/remove [find comment="tik:voucher:ABCDE"]"#, r#"/ip/hotspot/user/profile/remove [find name="tik-voucher-ABCDE"]"#]);
+        assert_eq!(p.undo_cli(), [
+            "/ip/hotspot/user/profile/add name=tik-voucher-ABCDE shared-users=2 session-timeout=1d rate-limit=2M/10M",
+            "/ip/hotspot/user/add name=ABCDE limit-uptime=1d limit-bytes-total=1073741824 profile=tik-voucher-ABCDE comment=tik:voucher:ABCDE",
+        ]);
+        assert_eq!(p.title, "Remove 1 voucher");
+    }
+
+    #[test]
+    fn walled_garden_adds_hosts_and_addresses_with_an_exact_undo() {
+        let p = ok(json!({"kind": "walled-garden", "host": "*.Example.net."}), &mut Fake::default());
+        assert_eq!(p.cli(), ["/ip/hotspot/walled-garden/add dst-host=*.example.net action=allow comment=tik:wg:*.example.net"]);
+        assert_eq!(p.undo_cli(), [r#"/ip/hotspot/walled-garden/remove [find comment="tik:wg:*.example.net"]"#]);
+        let p = ok(json!({"kind": "walled-garden", "address": "198.51.100.0/24"}), &mut Fake::default());
+        assert_eq!(p.cli(), ["/ip/hotspot/walled-garden/ip/add dst-address=198.51.100.0/24 action=accept comment=tik:wg:198.51.100.0/24"]);
+        assert_eq!(p.undo_cli(), [r#"/ip/hotspot/walled-garden/ip/remove [find comment="tik:wg:198.51.100.0/24"]"#]);
+        let p = ok(json!({"kind": "walled-garden", "address": "203.0.113.7"}), &mut Fake::default());
+        assert!(p.cli()[0].contains("dst-address=203.0.113.7/32"));
+        let p = ok(json!({"kind": "walled-garden", "address_list": "pay-sites"}), &mut Fake::default());
+        assert_eq!(p.cli(), ["/ip/hotspot/walled-garden/ip/add dst-address-list=pay-sites action=accept comment=tik:wg:pay-sites"]);
+        for bad in [
+            json!({"kind": "walled-garden"}),
+            json!({"kind": "walled-garden", "host": "example.net", "address": "198.51.100.0/24"}),
+            json!({"kind": "walled-garden", "host": "*"}),
+            json!({"kind": "walled-garden", "host": "*.net"}),
+            json!({"kind": "walled-garden", "host": "exa mple.net"}),
+            json!({"kind": "walled-garden", "host": "example.net\" comment=x"}),
+            json!({"kind": "walled-garden", "host": "http://example.net/"}),
+            json!({"kind": "walled-garden", "address": "0.0.0.0/0"}),
+            json!({"kind": "walled-garden", "address": "10.0.0.0/7"}),
+            json!({"kind": "walled-garden", "address": "198.51.100.1/24"}),
+            json!({"kind": "walled-garden", "address": "198.51.100.0/33"}),
+            json!({"kind": "walled-garden", "address_list": "a;b"}),
+            json!({"kind": "walled-garden", "host": "example.net", "action": "deny"}),
+        ] {
+            assert!(compile(&bad, &mut Fake::default()).unwrap().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn walled_garden_refuses_duplicates_and_hand_made_entries() {
+        let mut f = Fake::default();
+        f.answers.insert("/ip/hotspot/walled-garden/print".into(), Ok(vec![row(&[(".id", "*1"), ("dst-host", "example.net")])]));
+        f.answers.insert("/ip/hotspot/walled-garden/ip/print".into(), Ok(vec![row(&[(".id", "*2"), ("dst-address", "203.0.113.7"), ("comment", "by hand")]), row(&[(".id", "*3"), ("dst-address-list", "pay-sites")])]));
+        assert!(compile(&json!({"kind": "walled-garden", "host": "example.net"}), &mut f).unwrap().is_err(), "same host by hand");
+        assert!(compile(&json!({"kind": "walled-garden", "address": "203.0.113.7/32"}), &mut f).unwrap().is_err(), "a /32 printed without its prefix");
+        assert!(compile(&json!({"kind": "walled-garden", "address_list": "pay-sites"}), &mut f).unwrap().is_err());
+        assert!(compile(&json!({"kind": "walled-garden", "host": "other.example.net"}), &mut f).unwrap().is_ok());
+        // the same key already tagged in the other menu
+        let mut f = Fake::default();
+        f.answers.insert("/ip/hotspot/walled-garden/ip/print".into(), Ok(vec![row(&[("dst-address-list", "example.net"), ("comment", "tik:wg:example.net")])]));
+        assert!(compile(&json!({"kind": "walled-garden", "host": "example.net"}), &mut f).unwrap().is_err());
+        // only tik:wg: entries can be removed
+        let mut f = Fake::default();
+        f.answers.insert("/ip/hotspot/walled-garden/print".into(), Ok(vec![row(&[(".id", "*1"), ("dst-host", "example.net"), ("comment", "by hand")])]));
+        assert!(compile(&json!({"kind": "remove-walled-garden", "key": "example.net"}), &mut f).unwrap().is_err());
+        assert!(compile(&json!({"kind": "remove-walled-garden", "key": "x\"]; /system/reset"}), &mut f).unwrap().is_err());
+    }
+
+    #[test]
+    fn removing_a_walled_garden_entry_puts_it_back_on_undo() {
+        let mut f = Fake::default();
+        f.answers.insert("/ip/hotspot/walled-garden/print".into(), Ok(vec![row(&[("dst-host", "other.example.net"), ("comment", "by hand")])]));
+        f.answers.insert("/ip/hotspot/walled-garden/ip/print".into(), Ok(vec![row(&[("dst-address", "198.51.100.0/24"), ("action", "accept"), ("disabled", "false"), ("comment", "tik:wg:198.51.100.0/24")])]));
+        let p = ok(json!({"kind": "remove-walled-garden", "key": "198.51.100.0/24"}), &mut f);
+        assert_eq!(p.cli(), [r#"/ip/hotspot/walled-garden/ip/remove [find comment="tik:wg:198.51.100.0/24"]"#]);
+        assert_eq!(p.undo_cli(), ["/ip/hotspot/walled-garden/ip/add dst-address=198.51.100.0/24 action=accept disabled=no comment=tik:wg:198.51.100.0/24"]);
+        f.answers.insert("/ip/hotspot/walled-garden/print".into(), Ok(vec![row(&[("dst-host", "*.example.net"), ("action", "allow"), ("comment", "tik:wg:*.example.net")])]));
+        let p = ok(json!({"kind": "remove-walled-garden", "key": "*.example.net"}), &mut f);
+        assert_eq!(p.undo_cli(), ["/ip/hotspot/walled-garden/add dst-host=*.example.net action=allow comment=tik:wg:*.example.net"]);
+        assert!(crate::apply::revert_script("w", &p).is_ok());
     }
 }

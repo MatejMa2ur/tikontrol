@@ -16,6 +16,12 @@ still waiting for a test on real hardware.
   commands-by-hand way stays available.
 
 ### Added
+- **Hotspot › Guest portal: walled garden.** Hosts (`example.net` or `*.example.net`), networks and address lists
+  guests reach before they log in, each added and removed through Safe apply with an exact undo. Entries made by
+  hand are listed but left alone. Web UI only: an assistant over MCP can't propose them. Not yet checked on real hardware.
+- **Hotspot › Vouchers: data quota and speed limit.** A voucher batch can carry a quota (e.g. 1G, download and upload
+  together) and a speed limit per device (e.g. 10M/2M, through the batch's own user profile, removed with the
+  batch). Not yet checked on real hardware.
 - **WiFi › Tuning** (edit an SSID): protected management frames (802.11w), DTIM period (wifi package), group
   rekey interval, multicast to unicast, and a minimum data rate that drops 802.11b (legacy wireless). Only the
   changed settings are sent, each with an exact undo. Not yet checked on real hardware.

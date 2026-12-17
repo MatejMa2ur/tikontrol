@@ -6,6 +6,7 @@
   import Section from '../lib/ui/Section.svelte'
   import Field from '../lib/ui/Field.svelte'
   import Toggle from '../lib/ui/Toggle.svelte'
+  import { wgIntent, wgRows, quotaText, quotaOk, rateOk } from '../lib/walled'
 
   let { tab = 'portal' }: { tab?: string } = $props()
   const list = (v: unknown): any[] => (Array.isArray(v) ? v : [])
@@ -47,13 +48,17 @@
 
   // new vouchers are generated in this browser (crypto.getRandomValues) and shown once for printing, then created as
   // /ip/hotspot/user entries; nothing is kept in the browser. Existing ones are read back from the router (never a password).
-  type V = { code: string; duration: string; uses: number; created: string }
+  type V = { code: string; duration: string; uses: number; quota: string; down: string; up: string; created: string }
   let vouchers = $state<V[]>([])
-  let gen = $state({ count: 10, duration: '1d', uses: 1 })
+  // quota: data per voucher (download + upload); down/up: speed per device through the batch's own user profile
+  let gen = $state({ count: 10, duration: '1d', uses: 1, quota: '', down: '', up: '' })
+  const genWhy = $derived(!quotaOk(gen.quota) ? 'Data quota: a number with k, M, G or T, e.g. 1G.' : !rateOk(gen.down) || !rateOk(gen.up) ? 'Speed: e.g. 10M down and 2M up.' : !gen.down.trim() !== !gen.up.trim() ? 'Give both a download and an upload speed, or neither.' : '')
   const code = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 32]).join('')
   function generate() {
     const created = new Date().toLocaleString()
-    vouchers = [...Array.from({ length: gen.count }, () => ({ code: code(), duration: gen.duration, uses: gen.uses, created })), ...vouchers]
+    const { duration, uses } = gen
+    const [quota, down, up] = [gen.quota.trim(), gen.down.trim(), gen.up.trim()]
+    vouchers = [...Array.from({ length: gen.count }, () => ({ code: code(), duration, uses, quota, down, up, created })), ...vouchers]
   }
   const saved = (() => {
     const by = new Map<string, any[]>()
@@ -61,7 +66,7 @@
       const c = String(u.comment ?? '')
       if (c.startsWith('tik:voucher:')) by.set(c.slice(12), [...(by.get(c.slice(12)) ?? []), u])
     }
-    return [...by].map(([batch, users]) => ({ batch, users: users.map((u) => ({ code: String(u.name), limit: String(u['limit-uptime'] ?? ''), used: (parseUptime(u.uptime) ?? 0) > 0, disabled: !!u.disabled })) }))
+    return [...by].map(([batch, users]) => ({ batch, profile: String(users[0]?.profile ?? ''), users: users.map((u) => ({ code: String(u.name), limit: String(u['limit-uptime'] ?? ''), quota: quotaText(u['limit-bytes-total']), used: (parseUptime(u.uptime) ?? 0) > 0, disabled: !!u.disabled })) }))
   })()
   const savedCount = saved.reduce((n, b) => n + b.users.length, 0)
   const [down, up] = $derived(portal.limit.split('/').map((x) => x.trim()))
@@ -93,6 +98,32 @@
   const uploadPage = () => review('Branded login page', ['/file/add name=tik-guest-html type=directory', '/file/add name=tik-guest-html/login.html contents=…', '/ip/hotspot/profile/set [find name="tik-guest"] html-directory=tik-guest-html'], { kind: 'hotspot-page', title: portal.title, message: portal.text, color: portal.color })
   const defaultPage = () => review("Use RouterOS's default login page", ['/ip/hotspot/profile/set [find name="tik-guest"] html-directory=hotspot', '/file/remove [find name="tik-guest-html"]'], { kind: 'remove-hotspot-page' })
   const batch = (vs: V[]) => vs.filter((v) => v.created === vs[0].created)
+  // a batch's own speed limit lives on its user profile tik-voucher-<batch>; rate-limit is upload/download as the router sees it
+  const speedOf = (profile: string) => {
+    if (!profile.startsWith('tik-voucher-')) return ''
+    const [u, d] = String(list(raw.hotspotUserProfiles).find((p) => p.name === profile)?.['rate-limit'] ?? '').split('/')
+    return u && d ? `${d}/${u}` : ''
+  }
+  const saveBatch = (b: V[]) => {
+    const v = b[0]
+    const lines = b.map((x) => `/ip/hotspot/user/add name=${x.code} limit-uptime=${x.duration}${v.quota ? ` limit-bytes-total=${v.quota}` : ''}${v.down ? ` profile=tik-voucher-${v.code}` : ''} comment=tik:voucher:${v.code}`)
+    if (v.down) lines.unshift(`/ip/hotspot/user/profile/add name=tik-voucher-${v.code} shared-users=${v.uses} rate-limit=${v.up}/${v.down}`)
+    review(`Create ${b.length} vouchers`, lines, { kind: 'hotspot-vouchers', codes: b.map((x) => x.code), uptime: v.duration, shared_users: v.uses, ...(v.quota ? { quota: v.quota } : {}), ...(v.down ? { down: v.down, up: v.up } : {}) })
+  }
+
+  // walled garden: hosts and networks guests reach before logging in. Only tik:wg: entries can be removed here.
+  const garden = wgRows(raw.walledGarden, raw.walledGardenIp)
+  let wgText = $state('')
+  const wgParsed = $derived(wgText.trim() ? wgIntent(wgText) : undefined)
+  const wgErr = $derived(typeof wgParsed === 'string' ? wgParsed : '')
+  const wgTaken = $derived(typeof wgParsed === 'object' && garden.some((g) => g.key === (wgParsed.host ?? wgParsed.address ?? wgParsed.address_list)))
+  function addGarden() {
+    if (typeof wgParsed !== 'object' || wgTaken) return
+    const key = wgParsed.host ?? wgParsed.address ?? wgParsed.address_list ?? ''
+    const line = wgParsed.host ? `/ip/hotspot/walled-garden/add dst-host=${key} action=allow comment=tik:wg:${key}` : `/ip/hotspot/walled-garden/ip/add ${wgParsed.address ? 'dst-address' : 'dst-address-list'}=${key} action=accept comment=tik:wg:${key}`
+    review(`Walled garden: allow ${key}`, [line], wgParsed)
+  }
+  const removeGarden = (g: { key: string; type: string }) => review(`Walled garden: remove ${g.key}`, [`/ip/hotspot/walled-garden${g.type === 'host' ? '' : '/ip'}/remove [find comment="tik:wg:${g.key}"]`], { kind: 'remove-walled-garden', key: g.key })
 </script>
 
 <div class="grid">
@@ -152,26 +183,42 @@
         <div class="muted small c">Preview{useSsid && !ours ? ` · ${portal.ssid}` : ''}</div>
       </div>
     </div>
+    <Section title="Walled garden" desc="Sites and networks guests can reach before they log in, e.g. a payment page or your own website. Everything else waits for the login." ros="/ip/hotspot/walled-garden/print; /ip/hotspot/walled-garden/ip/print">
+      <div class="row wg">
+        <label for="wg-new" class="small">Allow before login</label>
+        <input id="wg-new" type="text" bind:value={wgText} placeholder="example.net, *.example.net, 198.51.100.0/24 or list:name" aria-describedby="wg-err" aria-invalid={!!wgErr || wgTaken} onkeydown={(e) => e.key === 'Enter' && addGarden()} />
+        <button class="btn primary" disabled={typeof wgParsed !== 'object' || wgTaken} onclick={addGarden}><Icon name="plus" size={14} /> Review</button>
+      </div>
+      <div id="wg-err" class="muted small" aria-live="polite">{wgErr || (wgTaken ? 'Already in the walled garden.' : '')}</div>
+      <table><thead><tr><th>Reachable before login</th><th>Type</th><th></th></tr></thead>
+        <tbody>{#each garden as g}<tr class="nohover"><td class="mono">{g.what}{#if g.disabled} <span class="muted small">(disabled)</span>{/if}</td><td class="small">{g.type === 'host' ? 'Host' : g.type === 'list' ? 'Address list' : 'Network'}</td>
+          <td class="r">{#if g.ours}<button class="btn small" onclick={() => removeGarden(g)} aria-label={`Remove ${g.what} from the walled garden`}>Remove</button>{:else}<span class="muted small">made by hand</span>{/if}</td></tr>
+        {:else}<tr class="nohover"><td colspan="3" class="muted">{hotspots.length ? 'Nothing: guests reach only the login page until they log in.' : 'The walled garden is used once a guest portal is set up.'}</td></tr>{/each}</tbody></table>
+    </Section>
   {:else if tab === 'vouchers'}
-    <Section title="Vouchers" desc="Codes for guests: each code is a hotspot login. New codes are generated in this browser and shown once for printing; the router keeps them." ros="/ip/hotspot/user/print proplist=name,profile,limit-uptime,uptime,comment,disabled where comment~&quot;^tik:voucher:&quot;">
+    <Section title="Vouchers" desc="Codes for guests: each code is a hotspot login. New codes are generated in this browser and shown once for printing; the router keeps them." ros="/ip/hotspot/user/print proplist=name,profile,limit-uptime,limit-bytes-total,uptime,comment,disabled where comment~&quot;^tik:voucher:&quot;">
       {#snippet actions()}
         <input type="number" bind:value={gen.count} min="1" max="100" style="width:70px" aria-label="Number of vouchers" />
         <select bind:value={gen.duration} aria-label="Time per voucher"><option>1h</option><option>1d</option><option>7d</option><option>30d</option></select>
-        <button class="btn primary" onclick={generate}><Icon name="plus" size={14} /> Create</button>
+        <input type="text" bind:value={gen.quota} placeholder="Data, e.g. 1G" style="width:100px" aria-label="Data quota per voucher (download and upload together), empty for none" />
+        <input type="text" bind:value={gen.down} placeholder="↓ 10M" style="width:70px" aria-label="Download speed per device, empty for the portal's limit" />
+        <input type="text" bind:value={gen.up} placeholder="↑ 2M" style="width:70px" aria-label="Upload speed per device, empty for the portal's limit" />
+        <button class="btn primary" disabled={!!genWhy} onclick={generate}><Icon name="plus" size={14} /> Create</button>
         <button class="btn" disabled={!vouchers.length} onclick={() => print()}>Print</button>
       {/snippet}
+      <div class="muted small" aria-live="polite">{genWhy}</div>
       {#if vouchers.length}{@const b = batch(vouchers)}
         <div class="vgrid">
           {#each vouchers as v}
-            <div class="voucher"><span class="muted small">Wi-Fi voucher · {v.duration}</span><b class="mono">{v.code}</b><span class="muted tiny">{ssids[0]?.ssid ?? ''} guest</span></div>
+            <div class="voucher"><span class="muted small">Wi-Fi voucher · {v.duration}{v.quota ? ` · ${v.quota}` : ''}{v.down ? ` · ${v.down}/${v.up}` : ''}</span><b class="mono">{v.code}</b><span class="muted tiny">{ssids[0]?.ssid ?? ''} guest</span></div>
           {/each}
         </div>
-        <div class="r"><span class="muted small">Not on the router yet; these codes are gone when you leave this page. </span><button class="btn primary" onclick={() => review(`Create ${b.length} vouchers`, b.map((v) => `/ip/hotspot/user/add name=${v.code} limit-uptime=${v.duration} comment=tik:voucher:${b[0].code}`), { kind: 'hotspot-vouchers', codes: b.map((v) => v.code), uptime: b[0].duration, shared_users: b[0].uses })}>Save latest batch to router</button></div>
+        <div class="r"><span class="muted small">Not on the router yet; these codes are gone when you leave this page. </span><button class="btn primary" onclick={() => saveBatch(b)}>Save latest batch to router</button></div>
       {/if}
       <h3 class="sub">On the router</h3>
       {#each saved as s}{@const used = s.users.filter((u) => u.used).length}
-        <div class="row between small batch"><span>Batch <b class="mono">{s.batch}</b> · {s.users.length} voucher{s.users.length === 1 ? '' : 's'} · {used} used · {s.users[0]?.limit || 'no time limit'}</span>
-          <button class="btn small" onclick={() => review(`Remove batch ${s.batch}`, [`/ip/hotspot/user/remove [find comment="tik:voucher:${s.batch}"]`], { kind: 'remove-hotspot-vouchers', batch: s.batch })} aria-label={`Remove voucher batch ${s.batch}`}>Remove batch</button></div>
+        <div class="row between small batch"><span>Batch <b class="mono">{s.batch}</b> · {s.users.length} voucher{s.users.length === 1 ? '' : 's'} · {used} used · {s.users[0]?.limit || 'no time limit'}{s.users[0]?.quota ? ` · ${s.users[0].quota} data` : ''}{speedOf(s.profile) ? ` · ${speedOf(s.profile)}` : ''}</span>
+          <button class="btn small" onclick={() => review(`Remove batch ${s.batch}`, [`/ip/hotspot/user/remove [find comment="tik:voucher:${s.batch}"]`, ...(s.profile === `tik-voucher-${s.batch}` ? [`/ip/hotspot/user/profile/remove [find name="tik-voucher-${s.batch}"]`] : [])], { kind: 'remove-hotspot-vouchers', batch: s.batch })} aria-label={`Remove voucher batch ${s.batch}`}>Remove batch</button></div>
         <div class="vgrid">
           {#each s.users as u}<div class="voucher" class:used={u.used}><b class="mono">{u.code}</b><span class="muted tiny">{u.used ? 'used' : 'unused'}{u.disabled ? ' · disabled' : ''}</span></div>{/each}
         </div>
@@ -194,6 +241,7 @@
   .two { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 14px; align-items: start; }
   .r { text-align: right; margin-top: 10px; }
   .sub { font-size: 13px; margin: 18px 0 6px; }
+  .wg { gap: 8px; align-items: center; } .wg input { flex: 1; min-width: 0; }
   .batch { margin-top: 10px; padding: 4px 0; gap: 8px; }
   .preview { display: grid; justify-items: center; gap: 8px; position: sticky; top: 62px; }
   .phone { width: 250px; height: 480px; border-radius: 34px; border: 8px solid #222; background: #fff; overflow: hidden; box-shadow: var(--shadow); }

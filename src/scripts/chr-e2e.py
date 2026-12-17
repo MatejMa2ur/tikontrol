@@ -147,6 +147,10 @@ CASES = [
     ({"kind": "client-group", "group": "kids", "members": [{"mac": M1, "ip": "192.168.88.50"}]}, None, "ok"),
     ({"kind": "group-limit", "group": "kids", "down": "20M", "up": "5M"}, {"kind": "remove-group-limit", "group": "kids"}, "ok"),
     ({"kind": "hotspot-vouchers", "codes": ["TEST1234", "TEST5678"], "uptime": "1d"}, {"kind": "remove-hotspot-vouchers", "batch": "TEST1234"}, "ok"),
+    ({"kind": "hotspot-vouchers", "codes": ["QUOTA123"], "uptime": "1d", "quota": "1G", "down": "10M", "up": "2M"}, {"kind": "remove-hotspot-vouchers", "batch": "QUOTA123"}, "ok"),
+    ({"kind": "walled-garden", "host": "*.example.net"}, {"kind": "remove-walled-garden", "key": "*.example.net"}, "ok"),
+    ({"kind": "walled-garden", "address": "198.51.100.0/24"}, {"kind": "remove-walled-garden", "key": "198.51.100.0/24"}, "ok"),
+    ({"kind": "remove-walled-garden", "key": "not-ours.example.net"}, None, "error"),
     ({"kind": "qos-rule", "name": "voip", "protocol": "udp", "ports": "5060-5061", "dscp": 46, "priority": 1}, {"kind": "remove-qos-rule", "name": "voip"}, "ok"),
     # remove-radius is one-shot (the inverse would need the secret): applied directly after Keep
     ({"kind": "radius-server", "address": "192.168.88.5", "secret": "not-a-real-secret", "services": ["hotspot"]}, {"kind": "remove-radius", "address": "192.168.88.5"}, "ok"),
@@ -297,6 +301,7 @@ ROWS = {
     "group-limit": "Speed limit profiles / P19", "remove-group-limit": "Speed limit profiles / P19",
     "guest-hotspot": "P12 Guest portal", "remove-guest-hotspot": "P12 Guest portal", "hotspot-page": "Captive portal (branded page)", "remove-hotspot-page": "Captive portal (branded page)",
     "hotspot-vouchers": "Vouchers", "remove-hotspot-vouchers": "Vouchers",
+    "walled-garden": "Pre-authorization access (walled garden)", "remove-walled-garden": "Pre-authorization access (walled garden)",
     "switch-mode": "Switch mode", "leave-switch-mode": "Switch mode",
     "remove-port-mirror": "Port mirroring", "set-port-mirror": "Port mirroring",
 }
