@@ -7,7 +7,21 @@ use crate::{profile, vpn};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// When the window last drew (seconds since 1970). While it is hidden the worker skips the slow reads (Wi-Fi,
+/// delays) on most ticks and only keeps the VPN and home detection current.
+static SHOWN: AtomicU64 = AtomicU64::new(0);
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Called by the window each time it draws.
+pub fn shown() {
+    SHOWN.store(now(), Ordering::Relaxed);
+}
 
 pub enum Cmd {
     Vpn(bool),
@@ -100,7 +114,9 @@ fn run(shared: Shared, seen: Arc<Mutex<crate::mndp::Seen>>, rx: Receiver<Cmd>, w
     let mut cfg = crate::config::load();
     let (mut last_mac, mut manual) = (None::<String>, false);
     let (mut skip, mut not_home) = (Vec::<PathBuf>::new(), Vec::<String>::new());
+    let mut tick: u64 = 0;
     loop {
+        tick += 1;
         let cmd = match rx.recv_timeout(Duration::from_secs(10)) {
             Ok(c) => Some(c),
             Err(RecvTimeoutError::Timeout) => None,
@@ -108,6 +124,7 @@ fn run(shared: Shared, seen: Arc<Mutex<crate::mndp::Seen>>, rx: Receiver<Cmd>, w
         };
         let note = |s: &str| { if let Ok(mut st) = shared.lock() { st.note = s.to_string(); st.note_ok = true; st.busy = true; } wake(); };
         let mut done = None::<Result<String, String>>;
+        let cmd_seen = cmd.is_some();
         match cmd {
             Some(Cmd::Vpn(up)) => {
                 note(if up { "Connecting…" } else { "Disconnecting…" });
@@ -123,7 +140,7 @@ fn run(shared: Shared, seen: Arc<Mutex<crate::mndp::Seen>>, rx: Receiver<Cmd>, w
                 done = Some(import(&mut cfg, &path, remove, auto, dir.as_deref()));
             }
             Some(Cmd::SetHome) => {
-                done = Some(match net::read().gateway_mac {
+                done = Some(match net::read(false).gateway_mac {
                     Some(m) if net::shared_mac(&m) => Err("This network's router uses a shared address, so it can't be recognised as home.".into()),
                     Some(m) => { cfg.home_gateway_mac = Some(m); let _ = cfg.save(); Ok("This network is home now.".into()) }
                     None => Err("Can't see this network's router.".into()),
@@ -136,7 +153,13 @@ fn run(shared: Shared, seen: Arc<Mutex<crate::mndp::Seen>>, rx: Receiver<Cmd>, w
             }
             None => {}
         }
-        let link = net::read();
+        // everything each tick while the window is open (or something was asked); hidden: Wi-Fi and delays once a minute
+        let full = cmd_seen || now().saturating_sub(SHOWN.load(Ordering::Relaxed)) < 30 || tick % 6 == 1;
+        let before = shared.lock().map(|s| s.clone()).unwrap_or_default();
+        let mut link = net::read(full);
+        if !full && link.gateway == before.link.gateway {
+            link.wifi.clone_from(&before.link.wifi);
+        }
         // a new network makes it automatic again; a moment without a gateway (a full tunnel coming up or going down)
         // isn't a new network
         if link.gateway_mac.is_some() && link.gateway_mac != last_mac {
@@ -163,8 +186,11 @@ fn run(shared: Shared, seen: Arc<Mutex<crate::mndp::Seen>>, rx: Receiver<Cmd>, w
             }
         }
         let ms = |a: Option<std::net::SocketAddr>, refused_ok| a.and_then(|a| net::latency(a, refused_ok)).map(|d| d.as_millis());
-        let router_ms = ms(link.gateway.map(|g| (g, 80).into()), true);
-        let tikontrol_ms = ms(net::url_addr(&cfg.tikontrol_url), false);
+        let (router_ms, tikontrol_ms) = if full {
+            (ms(link.gateway.map(|g| (g, 80).into()), true), ms(net::url_addr(&cfg.tikontrol_url), false))
+        } else {
+            (before.router_ms, before.tikontrol_ms)
+        };
         if let Ok(mut st) = shared.lock() {
             let (note, note_ok) = match done { Some(Ok(n)) => (n, true), Some(Err(e)) => (e, false), None => (st.note.clone(), st.note_ok) };
             *st = State { cfg: cfg.clone(), link, home, home_hint, vpn_up: up, router_ms, tikontrol_ms, note, note_ok, busy: false, offer };

@@ -42,7 +42,7 @@ could run commands, like `PostUp`, is refused) and hands it to the computer's Wi
 | | Where the key ends up | Admin rights |
 |---|---|---|
 | Linux | NetworkManager's store (`nmcli connection import`). The app's temporary copy is deleted at once. | No (the desktop session may connect) |
-| Windows | A tunnel service of WireGuard for Windows, which reads the profile from the app's private folder (`%LOCALAPPDATA%\tikontrol\tunnels`, which only you, SYSTEM and administrators can read). | Yes: connecting and disconnecting show the admin prompt. If you cancel it, the app doesn't ask again until the computer changes network. |
+| Windows | A tunnel service of WireGuard for Windows, which reads the profile from the app's private folder (`%LOCALAPPDATA%\tikontrol\tunnels`, which only you, SYSTEM and administrators can read). | Once: the first connect shows the admin prompt, which installs the tunnel service (started only when asked) and lets your Windows user start and stop it. After that, connecting and disconnecting need no prompt. If you cancel it, the app doesn't ask again until the computer changes network. |
 | macOS | The WireGuard app, which keeps it in the keychain. You confirm the import there once; the app's copy is deleted after two minutes. | No |
 
 The downloaded file is deleted from Downloads after **Use it**, so the key isn't left there. The app's own settings
@@ -58,8 +58,12 @@ The builds aren't signed (that needs paid certificates, and this is a free perso
 
 ## Limits
 
-- Windows asks for admin rights on every connect and disconnect (WireGuard's tunnel service needs them). Planned: one
-  prompt at import that lets you start and stop the tunnel afterwards.
+- Windows asks for admin rights once, at the first connect. The right it grants is narrow: your Windows user may
+  start, stop and query that one tunnel service, nothing else.
+- While the window is hidden, Wi-Fi details and delays are read once a minute instead of every 10 seconds; the VPN
+  and home detection stay current.
+- **Copy report** (bottom of the window) copies versions and states for an issue, without addresses, network or
+  tunnel names, URLs or keys. Read it before you paste it.
 - The app's tunnels are always named `tik-…`, so it never replaces one of your own connections.
 - Wi-Fi details on Windows are read from `netsh`, which only answers in English on English Windows; other languages
   show no details rather than wrong ones. Newer macOS hides the network name unless the app has location access.
