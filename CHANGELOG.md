@@ -7,6 +7,11 @@ still waiting for a test on real hardware.
 
 ## [Unreleased]
 
+- **Routing:** NAT rules section: every `/ip/firewall/nat` rule in order, plus Safe-apply source NAT per network
+  (`source-nat`), 1:1 NAT (`one-to-one-nat`, High risk) and NAT loopback for tikontrol port forwards (`hairpin-nat`,
+  High risk), each removable with `remove-nat`, which puts the rules back where they were.
+- **VPN:** kill switch per VPN client (`vpn-kill-switch`): a blackhole default route in the client's table, so routed
+  devices lose internet while the tunnel is down instead of falling back to the normal connection.
 - **Companion:** the release can sign and notarise the macOS app with a Developer ID, and sign the Windows app
   through SignPath Foundation's free open-source signing, each when its optional secrets are set
   (docs/RELEASING.md, docs/CODE_SIGNING.md); without them the builds stay unsigned as before.

@@ -98,6 +98,9 @@ enum V {
     },
     /// Writes the CA's public certificate to `cert_export_tik-ovpn-ca.crt` again (it was deleted).
     ExportOvpnCa {},
+    /// Kill switch for a `wireguard-client`'s routed devices: a blackhole default route in its table
+    /// (`tik-vpn-<name>`) at a higher distance, so they get no internet instead of falling back to main.
+    VpnKillSwitch { name: String, enabled: bool },
 }
 
 fn yes() -> bool {
@@ -116,7 +119,7 @@ fn default_profile() -> String {
     "default-encryption".into()
 }
 
-const KINDS: &[&str] = &["wireguard-server", "remove-wireguard-peer", "wireguard-peer-enabled", "wireguard-peer-access", "back-to-home", "vpn-server", "wireguard-client", "site-to-site", "vpn-user", "remove-vpn-user", "ovpn-certificates", "ovpn-server-certificate", "export-ovpn-ca"];
+const KINDS: &[&str] = &["wireguard-server", "remove-wireguard-peer", "wireguard-peer-enabled", "wireguard-peer-access", "back-to-home", "vpn-server", "wireguard-client", "site-to-site", "vpn-user", "remove-vpn-user", "ovpn-certificates", "ovpn-server-certificate", "export-ovpn-ca", "vpn-kill-switch"];
 
 pub fn compile(v: &Value, r: &mut dyn Router) -> Option<Result<Plan, String>> {
     let kind = v.get("kind")?.as_str()?;
@@ -216,6 +219,8 @@ fn accept_udp(r: &mut dyn Router, port: &str, c: &str) -> Result<Op, String> {
 }
 
 const SECRETS: &str = "/ppp/secret";
+/// Above any route a user gives the VPN table (RouterOS distances are 1-255), so the tunnel always wins.
+const KILL_DISTANCE: &str = "250";
 const NO_CERT: &str = "the OpenVPN server has no certificate, so it can't accept connections: create the certificates first (VPN, OpenVPN server, Create certificates)";
 
 const CERTS: &str = "/certificate";
@@ -502,7 +507,7 @@ fn build(x: V, r: &mut dyn Router) -> Result<Plan, String> {
             if src.is_empty() {
                 p.warnings.push("No devices are routed through the tunnel yet: add sources to send their traffic through it.".into());
             } else {
-                p.warnings.push(format!("Internet traffic from {} goes through the VPN. If the tunnel is down it falls back to your normal connection (no kill switch), and DNS still uses the router.", src.join(", ")));
+                p.warnings.push(format!("Internet traffic from {} goes through the VPN. If the tunnel is down it falls back to your normal connection unless you turn on its kill switch, and DNS still uses the router.", src.join(", ")));
             }
             if priv_key.is_none() {
                 p.warnings.push("The router generates its own key: register its public key (shown after the change) with the provider.".into());
@@ -535,6 +540,47 @@ fn build(x: V, r: &mut dyn Router) -> Result<Plan, String> {
             p.warnings.push(format!("High risk: changes the input firewall (UDP {lp} open to the internet) and adds routes. A remote subnet that overlaps your LAN makes it unreachable until it reverts."));
             p.warnings.push("The other side needs this router's public key (shown after the change) and the same tunnel subnet.".into());
             Ok(p)
+        }
+        V::VpnKillSwitch { name, enabled } => {
+            let n = ifname(&name)?;
+            let (c, table, ks) = (format!("tik:vpnc:{n}"), format!("tik-vpn-{n}"), format!("tik:killsw:{n}"));
+            let ours = r.run(&Cmd::new("/interface/wireguard/print").proplist(&["name", "comment"]).query("comment", &c))?;
+            if !ours.iter().any(|x| x.get("name") == Some(&n) && x.get("comment") == Some(&c)) {
+                return Err("only VPN clients created by tikontrol get a kill switch".into());
+            }
+            let tables = r.run(&Cmd::new("/routing/table/print").proplist(&["name"]).query("name", &table))?;
+            if !tables.iter().any(|x| x.get("name") == Some(&table)) {
+                return Err(format!("{n} routes no devices (no table {table}): add sources first"));
+            }
+            let keys = ["dst-address", "blackhole", "routing-table", "distance", "disabled"];
+            let mut props = keys.to_vec();
+            props.push("comment");
+            let rows: Vec<Row> = r.run(&Cmd::new("/ip/route/print").proplist(&props).query("comment", &ks))?.into_iter().filter(|x| x.get("comment") == Some(&ks)).collect();
+            if enabled {
+                if !rows.is_empty() {
+                    return Err(format!("{n} already has a kill switch"));
+                }
+                let add = Op::add("/ip/route", vec![("dst-address", "0.0.0.0/0".into()), ("blackhole", "yes".into()), ("routing-table", table.clone()), ("distance", KILL_DISTANCE.into()), ("comment", ks.clone())]);
+                let mut p = plan(format!("Kill switch for VPN client {n}"), Risk::Medium, vec![add], vec![rm("/ip/route", &ks)]);
+                p.warnings.push(format!("Devices routed through {n} lose internet whenever the tunnel is down (disabled, or its route gone) instead of using your normal connection. The rest of the network isn't affected."));
+                p.warnings.push("WireGuard has no link state: a tunnel whose provider stops answering still looks up, and its traffic is dropped either way.".into());
+                Ok(p)
+            } else {
+                if rows.is_empty() {
+                    return Err(format!("{n} has no kill switch"));
+                }
+                let undo = rows
+                    .iter()
+                    .map(|x| {
+                        let mut a: Vec<(&'static str, String)> = keys.iter().filter_map(|k| x.get(*k).filter(|v| !v.is_empty()).map(|v| (*k, if matches!(*k, "blackhole" | "disabled") { yn(is_true(v)) } else { v.clone() }))).collect();
+                        a.push(("comment", ks.clone()));
+                        Op::add("/ip/route", a)
+                    })
+                    .collect();
+                let mut p = plan(format!("Turn off the kill switch for VPN client {n}"), Risk::Medium, vec![rm("/ip/route", &ks)], undo);
+                p.warnings.push(format!("If {n} goes down, devices routed through it use your normal connection again, without the VPN."));
+                Ok(p)
+            }
         }
         V::OvpnCertificates { common_name: cn, ca_common_name, key_size, days_valid } => {
             let cn = common_name(&cn)?;
@@ -853,6 +899,29 @@ mod tests {
         assert!(!revert_script("c", &p).unwrap().contains(K2));
         assert!(p.cli().last().unwrap().starts_with("/routing/rule/add src-address=192.168.88.50/32 action=lookup table=tik-vpn-vpn1"));
         assert_eq!(p.undo.len(), 7);
+    }
+
+    #[test]
+    fn kill_switch_blackholes_the_client_table_and_restores_exactly() {
+        let mut f = Fake::default();
+        assert!(compile_value(&json!({"kind": "vpn-kill-switch", "name": "vpn1", "enabled": true}), &mut f).unwrap_err().contains("created by tikontrol"));
+        f.answers.insert("/interface/wireguard/print".into(), Ok(vec![row(&[("name", "vpn1"), ("comment", "tik:vpnc:vpn1")])]));
+        assert!(compile_value(&json!({"kind": "vpn-kill-switch", "name": "vpn1", "enabled": true}), &mut f).unwrap_err().contains("no table"));
+        f.answers.insert("/routing/table/print".into(), Ok(vec![row(&[("name", "tik-vpn-vpn1")])]));
+        let p = compile_value(&json!({"kind": "vpn-kill-switch", "name": "vpn1", "enabled": true}), &mut f).unwrap();
+        assert_eq!(p.cli(), ["/ip/route/add dst-address=0.0.0.0/0 blackhole=yes routing-table=tik-vpn-vpn1 distance=250 comment=tik:killsw:vpn1"]);
+        assert_eq!(p.undo_cli(), [r#"/ip/route/remove [find comment="tik:killsw:vpn1"]"#]);
+        assert!(compile_value(&json!({"kind": "vpn-kill-switch", "name": "vpn1", "enabled": false}), &mut f).unwrap_err().contains("no kill switch"));
+        // Fake ignores queries: other routes in the table must not count as the kill switch
+        f.answers.insert("/ip/route/print".into(), Ok(vec![
+            row(&[("dst-address", "0.0.0.0/0"), ("gateway", "vpn1"), ("routing-table", "tik-vpn-vpn1"), ("comment", "tik:vpnc:vpn1")]),
+            row(&[("dst-address", "0.0.0.0/0"), ("blackhole", "true"), ("routing-table", "tik-vpn-vpn1"), ("distance", "250"), ("disabled", "false"), ("comment", "tik:killsw:vpn1")]),
+        ]));
+        assert!(compile_value(&json!({"kind": "vpn-kill-switch", "name": "vpn1", "enabled": true}), &mut f).unwrap_err().contains("already"));
+        let p = compile_value(&json!({"kind": "vpn-kill-switch", "name": "vpn1", "enabled": false}), &mut f).unwrap();
+        assert_eq!(p.cli(), [r#"/ip/route/remove [find comment="tik:killsw:vpn1"]"#]);
+        assert_eq!(p.undo_cli(), ["/ip/route/add dst-address=0.0.0.0/0 blackhole=yes routing-table=tik-vpn-vpn1 distance=250 disabled=no comment=tik:killsw:vpn1"]);
+        assert!(compile_value(&json!({"kind": "vpn-kill-switch", "name": "vpn 1", "enabled": true}), &mut f).is_err());
     }
 
     #[test]

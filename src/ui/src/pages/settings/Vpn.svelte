@@ -178,6 +178,9 @@
   const bthUsers: any[] = raw.bthUsers ?? []
   const peerOf = (n: string) => peers.find((p) => p.interface === n)
   const sourcesOf = (n: string) => rules.filter((r) => r.comment === `tik:vpnc:${n}` && r.table === `tik-vpn-${n}`).map((r) => r['src-address'])
+  // kill switch: a blackhole default in the client's table (server: vpn.rs `vpn-kill-switch`)
+  const killOn = (n: string) => (raw.routes ?? []).some((r: any) => r?.comment === `tik:killsw:${n}`)
+  const kill = (n: string, on: boolean) => review(`${on ? 'Kill switch for' : 'Turn off the kill switch for'} ${n}`, [on ? `/ip/route/add dst-address=0.0.0.0/0 blackhole=yes routing-table=tik-vpn-${n} distance=250 comment=tik:killsw:${n}` : `/ip/route/remove [find comment="tik:killsw:${n}"]`], { kind: 'vpn-kill-switch', name: n, enabled: on })
   const lans = [...new Set<string>((raw.dhcpNetworks ?? []).map((n: any) => n.address as string).filter(Boolean))]
   const splitEp = (s: string): [string, number] => { const [h, p] = s.trim().split(':'); return [h ?? '', +(p || 51820)] }
 
@@ -301,8 +304,10 @@
 
 <Section title="VPN client" desc="WireGuard tunnel to a VPN provider. Pick which devices or networks go through it (policy-based routing); the rest keeps your normal connection." ros="/interface/wireguard/print proplist=name,listen-port,mtu,running,disabled,comment,public-key; /routing/rule/print">
   {#if vpnClients.length}
-    <table><thead><tr><th>Tunnel</th><th>Provider</th><th>Routed through it</th><th>State</th></tr></thead>
-      <tbody>{#each vpnClients as v}{@const p = peerOf(v.name)}<tr class="nohover"><td><b>{v.name}</b>{#if v['public-key']}<div class="mono tiny muted">{v['public-key']}</div>{/if}</td><td class="mono small">{p ? `${p['endpoint-address']}:${p['endpoint-port']}` : '—'}</td><td class="mono small">{sourcesOf(v.name).join(', ') || 'nothing'}</td><td><span class="pill" class:ok={v.running}>{v.running ? 'Up' : 'Down'}</span>{#if p?.['last-handshake']} <span class="muted small">{p['last-handshake']}</span>{/if}</td></tr>{/each}</tbody></table>
+    <table><thead><tr><th>Tunnel</th><th>Provider</th><th>Routed through it</th><th>State</th><th><span title="Devices routed through the tunnel get no internet while it is down, instead of using your normal connection">Kill switch</span></th></tr></thead>
+      <tbody>{#each vpnClients as v}{@const p = peerOf(v.name)}<tr class="nohover"><td><b>{v.name}</b>{#if v['public-key']}<div class="mono tiny muted">{v['public-key']}</div>{/if}</td><td class="mono small">{p ? `${p['endpoint-address']}:${p['endpoint-port']}` : '—'}</td><td class="mono small">{sourcesOf(v.name).join(', ') || 'nothing'}</td><td><span class="pill" class:ok={v.running}>{v.running ? 'Up' : 'Down'}</span>{#if p?.['last-handshake']} <span class="muted small">{p['last-handshake']}</span>{/if}</td>
+        <td>{#if sourcesOf(v.name).length}{@const on = killOn(v.name)}<span class="pill" class:ok={on}>{on ? 'On' : 'Off'}</span> <button class="btn small" aria-label="{on ? 'Turn off' : 'Turn on'} the kill switch for {v.name}" onclick={() => kill(v.name, !on)}>{on ? 'Turn off' : 'Turn on'}</button>{:else}<span class="muted small">—</span>{/if}</td></tr>{/each}</tbody></table>
+    <p class="muted small">Kill switch: devices routed through a tunnel lose internet while it is down, instead of quietly using your normal connection.</p>
   {/if}
   <Field label="Name"><input type="text" bind:value={client.name} aria-label="Tunnel name" /></Field>
   <Field label="Tunnel address" help="From the provider's config, e.g. 10.2.0.2/32"><input type="text" bind:value={client.address} aria-label="Tunnel address" /></Field>

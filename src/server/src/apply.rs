@@ -545,6 +545,7 @@ pub const AREAS: &[Area] = &[
     crate::intents::ports::compile,
     crate::intents::vpn::compile,
     crate::intents::routing::compile,
+    crate::intents::nat::compile,
     crate::intents::dns::compile,
     crate::intents::users::compile,
     crate::intents::cmr::compile,
