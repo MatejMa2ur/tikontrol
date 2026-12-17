@@ -12,7 +12,8 @@ permissions:
 
 jobs:
   companion:
-    # unsigned builds: Windows SmartScreen and macOS Gatekeeper ask once (docs/COMPANION.md says how)
+    # Windows is unsigned (SmartScreen asks once). macOS is signed and notarised when the optional MACOS_* and
+    # NOTARY_* secrets exist (docs/RELEASING.md), else unsigned and Gatekeeper asks once (docs/COMPANION.md).
     strategy:
       matrix:
         include:
@@ -59,10 +60,55 @@ jobs:
                 '<key>LSMinimumSystemVersion</key><string>11.0</string>' \
                 '<key>LSUIElement</key><true/>' \
                 '<key>NSLocationUsageDescription</key><string>macOS shows the Wi-Fi name only to apps with location access. It stays on this computer.</string>' \
-                '</dict></plist>' > "$a/Info.plist"
-              (cd pkg && zip -qry ../$FILE .) ;;
+                '</dict></plist>' > "$a/Info.plist" ;;  # signed and zipped by the next two steps
             *) cp $b/tikontrol-companion pkg/ && tar -C pkg -czf $FILE . ;;
           esac
+      - name: Sign and notarise (macOS, when the secrets exist)
+        # Secrets reach only this step, as env vars written to files under RUNNER_TEMP, never as arguments or output.
+        if: runner.os == 'macOS'
+        env:
+          CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+        run: |
+          set -eu
+          if [ -z "$CERT_P12" ] || [ -z "$CERT_PASSWORD" ] || [ -z "$NOTARY_KEY_P8" ] || [ -z "$NOTARY_KEY_ID" ] || [ -z "$NOTARY_ISSUER" ]; then
+            echo "::notice::No signing secrets: the macOS companion stays unsigned"
+            exit 0
+          fi
+          app="pkg/tikontrol companion.app"
+          kc="$RUNNER_TEMP/sign.keychain-db" kcpw=$(openssl rand -hex 24)
+          printf '%s' "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          printf '%s' "$NOTARY_KEY_P8" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+          security create-keychain -p "$kcpw" "$kc"
+          security set-keychain-settings -lut 900 "$kc"
+          security unlock-keychain -p "$kcpw" "$kc"
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpw" "$kc" > /dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/cert.p12"
+          id=$(security find-identity -v -p codesigning "$kc" | awk '/Developer ID Application/ { print $2; exit }')
+          [ -n "$id" ] || { echo "::error::MACOS_CERT_P12 holds no Developer ID Application certificate"; exit 1; }
+          # hardened runtime and a secure timestamp: both are required for notarisation
+          codesign --force --options runtime --timestamp --sign "$id" --keychain "$kc" "$app"
+          codesign --verify --strict --verbose=2 "$app"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notarise.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarise.zip" --key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" --wait --timeout 20m
+          xcrun stapler staple "$app"
+          spctl --assess --type execute --verbose=2 "$app"
+      - name: Remove the signing keychain
+        if: always() && runner.os == 'macOS'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/sign.keychain-db" 2> /dev/null || true
+          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/notarise.zip"
+      - name: Zip (macOS)
+        if: runner.os == 'macOS'
+        env:
+          FILE: ${{ matrix.file }}
+        # ditto keeps the signature and the stapled ticket intact
+        run: ditto -c -k --sequesterRsrc pkg "$FILE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.file }}
