@@ -310,6 +310,21 @@ fn readd(path: &'static str, keys: &[&'static str], rows: &[Row]) -> Vec<Op> {
     rows.iter().map(|row| Op::add(path, keys.iter().filter_map(|k| row.get(*k).filter(|v| !v.is_empty()).map(|v| (*k, if BOOL_KEYS.contains(k) { yn(is_true(v)) } else { v.clone() }))).collect())).collect()
 }
 
+/// The legacy security profiles of `ifs` (each once, validated), with the other interfaces that use the same profile.
+fn legacy_profiles(r: &mut dyn Router, ifs: &[String]) -> Result<Vec<(String, Vec<String>)>, String> {
+    let all = r.run(&Cmd::new("/interface/wireless/print").proplist(&["name", "security-profile"]))?;
+    let mut out: Vec<(String, Vec<String>)> = vec![];
+    for i in ifs {
+        let p = all.iter().find(|x| x.get("name") == Some(i)).and_then(|x| x.get("security-profile")).cloned().ok_or_else(|| format!("no Wi-Fi interface {i}"))?;
+        if out.iter().any(|(q, _)| *q == p) {
+            continue;
+        }
+        let others = all.iter().filter(|x| x.get("security-profile") == Some(&p)).filter_map(|x| x.get("name").cloned()).filter(|n| !ifs.contains(n)).collect();
+        out.push((ifname(&p)?, others));
+    }
+    Ok(out)
+}
+
 fn first_id(r: &mut dyn Router, path: &str) -> Result<Option<String>, String> {
     Ok(r.run(&Cmd::new(&format!("{path}/print")).proplist(&[".id"]))?.first().and_then(|x| x.get(".id").cloned()))
 }
@@ -428,17 +443,11 @@ fn build(w: W, r: &mut dyn Router) -> Result<Plan, String> {
                 warnings.push("The limit applies to each client on this SSID, not to the SSID as a whole.".into());
             }
             if pkg == Pkg::Wireless && (auth.is_some() || pass.is_some()) {
-                // legacy: security lives in the interface's security profile
-                let mut profiles: Vec<String> = vec![];
-                for i in &ifs {
-                    let rows = r.run(&Cmd::new("/interface/wireless/print").proplist(&["security-profile"]).query("name", i))?;
-                    let p = rows.first().and_then(|x| x.get("security-profile")).cloned().ok_or_else(|| format!("no Wi-Fi interface {i}"))?;
-                    if !profiles.contains(&p) {
-                        profiles.push(p);
+                // legacy: security lives in the interface's security profile, which other interfaces may share
+                for (p, others) in legacy_profiles(r, &ifs)? {
+                    if !others.is_empty() {
+                        warnings.push(format!("The security profile \"{p}\" is shared: the security type and password also change on {}, and its clients disconnect too.", others.join(", ")));
                     }
-                }
-                for p in &profiles {
-                    let p = ifname(p)?;
                     let mut f: Vec<(&'static str, Option<String>)> = vec![("mode", Some("dynamic-keys".into()))];
                     if let Some(a) = auth {
                         f.push(("authentication-types", Some(a.into())));
@@ -450,9 +459,6 @@ fn build(w: W, r: &mut dyn Router) -> Result<Plan, String> {
                     let (o, u) = set_fields(r, "/interface/wireless/security-profiles", &p, f)?;
                     ops.extend(o);
                     undo.splice(0..0, u);
-                    if p == "default" {
-                        warnings.push("The security profile \"default\" may be shared with other interfaces: they change too.".into());
-                    }
                 }
             }
             let risk = if pass.is_some() || auth.is_some() { Risk::High } else if name.is_some() || vlan.is_some() || !off.is_empty() { Risk::Medium } else { Risk::Low };
@@ -845,18 +851,7 @@ fn build(w: W, r: &mut dyn Router) -> Result<Plan, String> {
             }
             if pkg == Pkg::Wireless && (pmf.is_some() || rekey.is_some()) {
                 // legacy: PMF and the group key live in the interface's security profile
-                let all = r.run(&Cmd::new("/interface/wireless/print").proplist(&["name", "security-profile"]))?;
-                let profile_of = |i: &str| all.iter().find(|x| x.get("name").is_some_and(|n| n == i)).and_then(|x| x.get("security-profile")).cloned();
-                let mut profiles: Vec<String> = vec![];
-                for i in &ifs {
-                    let p = profile_of(i).ok_or_else(|| format!("no Wi-Fi interface {i}"))?;
-                    if !profiles.contains(&p) {
-                        profiles.push(p);
-                    }
-                }
-                for p in &profiles {
-                    let p = ifname(p)?;
-                    let others: Vec<String> = all.iter().filter(|x| x.get("security-profile") == Some(&p)).filter_map(|x| x.get("name").cloned()).filter(|n| !ifs.contains(n)).collect();
+                for (p, others) in legacy_profiles(r, &ifs)? {
                     if !others.is_empty() {
                         shared = true;
                         warnings.push(format!("The security profile \"{p}\" is shared: PMF and the rekey interval also change on {}, and its clients reconnect too.", others.join(", ")));
@@ -1507,9 +1502,10 @@ mod tests {
     #[test]
     fn passphrase_is_never_shown_or_restored() {
         let mut f = Fake::default();
-        f.answers.insert("/interface/wireless/print".into(), Ok(vec![row(&[("security-profile", "default")])]));
+        f.answers.insert("/interface/wireless/print".into(), Ok(vec![row(&[("name", "wlan1"), ("security-profile", "default")]), row(&[("name", "wlan2"), ("security-profile", "default")])]));
         f.answers.insert("/interface/wireless/security-profiles/print".into(), Ok(vec![row(&[("mode", "dynamic-keys"), ("authentication-types", "wpa2-psk")])]));
         let p = go(json!({"kind": "wifi-network", "interfaces": ["wlan1", "wlan2"], "security": "wpa2-wpa3", "passphrase": "correct horse battery"}), &mut f).unwrap();
+        assert!(!p.warnings.iter().any(|w| w.contains("is shared")), "only the requested interfaces use it");
         assert_eq!(p.risk, Risk::High);
         assert!(p.warnings[0].contains("can't be restored"));
         assert!(p.revertible);
@@ -1523,6 +1519,19 @@ mod tests {
         assert!(p.ops.iter().any(|o| o.args.iter().any(|(_, v)| v == "correct horse battery")));
         // one shared profile is set once
         assert_eq!(p.ops.iter().filter(|o| o.path.ends_with("security-profiles")).count(), 1);
+    }
+
+    #[test]
+    fn legacy_security_change_names_other_interfaces_on_a_shared_profile() {
+        let mut f = Fake::default();
+        f.answers.insert("/interface/wireless/print".into(), Ok(vec![row(&[("name", "wlan1"), ("security-profile", "home")]), row(&[("name", "wlan2"), ("security-profile", "home")]), row(&[("name", "wlan3"), ("security-profile", "home")]), row(&[("name", "wlan4"), ("security-profile", "other")])]));
+        f.answers.insert("/interface/wireless/security-profiles/print".into(), Ok(vec![row(&[("mode", "dynamic-keys"), ("authentication-types", "wpa-psk,wpa2-psk")])]));
+        let p = go(json!({"kind": "wifi-network", "interfaces": ["wlan1"], "security": "wpa2"}), &mut f).unwrap();
+        assert_eq!(p.risk, Risk::High);
+        let w: Vec<&String> = p.warnings.iter().filter(|w| w.contains("is shared")).collect();
+        assert_eq!(w.len(), 1, "{:?}", p.warnings);
+        assert!(w[0].contains("\"home\"") && w[0].contains("wlan2, wlan3") && !w[0].contains("wlan4"));
+        assert!(go(json!({"kind": "wifi-network", "interfaces": ["wlan9"], "security": "wpa2"}), &mut f).unwrap_err().contains("no Wi-Fi interface wlan9"));
     }
 
     #[test]

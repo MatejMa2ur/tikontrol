@@ -14,7 +14,8 @@
 
   const legacy = hw.wifiPackage !== 'wifi'
   // WiFi Doctor (lib/wifidoctor.ts): config mistakes with a Safe-apply fix where one exists
-  const doctor = wifiDoctor(raw)
+  // pages re-mount after a new snapshot loads (App.svelte), so this follows applied fixes
+  const doctor = $derived(wifiDoctor(raw))
   const pkg = legacy ? 'wireless' : 'wifi'
   const NEW_PKG = `Needs the new wifi package (hAP ax/be). Not available on ${router.board ?? 'this router'}`
 
@@ -286,7 +287,7 @@
         <Field label="Minimum signal" help="Disconnects clients weaker than this, so they move to a closer access point or another band. Off lets every client stay">
           {#each edit.ifaces as ifn}
             <span class="row sig"><label class="small" for="sig-{ifn}">{ifn}</label>
-              <select id="sig-{ifn}" aria-label="Minimum signal on {ifn}" bind:value={sigEd[ifn]}><option value="">Off</option>{#each sigOpts(ifn) as d}<option value={String(d)}>{d} dBm</option>{/each}</select>
+              <select id="sig-{ifn}" bind:value={sigEd[ifn]}><option value="">Off</option>{#each sigOpts(ifn) as d}<option value={String(d)}>{d} dBm</option>{/each}</select>
               {#if sigIntent(ifn)}<button class="btn small" aria-label="Review minimum signal on {ifn}" onclick={() => reviewSig(ifn)}>Review</button>{/if}</span>
           {/each}
         </Field>

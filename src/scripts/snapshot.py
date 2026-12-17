@@ -20,7 +20,7 @@ Q = {
     "wanTraffic": "[/interface/monitor-traffic ether1 once as-value]",
     "interfaces": "[/interface/print as-value proplist=name,type,running,disabled,rx-byte,tx-byte,comment,mac-address]",
     "ethernet": "[/interface/ethernet/print as-value proplist=name,running,disabled,default-name,mtu,l2mtu,max-l2mtu,rx-flow-control,tx-flow-control]",
-    "wifi": "[/interface/wireless/print as-value proplist=name,ssid,band,frequency,channel-width,running,disabled,mode,master-interface,security-profile,hide-ssid,default-forwarding,default-ap-tx-limit,default-client-tx-limit,comment]",
+    "wifi": "[/interface/wireless/print as-value proplist=name,ssid,band,frequency,channel-width,running,disabled,mode,master-interface,security-profile,hide-ssid,default-forwarding,default-ap-tx-limit,default-client-tx-limit,multicast-helper,rate-set,basic-rates-b,supported-rates-b,basic-rates-a/g,supported-rates-a/g,comment]",
     "stations": "[/interface/wireless/registration-table/print as-value proplist=interface,mac-address,signal-strength,tx-rate,rx-rate,uptime,bytes,last-ip]",
     "leases": "[/ip/dhcp-server/lease/print as-value proplist=address,mac-address,host-name,comment,status,dynamic,last-seen,class-id]",
     "arp": "[/ip/arp/print as-value proplist=address,mac-address,interface,status]",

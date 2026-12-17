@@ -12,10 +12,10 @@ const on = (v: unknown) => v === true || v === 'true' || v === 'yes'
 const str = (v: unknown) => (v == null ? '' : String(v))
 
 export type Finding = Insight & { id: string }
-type Pkg = 'wireless' | 'wifi'
+export type Pkg = 'wireless' | 'wifi'
 type Radio = {
   name: string; ssid: string; band: string; master: string; width: string
-  freq?: number; dfs: boolean; auth?: string[]; pmf: string; isolated: boolean
+  freq?: number; auto: boolean; dfs: boolean; auth?: string[]; pmf: string; isolated: boolean
   rateSet: string; bRates: string[]
 }
 
@@ -47,7 +47,7 @@ function rowsOf(raw: any): { pkg: Pkg; rows: Radio[] } {
       const freq = ch.freq ?? fixedFreq(w.frequency)
       rows.push({
         name: w.name, ssid: str(w.ssid), band, master, width: str(w['channel-width']),
-        freq, dfs: !!ch.dfs || (!!freq && freq >= 5260 && freq <= 5720),
+        freq, auto: fixedFreq(w.frequency) === undefined, dfs: !!ch.dfs || (!!freq && freq >= 5260 && freq <= 5720),
         auth: p ? (p.mode === 'none' ? [] : list(p['authentication-types'])) : undefined,
         pmf: str(p?.['management-protection']), isolated: w['default-forwarding'] === false || w['default-forwarding'] === 'false',
         rateSet: str(w['rate-set']), bRates: list(w['supported-rates-b']),
@@ -56,7 +56,7 @@ function rowsOf(raw: any): { pkg: Pkg; rows: Radio[] } {
       const freq = ch.freq ?? fixedFreq(w['channel.frequency'])
       rows.push({
         name: w.name, ssid: str(w['configuration.ssid']), band, master, width: str(w['channel.width']),
-        freq, dfs: !!ch.dfs || (!!freq && freq >= 5260 && freq <= 5720),
+        freq, auto: fixedFreq(w['channel.frequency']) === undefined, dfs: !!ch.dfs || (!!freq && freq >= 5260 && freq <= 5720),
         auth: Array.isArray(w['security.authentication-types']) ? w['security.authentication-types'] : undefined,
         pmf: str(w['security.management-protection']), isolated: on(w['datapath.client-isolation']),
         rateSet: '', bRates: [],
@@ -70,6 +70,16 @@ const is24 = (r: Radio) => r.band.startsWith('2')
 const is5 = (r: Radio) => r.band.startsWith('5')
 const names = (rs: Radio[]) => rs.map((r) => r.name).join(', ')
 const LEVEL = { bad: 0, warn: 1, info: 2, ok: 3 } as const
+const PINS = ' The radio picks its channel automatically now: this fix sets a fixed channel instead.'
+const REJOIN = ' Every client on this SSID disconnects and joins again.'
+
+/** A channel width valid with channel 36 as the control channel, from the current one (undefined when unknown). */
+export function widthAt36(pkg: Pkg, width: string): string | undefined {
+  if (!width) return undefined
+  if (/80|160|320/.test(width)) return pkg === 'wifi' ? '20/40/80mhz' : '20/40/80mhz-Ceee'
+  if (/40/.test(width)) return pkg === 'wifi' ? '20/40mhz' : '20/40mhz-Ce'
+  return '20mhz'
+}
 
 /** Everything WiFi Doctor finds, worst first. Empty when the router has no Wi-Fi or nothing is wrong. */
 export function wifiDoctor(raw: any): Finding[] {
@@ -92,8 +102,8 @@ export function wifiDoctor(raw: any): Finding[] {
       const best = [1, 6, 11].reduce((a, b) => (Math.abs(b - ch) < Math.abs(a - ch) ? b : a))
       add({
         id: `overlap24:${r.name}`, level: 'warn', title: `${r.name} is on 2.4 GHz channel ${ch}`,
-        detail: `Only channels 1, 6 and 11 don't overlap each other. Channel ${ch} overlaps networks on both sides of it, which costs speed for everyone. Channel ${best} is the closest clean one.`,
-        fix: { label: `Use channel ${best}`, title: `Move ${r.name} to channel ${best}`, intent: { kind: 'wifi-radio', package: pkg, interface: r.name, frequency: String(2407 + 5 * best) } },
+        detail: `Only channels 1, 6 and 11 don't overlap each other. Channel ${ch} overlaps networks on both sides of it, which costs speed for everyone. Channel ${best} is the closest clean one${/40/.test(r.width) ? ', at 20 MHz' : ''}.${r.auto ? PINS : ''}`,
+        fix: { label: `Use channel ${best}`, title: `Move ${r.name} to channel ${best}`, intent: { kind: 'wifi-radio', package: pkg, interface: r.name, frequency: String(2407 + 5 * best), ...(/40/.test(r.width) ? { width: '20mhz' } : {}) } },
       })
     }
   }
@@ -105,14 +115,16 @@ export function wifiDoctor(raw: any): Finding[] {
       detail: d === 0 ? 'Both radios are on the same channel, so they take turns instead of sending at the same time.' : 'The two radios are on overlapping channels and disturb each other. Put them on different channels out of 1, 6 and 11.',
     })
   }
+  // a virtual AP is on its master's channel
+  const onDfs = (x: Radio) => (x.master ? !!rows.find((m) => m.name === x.master)?.dfs : x.dfs)
   for (const r of phys.filter((x) => is5(x) && x.dfs)) {
     const mine = rows.filter((x) => x.name === r.name || x.master === r.name).map((x) => x.ssid).filter(Boolean)
-    const fallback = mine.length > 0 && mine.every((s) => rows.some((x) => x.ssid === s && !x.dfs && x.name !== r.name && x.master !== r.name))
+    const fallback = mine.length > 0 && mine.every((s) => rows.some((x) => x.ssid === s && !onDfs(x) && x.name !== r.name && x.master !== r.name))
     const chan = r.freq ? ` ${(r.freq - 5000) / 5}` : ''
-    const width = /160/.test(r.width) ? (pkg === 'wifi' ? '20/40/80mhz' : '20/40/80mhz-XXXX') : undefined
+    const width = widthAt36(pkg, r.width)
     add({
       id: `dfs:${r.name}`, level: fallback ? 'info' : 'warn', title: `${r.name} is on DFS channel${chan}`,
-      detail: `On DFS channels the router must leave as soon as it hears radar, which drops every client, and then listen for at least a minute before sending again.${fallback ? ' Your other band keeps the same SSID up meanwhile.' : ' No other band carries the same SSID, so these clients lose Wi-Fi for that minute.'} Channel 36 is never DFS (fixed channel, 80 MHz at most).`,
+      detail: `On DFS channels the router must leave as soon as it hears radar, which drops every client, and then listen for at least a minute before sending again.${fallback ? ' Your other band keeps the same SSID up meanwhile.' : ' No other band carries the same SSID, so these clients lose Wi-Fi for that minute.'} Channel 36 is never DFS (fixed channel, 80 MHz at most).${r.auto ? PINS : ''}`,
       fix: { label: 'Use channel 36', title: `Move ${r.name} to channel 36`, intent: { kind: 'wifi-radio', package: pkg, interface: r.name, frequency: '5180', ...(width ? { width } : {}) } },
     })
   }
@@ -131,22 +143,25 @@ export function wifiDoctor(raw: any): Finding[] {
     const known = g.filter((r) => r.auth)
     const pskOnly = known.length === g.length && known.every((r) => r.auth!.length && r.auth!.every((a) => PSK.includes(a)))
     const anyWpa3 = known.some((r) => r.auth!.includes('wpa3-psk'))
+    // a legacy profile keeps a separate WPA3 key, maybe empty: offer WPA2/WPA3 there only when every profile has WPA3 on
+    const sec = (pkg === 'wifi' ? anyWpa3 : known.length > 0 && known.every((r) => r.auth!.includes('wpa3-psk'))) ? 'wpa2-wpa3' : 'wpa2'
+    const secLabel = sec === 'wpa2' ? 'WPA2' : 'WPA2/WPA3'
     const old = known.filter((r) => r.auth!.some((a) => a === 'wpa-psk' || a === 'wpa-eap'))
     if (old.length) add({
       id: `wpa1:${s}`, level: 'bad', title: `"${s}" still allows old WPA (TKIP)`,
-      detail: `WPA (the first version) is broken and slows the whole network: Wi-Fi 4 and newer speeds need WPA2. Seen on ${names(old)}.`,
-      ...(pskOnly ? { fix: { label: anyWpa3 ? 'Use WPA2/WPA3' : 'Use WPA2', title: `Drop old WPA on ${s}`, intent: { kind: 'wifi-network', package: pkg, interfaces: g.map((r) => r.name), security: anyWpa3 ? 'wpa2-wpa3' : 'wpa2' } } } : {}),
+      detail: `WPA (the first version) is broken and slows the whole network: Wi-Fi 4 and newer speeds need WPA2. Seen on ${names(old)}.${pskOnly ? ` The fix switches it to ${secLabel}.${REJOIN}` : ''}`,
+      ...(pskOnly ? { fix: { label: `Use ${secLabel}`, title: `Drop old WPA on ${s}`, intent: { kind: 'wifi-network', package: pkg, interfaces: g.map((r) => r.name), security: sec } } } : {}),
     })
     const modes = new Set(known.map((r) => [...r.auth!].sort().join(',')))
     if (!old.length && pskOnly && modes.size > 1) add({
       id: `mixed:${s}`, level: 'warn', title: `"${s}" has different security on each band`,
-      detail: `${g.map((r) => `${r.name}: ${r.auth!.join(' + ').replaceAll('-psk', '').toUpperCase()}`).join(', ')}. A device saves one network per name: when the security differs between bands, it may fail to join or switch.`,
-      fix: { label: anyWpa3 ? 'Use WPA2/WPA3 everywhere' : 'Use WPA2 everywhere', title: `Same security on every band of ${s}`, intent: { kind: 'wifi-network', package: pkg, interfaces: g.map((r) => r.name), security: anyWpa3 ? 'wpa2-wpa3' : 'wpa2' } },
+      detail: `${g.map((r) => `${r.name}: ${r.auth!.join(' + ').replaceAll('-psk', '').toUpperCase()}`).join(', ')}. A device saves one network per name: when the security differs between bands, it may fail to join or switch. The fix sets ${secLabel} on every band.${REJOIN}`,
+      fix: { label: `Use ${secLabel} everywhere`, title: `Same security on every band of ${s}`, intent: { kind: 'wifi-network', package: pkg, interfaces: g.map((r) => r.name), security: sec } },
     })
     const noPmf = known.filter((r) => r.auth!.includes('wpa3-psk') && r.pmf === 'disabled')
     if (noPmf.length) add({
       id: `pmf:${s}`, level: 'bad', title: `"${s}" has WPA3 on but protected management frames off`,
-      detail: `WPA3 requires PMF (802.11w): with it off, WPA3 devices can't join or fall back to WPA2. "Allowed" turns it on for devices that support it and still lets older ones in. Seen on ${names(noPmf)}.${pkg === 'wireless' ? ' On this router PMF is set on the security profile, which other SSIDs may share.' : ''}`,
+      detail: `WPA3 requires PMF (802.11w): with it off, WPA3 devices can't join or fall back to WPA2. "Allowed" turns it on for devices that support it and still lets older ones in. Seen on ${names(noPmf)}.${pkg === 'wireless' ? ' On this router PMF is set on the security profile, which other SSIDs may share.' : ''}${REJOIN}`,
       fix: { label: 'Allow PMF', title: `PMF allowed on ${s}`, intent: { kind: 'wifi-tuning', package: pkg, interfaces: noPmf.map((r) => r.name), pmf: 'allowed' } },
     })
     const open = g.filter((r) => r.auth && r.auth.length === 0 && !r.isolated)
