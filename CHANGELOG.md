@@ -7,9 +7,25 @@ still waiting for a test on real hardware.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-17
+
+### Highlights
+
+- **Routing and VPN:** NAT rules, a VPN kill switch, routes by domain, OpenVPN site-to-site, one-time VPN invite links and more DDNS providers.
+- **Two internet connections:** use a second connection as a backup, or share traffic across both.
+- **IoT network:** one step sets up an isolated network and Wi-Fi for smart devices; your phones still reach them.
+- **Port map on every page:** drawings of many MikroTik models show each port's speed, VLAN and PoE where you need them.
+- **Network security:** DHCP Guarding, AP lock, WPA-Enterprise and a watch for unknown access points.
+- **Logs, alarms and admin:** traffic logging, a syslog forwarder, new alarms, finer roles, scheduled speed tests and off-router backups.
+
+Every change that writes to the router goes through Safe apply and is still waiting for a test on real hardware where
+[docs/HARDWARE_TESTS.md](docs/HARDWARE_TESTS.md) lists it.
+
+### Changes
+
 - **What's new card:** after an upgrade to a new major release (a new minor version before 1.0), the web UI shows a
   short card with the highlights once, and Settings → System → About shows tikontrol's version and opens the card
-  again. The browser remembers the last version it showed (`tik.whatsNewSeen`); a fresh install shows nothing.
+  again. The browser remembers the last version it showed (`tik.whatsNewSeen`); a browser that has none (0.1.0 or a fresh install) sees the current card once.
   docs/RELEASING.md now asks for a Highlights list and a card for every major release.
 - **DHCP Guarding** (Ports page): the bridge drops DHCP offers from untrusted ports (`dhcp-snooping`, High risk).
   Trusted ports are picked on the port drawing; tikontrol suggests the port toward the DHCP server (an AP's gateway,
@@ -264,5 +280,6 @@ done and tested against real router data, and 132 are built but still wait for a
 - Untrusted values from other devices (host names, SSIDs, comments) are escaped in the UI and never joined into
   RouterOS commands; the server validates every input again.
 
-[Unreleased]: https://github.com/MatejMa2ur/tikontrol/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/MatejMa2ur/tikontrol/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/MatejMa2ur/tikontrol/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/MatejMa2ur/tikontrol/releases/tag/v0.1.0
