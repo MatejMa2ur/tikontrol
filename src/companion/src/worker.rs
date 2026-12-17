@@ -18,9 +18,10 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// Called by the window each time it draws.
-pub fn shown() {
-    SHOWN.store(now(), Ordering::Relaxed);
+/// Called by the window each time it draws. True when it hadn't drawn for 30 s (it was just opened).
+pub fn shown() -> bool {
+    let t = now();
+    t.saturating_sub(SHOWN.swap(t, Ordering::Relaxed)) >= 30
 }
 
 pub enum Cmd {
@@ -35,6 +36,10 @@ pub enum Cmd {
     /// It isn't: stop asking on this network.
     NotHome,
     Save(Config),
+    /// Start with the computer, on or off.
+    Autostart(bool),
+    /// Read everything now (the window or the tray menu was just opened).
+    Refresh,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -55,6 +60,8 @@ pub struct State {
     pub busy: bool,
     /// A VPN profile just downloaded, offered for one-click use.
     pub offer: Option<Offer>,
+    /// Starts with the computer (read once at start, then as set here).
+    pub autostart: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -115,6 +122,7 @@ fn run(shared: Shared, seen: Arc<Mutex<crate::mndp::Seen>>, rx: Receiver<Cmd>, w
     let (mut last_mac, mut manual) = (None::<String>, false);
     let (mut skip, mut not_home) = (Vec::<PathBuf>::new(), Vec::<String>::new());
     let mut tick: u64 = 0;
+    let mut autostart = crate::autostart::is_on();
     loop {
         tick += 1;
         let cmd = match rx.recv_timeout(Duration::from_secs(10)) {
@@ -138,6 +146,7 @@ fn run(shared: Shared, seen: Arc<Mutex<crate::mndp::Seen>>, rx: Receiver<Cmd>, w
             Some(Cmd::ImportFile { path, remove, auto }) => {
                 skip.push(path.clone());
                 done = Some(import(&mut cfg, &path, remove, auto, dir.as_deref()));
+                autostart = crate::autostart::is_on(); // "connect by itself" turns it on
             }
             Some(Cmd::SetHome) => {
                 done = Some(match net::read(false).gateway_mac {
@@ -151,13 +160,18 @@ fn run(shared: Shared, seen: Arc<Mutex<crate::mndp::Seen>>, rx: Receiver<Cmd>, w
                 cfg = c;
                 done = Some(cfg.save().map(|_| String::new()));
             }
-            None => {}
+            Some(Cmd::Autostart(on)) => {
+                done = Some(crate::autostart::set(on).map(|_| String::new()));
+                autostart = crate::autostart::is_on();
+            }
+            Some(Cmd::Refresh) | None => {}
         }
         // everything each tick while the window is open (or something was asked); hidden: Wi-Fi and delays once a minute
         let full = cmd_seen || now().saturating_sub(SHOWN.load(Ordering::Relaxed)) < 30 || tick % 6 == 1;
         let before = shared.lock().map(|s| s.clone()).unwrap_or_default();
         let mut link = net::read(full);
-        if !full && link.gateway == before.link.gateway {
+        // same network (same router MAC; two networks can share a gateway address): keep the last Wi-Fi reading
+        if !full && link.gateway_mac.is_some() && link.gateway_mac == before.link.gateway_mac {
             link.wifi.clone_from(&before.link.wifi);
         }
         // a new network makes it automatic again; a moment without a gateway (a full tunnel coming up or going down)
@@ -193,7 +207,7 @@ fn run(shared: Shared, seen: Arc<Mutex<crate::mndp::Seen>>, rx: Receiver<Cmd>, w
         };
         if let Ok(mut st) = shared.lock() {
             let (note, note_ok) = match done { Some(Ok(n)) => (n, true), Some(Err(e)) => (e, false), None => (st.note.clone(), st.note_ok) };
-            *st = State { cfg: cfg.clone(), link, home, home_hint, vpn_up: up, router_ms, tikontrol_ms, note, note_ok, busy: false, offer };
+            *st = State { cfg: cfg.clone(), link, home, home_hint, vpn_up: up, router_ms, tikontrol_ms, note, note_ok, busy: false, offer, autostart };
         }
         wake();
     }

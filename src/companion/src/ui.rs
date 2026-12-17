@@ -1,4 +1,5 @@
-//! The window: one card per feature. A new feature (remote desktop is planned) is a new module plus a card here.
+//! The settings window: setting up the VPN and tikontrol's address, plus what this computer sees. Day to day the
+//! tray menu (`tray.rs`) is enough. A new feature (remote desktop is planned) is a new module plus a section here.
 
 use crate::mndp::{Neighbour, Seen};
 use crate::worker::{Cmd, Shared, State};
@@ -25,13 +26,14 @@ pub struct App {
     offer_auto: bool,
     /// "Copy report" was pressed.
     copied: bool,
-    autostart: bool,
+    /// Something waited for the user at the last check (the window is brought up when that starts).
+    attention: bool,
 }
 
 impl App {
     pub fn new(shared: Shared, seen: Arc<Mutex<Seen>>, tx: Sender<Cmd>, tray: TrayHandle, nearby_err: Option<String>) -> Self {
         let url = crate::config::load().tikontrol_url;
-        App { shared, seen, tx, tray, nearby_err, url, path: String::new(), offer_auto: true, copied: false, autostart: crate::autostart::is_on() }
+        App { shared, seen, tx, tray, nearby_err, url, path: String::new(), offer_auto: true, copied: false, attention: false }
     }
 }
 
@@ -50,17 +52,44 @@ pub fn open_url(url: &str) {
 }
 
 const GREEN: Color32 = Color32::from_rgb(0x1f, 0x9d, 0x55);
-const GREY: Color32 = Color32::from_rgb(0x6b, 0x72, 0x80);
+const GREY: Color32 = Color32::from_rgb(0x5f, 0x66, 0x73);
 const LINE: Color32 = Color32::from_rgb(0xe3, 0xe6, 0xea);
+const ACCENT: Color32 = Color32::from_rgb(0x25, 0x63, 0xeb);
+const AMBER: Color32 = Color32::from_rgb(0xb4, 0x53, 0x09);
+const ERR: Color32 = Color32::from_rgb(0x9a, 0x34, 0x12);
+const BG: Color32 = Color32::from_rgb(0xf5, 0xf6, 0xf8);
 
-fn card(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
-    Frame::new().fill(Color32::WHITE).stroke(Stroke::new(1.0, LINE)).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(12)).show(ui, |ui| {
+/// One look for the window: light, quiet, roomy enough to click.
+pub fn style(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Light);
+    ctx.style_mut_of(egui::Theme::Light, |s| {
+        s.spacing.item_spacing = egui::vec2(8.0, 8.0);
+        s.spacing.button_padding = egui::vec2(12.0, 6.0);
+        s.spacing.interact_size.y = 28.0;
+        s.visuals.selection.bg_fill = ACCENT;
+        s.visuals.hyperlink_color = ACCENT;
+        for w in [&mut s.visuals.widgets.inactive, &mut s.visuals.widgets.hovered, &mut s.visuals.widgets.active, &mut s.visuals.widgets.noninteractive] {
+            w.corner_radius = CornerRadius::same(8);
+        }
+        s.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(0xee, 0xf0, 0xf3);
+        s.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0xe4, 0xe7, 0xec);
+        for t in [egui::TextStyle::Body, egui::TextStyle::Button] {
+            if let Some(f) = s.text_styles.get_mut(&t) {
+                f.size = 13.5;
+            }
+        }
+    });
+}
+
+/// A white section with a small heading. `accent` marks something that waits for the user.
+fn section(ui: &mut Ui, title: &str, accent: Option<Color32>, body: impl FnOnce(&mut Ui)) {
+    Frame::new().fill(Color32::WHITE).stroke(Stroke::new(if accent.is_some() { 2.0 } else { 1.0 }, accent.unwrap_or(LINE))).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(14)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new(title).strong().size(15.0));
-        ui.add_space(4.0);
+        ui.label(RichText::new(title).strong().size(14.0));
+        ui.add_space(2.0);
         body(ui);
     });
-    ui.add_space(8.0);
+    ui.add_space(10.0);
 }
 
 fn row(ui: &mut Ui, k: &str, v: impl Into<String>) {
@@ -75,21 +104,55 @@ fn switch(ui: &mut Ui, on: bool, label: &str) -> bool {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(40.0, 22.0), egui::Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, ui.is_enabled(), on, label));
     let p = ui.painter();
-    p.rect_filled(rect, 11.0, if on { GREEN } else { Color32::from_rgb(0xc9, 0xce, 0xd6) });
+    let off = if ui.is_enabled() { Color32::from_rgb(0xb8, 0xbe, 0xc8) } else { Color32::from_rgb(0xe3, 0xe6, 0xea) };
+    p.rect_filled(rect, 11.0, if on { GREEN } else { off });
     let x = if on { rect.right() - 11.0 } else { rect.left() + 11.0 };
     p.circle_filled(egui::pos2(x, rect.center().y), 8.0, Color32::WHITE);
     if resp.has_focus() {
-        p.rect_stroke(rect.expand(2.0), 13.0, Stroke::new(2.0, Color32::from_rgb(0x25, 0x63, 0xeb)), egui::StrokeKind::Outside);
+        p.rect_stroke(rect.expand(2.0), 13.0, Stroke::new(2.0, ACCENT), egui::StrokeKind::Outside);
     }
     resp.clicked()
 }
 
+/// A labelled switch on its own line: label left, switch right.
+fn switch_row(ui: &mut Ui, label: &str, on: bool) -> bool {
+    let mut hit = false;
+    ui.horizontal(|ui| {
+        ui.label(label);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| hit = switch(ui, on, label));
+    });
+    hit
+}
+
+/// A rounded label with a coloured dot, for the header (drawn as one piece, so it sits right in any layout).
+fn pill(ui: &mut Ui, text: &str, c: Color32) {
+    let galley = egui::WidgetText::from(RichText::new(text).color(c).strong().size(12.5)).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body);
+    let (rect, resp) = ui.allocate_exact_size(galley.size() + egui::vec2(32.0, 10.0), egui::Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    let p = ui.painter();
+    p.rect_filled(rect, 12.0, c.gamma_multiply(0.12));
+    p.circle_filled(egui::pos2(rect.left() + 14.0, rect.center().y), 4.0, c);
+    p.galley(egui::pos2(rect.left() + 24.0, rect.center().y - galley.size().y / 2.0), galley, c);
+}
+
+fn accent_button(text: &str) -> egui::Button<'_> {
+    egui::Button::new(RichText::new(text).color(Color32::WHITE).strong()).fill(ACCENT)
+}
+
 impl eframe::App for App {
-    /// Runs while the window is hidden too: tray colour, close-to-tray and dropped files.
+    /// Runs while the window is hidden too: the tray, close-to-tray, things that need the user, dropped files.
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        let st = self.shared.lock().map(|s| s.clone()).unwrap_or_default();
+        let v = crate::tray::View::of(&st);
         if let Some(t) = self.tray.local.as_mut() {
-            t.show(self.shared.lock().map(|s| s.vpn_up).unwrap_or(false));
+            t.show(v);
         }
+        // a downloaded profile or "is this home?" waits for an answer: bring the window up once
+        if v.attention && !self.attention {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        self.attention = v.attention;
         // closing hides to the tray; without a tray it quits
         if ctx.input(|i| i.viewport().close_requested()) && self.tray.exists {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -105,9 +168,19 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
-        crate::worker::shown();
+        if crate::worker::shown() {
+            let _ = self.tx.send(Cmd::Refresh); // just opened: fresh readings, not ones up to a minute old
+        }
         let st: State = self.shared.lock().map(|s| s.clone()).unwrap_or_default();
-        egui::CentralPanel::default().frame(Frame::new().fill(Color32::from_rgb(0xf4, 0xf5, 0xf7)).inner_margin(Margin::same(12))).show(ui, |ui| {
+        egui::Panel::top("head").frame(Frame::new().fill(Color32::WHITE).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::symmetric(16, 12))).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("tikontrol companion").strong().size(16.0));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    pill(ui, &crate::tray::View::of(&st).status(), if st.vpn_up { GREEN } else { GREY });
+                });
+            });
+        });
+        egui::CentralPanel::default().frame(Frame::new().fill(BG).inner_margin(Margin::same(14))).show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| self.cards(ui, &st));
         });
     }
@@ -115,24 +188,16 @@ impl eframe::App for App {
 
 impl App {
     fn cards(&mut self, ui: &mut Ui, st: &State) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("tikontrol companion").strong().size(17.0));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (t, c) = match st.home { Some(true) => ("At home", GREEN), Some(false) => ("Away", GREY), None => ("Network unknown", GREY) };
-                ui.label(RichText::new(t).color(c));
-            });
-        });
-        ui.add_space(8.0);
         if let Some(o) = &st.offer {
-            card(ui, "New VPN profile in Downloads", |ui| {
+            section(ui, "New VPN profile in Downloads", Some(AMBER), |ui| {
                 if o.other_router {
-                    ui.label(RichText::new("This profile is for a different home router than the one set up. Use it only if you set up a new router yourself.").color(Color32::from_rgb(0x9a, 0x34, 0x12)).strong());
+                    ui.label(RichText::new("This profile is for a different home router than the one set up. Use it only if you set up a new router yourself.").color(ERR).strong());
                 }
                 row(ui, "Connects to", o.endpoint.clone());
                 row(ui, "Sends", if o.full { "all traffic" } else { "only traffic for home" });
                 ui.checkbox(&mut self.offer_auto, "Connect by itself when I'm away, and start with the computer");
                 ui.horizontal(|ui| {
-                    if ui.button(RichText::new("Use it").strong()).clicked() {
+                    if ui.add(accent_button("Use it")).clicked() {
                         let _ = self.tx.send(Cmd::ImportFile { path: o.path.clone(), remove: true, auto: self.offer_auto });
                     }
                     if ui.button("Not now").clicked() {
@@ -143,10 +208,10 @@ impl App {
             });
         }
         if st.home_hint {
-            card(ui, "Is this your home network?", |ui| {
+            section(ui, "Is this your home network?", Some(AMBER), |ui| {
                 ui.label("This network's router is a MikroTik. At home the VPN stays off; away it connects.");
                 ui.horizontal(|ui| {
-                    if ui.button(RichText::new("Yes, this is home").strong()).clicked() {
+                    if ui.add(accent_button("Yes, this is home")).clicked() {
                         let _ = self.tx.send(Cmd::SetHome);
                     }
                     if ui.button("No").clicked() {
@@ -155,32 +220,41 @@ impl App {
                 });
             });
         }
-        card(ui, "VPN home", |ui| match &st.cfg.tunnel {
+        // the one big button: everything else is done in tikontrol itself
+        let url = self.url.trim().to_string();
+        let valid = crate::net::url_parts(&url).is_some();
+        let open = ui.vertical_centered_justified(|ui| ui.add_enabled(valid, accent_button("Open tikontrol").min_size(egui::vec2(0.0, 36.0)))).inner;
+        if open.clicked() {
+            if url != st.cfg.tikontrol_url {
+                let _ = self.tx.send(Cmd::Save(crate::config::Config { tikontrol_url: url.clone(), ..st.cfg.clone() }));
+            }
+            open_url(&url);
+        }
+        if self.tray.exists {
+            ui.label(RichText::new("The companion stays in the tray (menu bar): click its icon to open tikontrol, or use its menu. Close this window any time.").small().color(GREY));
+        }
+        ui.add_space(6.0);
+        section(ui, "VPN home", None, |ui| match &st.cfg.tunnel {
             Some(t) => {
-                ui.horizontal(|ui| {
-                    ui.label(if st.vpn_up { RichText::new("Connected").color(GREEN) } else { RichText::new("Not connected").color(GREY) });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add_enabled_ui(!st.busy, |ui| {
-                            if switch(ui, st.vpn_up, "VPN home") {
-                                let _ = self.tx.send(Cmd::Vpn(!st.vpn_up));
-                            }
-                        });
-                    });
+                ui.add_enabled_ui(!st.busy, |ui| {
+                    if switch_row(ui, if st.vpn_up { "Connected" } else { "Not connected" }, st.vpn_up) {
+                        let _ = self.tx.send(Cmd::Vpn(!st.vpn_up));
+                    }
                 });
+                if switch_row(ui, "Connect by itself when away", st.cfg.auto_connect) {
+                    let _ = self.tx.send(Cmd::Save(crate::config::Config { auto_connect: !st.cfg.auto_connect, ..st.cfg.clone() }));
+                }
+                if switch_row(ui, "Start with the computer", st.autostart) {
+                    let _ = self.tx.send(Cmd::Autostart(!st.autostart));
+                }
+                ui.separator();
                 row(ui, "Profile", t.clone());
                 if let Some(e) = &st.cfg.endpoint { row(ui, "Home router", e.clone()); }
-                let mut auto = st.cfg.auto_connect;
-                if ui.checkbox(&mut auto, "Connect by itself when I'm away from home").changed() {
-                    let _ = self.tx.send(Cmd::Save(crate::config::Config { auto_connect: auto, ..st.cfg.clone() }));
-                }
-                if ui.checkbox(&mut self.autostart, "Start with the computer").changed() && crate::autostart::set(self.autostart).is_err() {
-                    self.autostart = crate::autostart::is_on();
-                }
             }
             None => {
-                ui.label("In tikontrol, open Settings > VPN > Connect a device and download the profile. It shows up here; or drop the .conf on this window.");
+                ui.label("In tikontrol, open Settings › VPN › Connect a device and download the profile. It shows up here, or drop the .conf on this window.");
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.path).hint_text("…or the .conf file's path").desired_width(220.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.path).hint_text("…or the .conf file's path").desired_width(ui.available_width() - 80.0));
                     if ui.add_enabled(!self.path.trim().is_empty(), egui::Button::new("Import")).clicked() {
                         let _ = self.tx.send(Cmd::ImportFile { path: self.path.trim().into(), remove: false, auto: false });
                         self.path.clear();
@@ -189,10 +263,25 @@ impl App {
             }
         });
         if !st.note.is_empty() {
-            ui.label(RichText::new(&st.note).color(if st.note_ok { GREY } else { Color32::from_rgb(0x9a, 0x34, 0x12) }));
+            ui.label(RichText::new(&st.note).color(if st.note_ok { GREY } else { ERR }));
             ui.add_space(6.0);
         }
-        card(ui, "This computer", |ui| {
+        section(ui, "tikontrol address", None, |ui| {
+            ui.horizontal(|ui| {
+                let (dot, tip) = if st.tikontrol_ms.is_some() { (GREEN, "Reachable") } else { (GREY, "Not reachable from here") };
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                ui.painter().circle_filled(rect.center(), 5.0, dot);
+                resp.on_hover_text(tip);
+                let edit = ui.add(egui::TextEdit::singleline(&mut self.url).hint_text("https://192.168.88.2:8443/").desired_width(ui.available_width() - 70.0));
+                let url = self.url.trim();
+                let savable = url != st.cfg.tikontrol_url && (url.is_empty() || crate::net::url_parts(url).is_some());
+                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if (ui.add_enabled(savable, egui::Button::new("Save")).clicked() || enter) && savable {
+                    let _ = self.tx.send(Cmd::Save(crate::config::Config { tikontrol_url: url.into(), ..st.cfg.clone() }));
+                }
+            });
+        });
+        egui::CollapsingHeader::new(RichText::new("This computer").strong()).id_salt("computer").show(ui, |ui| {
             match &st.link.wifi {
                 Some(w) => {
                     row(ui, "Wi-Fi", w.ssid.clone());
@@ -204,27 +293,12 @@ impl App {
             }
             row(ui, "Router", st.link.gateway.map(|g| g.to_string()).unwrap_or_else(|| "none".into()));
             row(ui, "Delay to the router", st.router_ms.map(|m| format!("{m} ms")).unwrap_or_else(|| "–".into()));
+            row(ui, "Network", match st.home { Some(true) => "home", Some(false) => "away", None => "unknown" });
             if st.home != Some(true) && st.link.gateway_mac.is_some() && ui.button("This network is my home").clicked() {
                 let _ = self.tx.send(Cmd::SetHome);
             }
         });
-        card(ui, "tikontrol", |ui| {
-            ui.horizontal(|ui| {
-                let dot = if st.tikontrol_ms.is_some() { GREEN } else { GREY };
-                let (rect, resp) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                ui.painter().circle_filled(rect.center(), 5.0, dot);
-                resp.on_hover_text(if st.tikontrol_ms.is_some() { "Reachable" } else { "Not reachable from here" });
-                ui.add(egui::TextEdit::singleline(&mut self.url).hint_text("https://192.168.88.2:8443/").desired_width(210.0));
-                let valid = crate::net::url_parts(&self.url).is_some();
-                if ui.add_enabled(valid, egui::Button::new("Open")).clicked() {
-                    if self.url != st.cfg.tikontrol_url {
-                        let _ = self.tx.send(Cmd::Save(crate::config::Config { tikontrol_url: self.url.trim().into(), ..st.cfg.clone() }));
-                    }
-                    open_url(self.url.trim());
-                }
-            });
-        });
-        card(ui, "MikroTik devices nearby", |ui| {
+        egui::CollapsingHeader::new(RichText::new("MikroTik devices nearby").strong()).id_salt("nearby").show(ui, |ui| {
             let list: Vec<Neighbour> = self.seen.lock().map(|s| s.list()).unwrap_or_default();
             if let Some(e) = &self.nearby_err {
                 ui.label(RichText::new(e).color(GREY));
@@ -239,6 +313,7 @@ impl App {
                 });
             }
         });
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Unofficial personal project, not by MikroTik.").small().color(GREY));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -254,17 +329,11 @@ impl App {
     }
 }
 
-/// What to paste into an issue: versions and states only. No addresses, MACs, network or tunnel names, URLs or keys,
-/// since issues are public.
+/// What to paste into an issue: versions and states only. No addresses, MACs, network or tunnel names, URLs, keys or
+/// free text, since issues are public.
 pub fn report(st: &State) -> String {
     let yn = |b: bool| if b { "yes" } else { "no" };
     let ms = |m: Option<u128>| m.map_or("no answer".to_string(), |m| format!("{m} ms"));
-    let mut note = st.note.clone();
-    if let Some(t) = &st.cfg.tunnel {
-        note = note.replace(t.as_str(), "<tunnel>");
-    }
-    note.retain(|c| !c.is_control());
-    note.truncate(300);
     [
         format!("tikontrol companion {}", env!("CARGO_PKG_VERSION")),
         format!("system: {} {}", std::env::consts::OS, std::env::consts::ARCH),
@@ -275,7 +344,8 @@ pub fn report(st: &State) -> String {
         format!("router found: {}; delay: {}", yn(st.link.gateway.is_some()), ms(st.router_ms)),
         format!("wi-fi: {}", yn(st.link.wifi.is_some())),
         format!("tikontrol set: {}; reachable: {}", yn(!st.cfg.tikontrol_url.is_empty()), ms(st.tikontrol_ms)),
-        format!("last message ({}): {note}", if st.note_ok { "ok" } else { "error" }),
+        // the message itself is left out: errors can carry file paths (a user name) and connection names
+        format!("last message: {}", if st.note.is_empty() { "none" } else if st.note_ok { "ok" } else { "error" }),
     ]
     .join("\n")
 }
@@ -289,11 +359,11 @@ mod report_tests {
         st.cfg.tikontrol_url = "https://192.0.2.10/".into();
         st.cfg.home_gateway_mac = Some("AA:BB:CC:00:11:22".into());
         st.link.gateway = Some("192.0.2.1".parse().unwrap());
-        st.note = "couldn't connect tik-Anns-Laptop\n".into();
+        st.note = r"can't save C:\Users\ann\AppData\Local\tikontrol\tunnels\tik-Bobs-PC.conf: denied".into();
         let r = super::report(&st);
-        for secret in ["Anns", "192.0.2", "AA:BB", "https"] {
+        for secret in ["Anns", "Bobs", "ann", "Users", "192.0.2", "AA:BB", "https"] {
             assert!(!r.contains(secret), "{secret} in {r}");
         }
-        assert!(r.contains("couldn't connect <tunnel>") && r.contains("home set: yes"), "{r}");
+        assert!(r.contains("last message: error") && r.contains("home set: yes"), "{r}");
     }
 }
