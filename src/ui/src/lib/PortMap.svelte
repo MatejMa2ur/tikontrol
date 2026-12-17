@@ -6,7 +6,7 @@
   // what a pick does. Comments, identities and client names come from other devices: Svelte text only, never {@html}.
   import { raw, hw, clients, bps, bytes } from './data'
   import { displayName } from './live.svelte'
-  import { badge, colourOf, facePorts, layout, portInfo, poeOn, vlansShown, type ColourBy, type PortInfo } from './portmap'
+  import { badge, colourOf, facePorts, layout, NEUTRAL, PLUG, portInfo, poeOn, vlansShown, type ColourBy, type PortInfo } from './portmap'
   import DeviceFace from './DeviceFace.svelte'
   import { untrack } from 'svelte'
 
@@ -102,7 +102,7 @@
 
   <div class="strips" class:still aria-hidden={still ? 'true' : undefined}>
     {#if ether.length}<ul class="strip" class:two={rows === 2} aria-label="Ethernet ports">{#each ether as p (p.name)}{@render port(p)}{/each}</ul>{/if}
-    {#if other.length}<ul class="strip" class:two={rows === 2} aria-label="SFP and other ports">{#each other as p (p.name)}{@render port(p)}{/each}</ul>{/if}
+    {#if other.length}<ul class="strip" aria-label="SFP and other ports">{#each other as p (p.name)}{@render port(p)}{/each}</ul>{/if}
   </div>
 
   {#if !still}
@@ -112,13 +112,13 @@
     <div class="legend tiny muted">
       {#if by === 'vlan'}
         {#each vlans.slice(0, mini ? 6 : 12) as v}<span><i class="key" class:tag={v.tagged} style="--c:{v.colour}"></i>VLAN {v.id}{v.tagged ? ' (tagged only)' : ''}</span>{/each}
-        {#if ports.some((p) => p.wan && !p.bridge)}<span><i class="key" style="--c:var(--accent)"></i>WAN</span>{/if}
+        {#if ports.some((p) => p.wan && !p.bridge)}<span><i class="key" style="--c:{PLUG.wan}"></i>WAN</span>{/if}
         {#if !vlans.length}<span>No bridge VLANs</span>{/if}
         {#if notEnforced}<span class="warn-text">VLAN filtering off (not enforced)</span>{/if}
       {:else if by === 'poe'}
-        <span><i class="key" style="--c:var(--warn)"></i>Powering a device</span><span><i class="key" style="--c:#737880"></i>PoE off or idle</span><span><i class="key none"></i>No PoE</span>
+        <span><i class="key" style="--c:{PLUG.poe}"></i>Powering a device</span><span><i class="key" style="--c:{NEUTRAL}"></i>PoE off or idle</span><span><i class="key none"></i>No PoE</span>
       {:else}
-        <span><i class="key" style="--c:var(--ok)"></i>1 Gbps</span><span><i class="key" style="--c:var(--accent)"></i>Multi-gig</span><span><i class="key" style="--c:var(--warn)"></i>10/100 Mbps</span><span><i class="key none"></i>No link</span><span><i class="key off"></i>Disabled</span>
+        <span class="lt">Link speed:</span><span><i class="key" style="--c:{PLUG.gig}"></i>1 Gbps</span><span><i class="key" style="--c:{PLUG.multi}"></i>2.5 Gbps and up</span><span><i class="key" style="--c:{PLUG.slow}"></i>10/100 Mbps</span><span><i class="key none"></i>No link</span><span><i class="key off"></i>Disabled</span>
       {/if}
       {#if lit.size}<span><i class="key ring"></i>{caption || 'Highlighted'}</span>{/if}
     </div>
@@ -160,8 +160,8 @@
 {/if}
 
 <style>
-  .pm { display: grid; gap: 8px; }
-  .face { max-width: min(100%, 620px); }
+  .pm { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .face { max-width: 100%; } /* DeviceFace caps small units itself and scrolls dense ones */
   .mini .face { max-width: 360px; }
   .seg { display: inline-flex; justify-self: start; border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; }
   .seg button { padding: 3px 10px; background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 12px; }

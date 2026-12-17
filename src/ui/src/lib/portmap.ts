@@ -182,12 +182,17 @@ export const vlanColour = (id?: number) => (!id || id === 1 ? NEUTRAL : PALETTE[
 
 export const poeOn = (p: PortInfo) => p.poe?.status === 'powered-on'
 
+// Plug colours on the drawing are fixed, not theme colours: each keeps 3:1 against the dark socket (#1f2124) in
+// both themes (tested). The strip and the legend use the same ones.
+export const PLUG = { gig: '#3fcf75', slow: '#f0a030', multi: '#4d9bff', poe: '#f0a030', wan: '#4d9bff' } as const
+export const SOCKET = '#1f2124'
+
 /** The fill a port gets in the map for the chosen view; 'none' = drawn as an outline only. */
 export function colourOf(p: PortInfo, by: ColourBy): string {
   if (p.state === 'disabled') return 'none'
-  if (by === 'vlan') return p.bridge ? vlanColour(p.pvid) : p.wan ? 'var(--accent)' : 'none'
-  if (by === 'poe') return poeOn(p) ? 'var(--warn)' : p.poe ? NEUTRAL : 'none'
-  return p.state === 'up' ? (speedClass(p.speed) === 'slow' ? 'var(--warn)' : speedClass(p.speed) === 'multi' ? 'var(--accent)' : 'var(--ok)') : 'none'
+  if (by === 'vlan') return p.bridge ? vlanColour(p.pvid) : p.wan ? PLUG.wan : 'none'
+  if (by === 'poe') return poeOn(p) ? PLUG.poe : p.poe ? NEUTRAL : 'none'
+  return p.state === 'up' ? PLUG[speedClass(p.speed) ?? 'gig'] : 'none'
 }
 
 /** The short text under a port, so the colour is never the only cue. */
