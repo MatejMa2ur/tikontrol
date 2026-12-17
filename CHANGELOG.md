@@ -26,6 +26,15 @@ still waiting for a test on real hardware.
   commands-by-hand way stays available.
 
 ### Added
+- **Alarm Manager: more triggers.** Rogue DHCP server (from the router's DHCP alert), IP conflict (one address on two
+  devices, or a fixed address inside the DHCP pool), loop detected (loop protection turned a port off), PoE fault,
+  VPN user connected or disconnected (PPP sessions and WireGuard handshakes), sign-in to tikontrol from a new address,
+  and RouterBOOT firmware waiting next to the existing RouterOS update rule. All read-only over data tikontrol already
+  polls (plus `/ip/dhcp-server/alert` and the ethernet loop-protect status); no outbound check for updates. Each new
+  rule is on by default and can be turned off. Not yet checked on real hardware, except the sign-in rule.
+- **Settings › Networks: rogue DHCP alert.** Shows unknown DHCP servers per network and turns the router's DHCP alert
+  on or off through Safe apply (`dhcp-alert`, Medium, valid server = the router's own MAC on that interface, exact
+  undo). Turning it off is refused over MCP.
 - **Hotspot › Guest portal: walled garden.** Hosts (`example.net` or `*.example.net`), public networks (never LAN, CGNAT or the router's own addresses) and address lists
   guests reach before they log in, each added and removed through Safe apply with an exact undo. Entries made by
   hand are listed but left alone. Web UI only: an assistant over MCP can't propose them. Not yet checked on real hardware.

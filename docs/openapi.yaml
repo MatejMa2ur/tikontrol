@@ -309,7 +309,7 @@ paths:
         - { name: format, in: query, schema: { enum: [json, csv] } }
       responses: { '200': { description: ok } }
   /api/v1/alerts:
-    get: { summary: 'Alert rules, quiet hours, channels (secrets only as { set }; viewers see contact fields masked), history (newest first) and unacked count', responses: { '200': { description: ok } } }
+    get: { summary: 'Alert rules (wanDown, unreachable, newClient, cpuHigh, memoryHigh, updateAvailable, insecureService, rogueDhcp, ipConflict, loopDetected, poeFault, vpnSession, adminNewAddress), quiet hours, channels (secrets only as { set }; viewers see contact fields masked), history (newest first) and unacked count', responses: { '200': { description: ok } } }
   /api/v1/alerts/rules:
     put:
       security: [{ session: [], csrf: [] }]

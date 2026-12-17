@@ -60,11 +60,11 @@ const QUERIES: &[Q] = &[
     one("cloud", "/ip/cloud/print", &["public-address", "dns-name", "back-to-home-vpn", "ddns-enabled"]),
     q("interfaces", "/interface/print", &["name", "type", "running", "disabled", "rx-byte", "tx-byte", "comment", "mac-address"]),
     // mtu, l2mtu, max-l2mtu and flow control back the jumbo frames / flow control settings (intents/ports.rs)
-    q("ethernet", "/interface/ethernet/print", &["name", "running", "disabled", "mac-address", "orig-mac-address", "default-name", "mtu", "l2mtu", "max-l2mtu", "rx-flow-control", "tx-flow-control"]),
+    q("ethernet", "/interface/ethernet/print", &["name", "running", "disabled", "mac-address", "orig-mac-address", "default-name", "mtu", "l2mtu", "max-l2mtu", "rx-flow-control", "tx-flow-control", "loop-protect", "loop-protect-status"]),
     q("wifi", "/interface/wireless/print", &["name", "ssid", "band", "frequency", "channel-width", "running", "disabled", "mode", "master-interface", "security-profile", "hide-ssid", "default-forwarding", "default-ap-tx-limit", "default-client-tx-limit", "multicast-helper", "rate-set", "basic-rates-b", "supported-rates-b", "basic-rates-a/g", "supported-rates-a/g", "comment"]).arrays(&["basic-rates-b", "supported-rates-b", "basic-rates-a/g", "supported-rates-a/g"]),
     q("stations", "/interface/wireless/registration-table/print", &["interface", "mac-address", "signal-strength", "tx-rate", "rx-rate", "uptime", "bytes", "last-ip"]),
     q("leases", "/ip/dhcp-server/lease/print", &["address", "mac-address", "host-name", "comment", "status", "dynamic", "last-seen", "class-id", "expires-after", "server"]),
-    q("arp", "/ip/arp/print", &["address", "mac-address", "interface", "status"]),
+    q("arp", "/ip/arp/print", &["address", "mac-address", "interface", "status", "dynamic"]),
     q("bridgeHosts", "/interface/bridge/host/print", &["mac-address", "interface", "on-interface", "local"]),
     one("dns", "/ip/dns/print", &["cache-size", "cache-used"]),
     q("adlist", "/ip/dns/adlist/print", &["url", "name-count", "match-count", "disabled"]),
@@ -122,6 +122,8 @@ const QUERIES: &[Q] = &[
     one("upnp", "/ip/upnp/print", &["enabled"]),
     q("pools", "/ip/pool/print", &["name", "ranges"]).arrays(&["ranges"]),
     q("dhcpServers", "/ip/dhcp-server/print", &["name", "interface", "address-pool", "lease-time", "conflict-detection", "disabled"]),
+    // rogue DHCP detection (read-only): unknown-server lists the MACs of DHCP servers that answered and aren't valid-server
+    q("dhcpAlerts", "/ip/dhcp-server/alert/print", &["interface", "valid-server", "unknown-server", "alert-timeout", "disabled", "comment"]).arrays(&["valid-server", "unknown-server"]),
     q("dhcpRelays", "/ip/dhcp-relay/print", &["name", "interface", "dhcp-server", "local-address", "comment", "disabled"]),
     q("dhcpNetworks", "/ip/dhcp-server/network/print", &["address", "gateway", "dns-server", "domain", "dhcp-option", "ntp-server", "comment"]).arrays(&["gateway", "dhcp-option", "ntp-server"]),
     q("dhcpOptions", "/ip/dhcp-server/option/print", &["name", "code", "value", "comment"]),
