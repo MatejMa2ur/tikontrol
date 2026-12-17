@@ -135,6 +135,7 @@ fn change_password(app: &App, req: &Req, s: &Session) -> Resp {
     drop(st);
     lock(&app.limiter).success(ip);
     // every session of this user ends (a stolen cookie stops working); this browser gets a new one
+    lock(&app.mfa).drop_user(&s.user); // sign-ins started with the old password end too
     let mut sessions = lock(&app.sessions);
     sessions.remove_user(&s.user);
     let (token, ns) = sessions.create(&s.user, s.role.clone());

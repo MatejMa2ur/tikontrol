@@ -36,6 +36,9 @@ const MAX_TRIES: u32 = 3;
 const PER_USER_FAILS: usize = 10;
 const USER_WINDOW: Duration = Duration::from_secs(15 * 60);
 const MAX_PENDING: usize = 1000;
+/// wrong codes in a row (persisted, from anywhere) after which each further wrong code ends every pending
+/// sign-in of the account and raises an error event
+pub const MAX_CONSECUTIVE: u32 = 20;
 
 /// HOTP (RFC 4226) with HMAC-SHA1. SHA-1 is what every authenticator app uses for TOTP; as an HMAC it is not broken.
 pub fn hotp(key: &[u8], counter: u64, digits: u32) -> u32 {
@@ -142,6 +145,12 @@ pub fn verify_code(sealer: &Sealer, name: &str, m: &mut Mfa, code: &str, now: u6
     Some(Used::Recovery)
 }
 
+enum Try {
+    Go { user: String, remember: bool, last: bool },
+    Gone,
+    Blocked,
+}
+
 struct PendingLogin {
     user: String,
     remember: bool,
@@ -185,13 +194,50 @@ impl Pending {
         self.fails.get(user).is_some_and(|q| q.len() >= PER_USER_FAILS)
     }
 
-    fn fail_user(&mut self, user: &str) {
-        self.fails.entry(user.into()).or_default().push_back(Instant::now());
+    /// Takes one code attempt for a pending sign-in: its own try and one of the account's, counted
+    /// before the code is checked. A correct code gives the account's back (`unfail_user`).
+    fn take_try(&mut self, key: &str) -> Try {
+        self.sweep();
+        let Some(pl) = self.logins.get_mut(key) else { return Try::Gone };
+        if pl.tries >= MAX_TRIES {
+            self.logins.remove(key);
+            return Try::Gone;
+        }
+        let user = pl.user.clone();
+        if self.user_blocked(&user) {
+            return Try::Blocked;
+        }
+        let Some(pl) = self.logins.get_mut(key) else { return Try::Gone };
+        pl.tries += 1;
+        let (remember, last) = (pl.remember, pl.tries >= MAX_TRIES);
+        self.fails.entry(user.clone()).or_default().push_back(Instant::now());
+        Try::Go { user, remember, last }
     }
 
-    /// Ends every pending sign-in of an account (MFA turned off, account removed).
-    pub fn drop_user(&mut self, user: &str) {
+    /// Takes one of the account's attempts (turning MFA off); false when it has none left.
+    fn take_user(&mut self, user: &str) -> bool {
+        self.sweep();
+        if self.user_blocked(user) {
+            return false;
+        }
+        self.fails.entry(user.into()).or_default().push_back(Instant::now());
+        true
+    }
+
+    fn unfail_user(&mut self, user: &str) {
+        if let Some(q) = self.fails.get_mut(user) {
+            q.pop_back();
+        }
+    }
+
+    /// Ends every pending sign-in of an account: the password is needed again.
+    fn drop_user_logins(&mut self, user: &str) {
         self.logins.retain(|_, p| p.user != user);
+    }
+
+    /// Ends every pending sign-in and set-up of an account (MFA off, password changed, account removed).
+    pub fn drop_user(&mut self, user: &str) {
+        self.drop_user_logins(user);
         self.enrol.remove(user);
     }
 }
@@ -221,73 +267,116 @@ struct CodeIn {
     code: String,
 }
 
-/// `POST /api/v1/login/mfa`: the second sign-in step.
+/// Outcome of checking a code against a stored second factor, with the persisted counters updated.
+enum Check {
+    Ok(Used),
+    Wrong { fails: u32 },
+}
+
+/// Checks a code for `user` under the store lock and records the result: the used step or recovery
+/// code on success (and the wrong-code counter reset), else one more consecutive wrong code. Saves.
+/// None: the account or its MFA is gone, or the state could not be saved.
+fn check_and_record(app: &App, user: &str, code: &str) -> Option<(Check, Role, usize)> {
+    let now = crate::app::now();
+    let mut guard = lock(&app.store);
+    let st = &mut *guard;
+    let (sealer, admins) = (&st.sealer, &mut st.state.admins);
+    let a = admins.iter_mut().find(|a| a.name == user)?;
+    let role = a.role.clone();
+    let m = a.mfa.as_mut()?;
+    // a code a step ahead is fine, so only warn when the clock is more than one step behind the last code
+    let behind = now / STEP + 1 < m.last_step;
+    let r = match verify_code(sealer, user, m, code, now) {
+        Some(u) => {
+            m.fails = 0;
+            Check::Ok(u)
+        }
+        None => {
+            m.fails = m.fails.saturating_add(1);
+            Check::Wrong { fails: m.fails }
+        }
+    };
+    let left = m.recovery.len();
+    let saved = guard.save();
+    drop(guard);
+    if behind {
+        event(app, "warning", format!("The clock of this tikontrol is behind the last accepted code for {user}: check the system time (codes are refused until it catches up)"));
+    }
+    match (saved, r) {
+        (Ok(()), r) => Some((r, role, left)),
+        // a correct code that could not be recorded could be replayed: refuse it
+        (Err(_), _) => None,
+    }
+}
+
+/// A wrong code: past MAX_CONSECUTIVE in a row, every pending sign-in of the account ends and the owner is told.
+fn wrong_code(app: &App, user: &str, ip: IpAddr, fails: u32) {
+    event(app, "warning", format!("Wrong sign-in code for {user} from {ip}"));
+    if fails >= MAX_CONSECUTIVE {
+        lock(&app.mfa).drop_user_logins(user);
+        event(app, "error", format!("{fails} wrong sign-in codes in a row for {user}: someone may know its password. Change it."));
+    }
+}
+
+/// `POST /api/v1/login/mfa`: the second sign-in step. Every limit is taken before the code is
+/// checked, under the same lock as its check, so parallel requests can't get more tries than allowed.
 pub fn login_step(app: &App, req: &Req) -> Resp {
     let b: CodeIn = match body(req) {
         Ok(b) => b,
         Err(r) => return r,
     };
     let ip = peer(req);
-    if let Err(wait) = lock(&app.limiter).check(ip) {
+    if let Err(wait) = lock(&app.limiter).take(ip) {
         return Resp::error(429, "too many failed sign-ins, try again later").with("retry-after", wait.to_string());
     }
+    let refund = || lock(&app.limiter).refund(ip);
     let expired = || Resp::error(401, "sign-in expired: enter your password again").with("set-cookie", pending_cookie("", app.tls));
-    let Some(key) = req.cookie(COOKIE).map(sha256_hex) else { return expired() };
-    let (user, remember) = {
-        let mut p = lock(&app.mfa);
-        p.sweep();
-        let Some(pl) = p.logins.get(&key) else { return expired() };
-        let (user, remember) = (pl.user.clone(), pl.remember);
-        if p.user_blocked(&user) {
+    let Some(key) = req.cookie(COOKIE).map(sha256_hex) else {
+        refund();
+        return expired();
+    };
+    let (user, remember, last_try) = match lock(&app.mfa).take_try(&key) {
+        Try::Go { user, remember, last } => (user, remember, last),
+        Try::Gone => {
+            refund();
+            return expired();
+        }
+        Try::Blocked => {
+            refund();
             return Resp::error(429, "too many wrong codes for this account, try again later").with("retry-after", USER_WINDOW.as_secs().to_string());
         }
-        (user, remember)
     };
-    // check and record the code under one store lock, so two requests can't both use it
-    let now = crate::app::now();
-    let mut guard = lock(&app.store);
-    let st = &mut *guard;
-    let (sealer, admins) = (&st.sealer, &mut st.state.admins);
-    let found = admins.iter_mut().find(|a| a.name == user).and_then(|a| {
-        let role = a.role.clone();
-        let m = a.mfa.as_mut()?;
-        Some((verify_code(sealer, &user, m, &b.code, now), role, m.recovery.len()))
-    });
-    let Some((used, role, left)) = found else {
-        drop(guard);
+    let Some((check, role, left)) = check_and_record(app, &user, &b.code) else {
+        refund();
         lock(&app.mfa).logins.remove(&key);
-        return expired(); // account removed or MFA turned off meanwhile
+        return expired(); // account removed, MFA turned off meanwhile, or state not saved
     };
-    let Some(used) = used else {
-        drop(guard);
-        let locked = {
-            let mut l = lock(&app.limiter);
-            l.fail(ip);
-            l.check(ip).err()
-        };
+    let used = match check {
+        Check::Ok(u) => u,
+        Check::Wrong { fails } => {
+            let locked = lock(&app.limiter).check(ip).err();
+            if last_try {
+                lock(&app.mfa).logins.remove(&key);
+            }
+            wrong_code(app, &user, ip, fails);
+            if let Some(wait) = locked {
+                event(app, "error", format!("Sign-ins from {ip} are blocked for {wait} s after repeated failures"));
+            }
+            let gone = last_try || fails >= MAX_CONSECUTIVE;
+            let r = Resp::error(401, if gone { "wrong code: enter your password again" } else { "wrong code" });
+            return if gone { r.with("set-cookie", pending_cookie("", app.tls)) } else { r };
+        }
+    };
+    {
         let mut p = lock(&app.mfa);
-        p.fail_user(&user);
-        let gone = p.logins.get_mut(&key).is_none_or(|pl| {
-            pl.tries += 1;
-            pl.tries >= MAX_TRIES
-        });
-        if gone {
-            p.logins.remove(&key);
-        }
-        drop(p);
-        event(app, "warning", format!("Wrong sign-in code for {user} from {ip}"));
-        if let Some(wait) = locked {
-            event(app, "error", format!("Sign-ins from {ip} are blocked for {wait} s after repeated failures"));
-        }
-        let r = Resp::error(401, if gone { "wrong code: enter your password again" } else { "wrong code" });
-        return if gone { r.with("set-cookie", pending_cookie("", app.tls)) } else { r };
-    };
-    if guard.save().is_err() {
-        return Resp::error(500, "could not save state");
+        p.logins.remove(&key);
+        p.unfail_user(&user);
     }
-    drop(guard);
-    lock(&app.mfa).logins.remove(&key);
-    lock(&app.limiter).success(ip);
+    {
+        let mut l = lock(&app.limiter);
+        l.refund(ip);
+        l.success(ip);
+    }
     if used == Used::Recovery {
         event(app, "warning", format!("{user} signed in with a recovery code from {ip} ({left} left)"));
     } else {
@@ -371,16 +460,32 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
             if let Err(r) = reauth(app, req, &s.user, &b.password) {
                 return Some(r);
             }
-            let mut guard = lock(&app.store);
-            let st = &mut *guard;
-            let (sealer, admins) = (&st.sealer, &mut st.state.admins);
-            let Some(a) = admins.iter_mut().find(|a| a.name == s.user) else { return Some(not_local()) };
-            let Some(m) = a.mfa.as_mut() else { return Some(Resp::error(409, "MFA is already off")) };
-            if verify_code(sealer, &s.user, m, &b.code, crate::app::now()).is_none() {
-                drop(guard);
-                lock(&app.limiter).fail(peer(req));
-                return Some(Resp::error(403, "that code is wrong"));
+            if local.flatten().is_none() {
+                return Some(Resp::error(409, "MFA is already off"));
             }
+            let ip = peer(req);
+            if let Err(wait) = lock(&app.limiter).take(ip) {
+                return Some(Resp::error(429, "too many failed attempts, try again later").with("retry-after", wait.to_string()));
+            }
+            if !lock(&app.mfa).take_user(&s.user) {
+                lock(&app.limiter).refund(ip);
+                return Some(Resp::error(429, "too many wrong codes for this account, try again later").with("retry-after", USER_WINDOW.as_secs().to_string()));
+            }
+            match check_and_record(app, &s.user, &b.code) {
+                Some((Check::Ok(_), _, _)) => {}
+                Some((Check::Wrong { fails }, _, _)) => {
+                    wrong_code(app, &s.user, ip, fails);
+                    return Some(Resp::error(403, "that code is wrong"));
+                }
+                None => {
+                    lock(&app.limiter).refund(ip);
+                    return Some(Resp::error(500, "could not save state"));
+                }
+            }
+            lock(&app.mfa).unfail_user(&s.user);
+            lock(&app.limiter).refund(ip);
+            let mut guard = lock(&app.store);
+            let Some(a) = guard.state.admins.iter_mut().find(|a| a.name == s.user) else { return Some(not_local()) };
             let old = a.mfa.take();
             let r = guard.save();
             if r.is_err() {
@@ -391,7 +496,7 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
             }
             drop(guard);
             lock(&app.mfa).drop_user(&s.user);
-            lock(&app.limiter).success(peer(req));
+            lock(&app.limiter).success(ip);
             event(app, "warning", format!("{}: turned off MFA", s.user));
             saved(r)
         }
@@ -407,7 +512,7 @@ fn confirm(app: &App, req: &Req, s: &Session) -> Resp {
         Err(r) => return r,
     };
     let ip = peer(req);
-    if let Err(wait) = lock(&app.limiter).check(ip) {
+    if let Err(wait) = lock(&app.limiter).take(ip) {
         return Resp::error(429, "too many failed attempts, try again later").with("retry-after", wait.to_string());
     }
     let key = {
@@ -415,11 +520,14 @@ fn confirm(app: &App, req: &Req, s: &Session) -> Resp {
         p.sweep();
         match p.enrol.get(&s.user) {
             Some((k, _)) => k.clone(),
-            None => return Resp::error(409, "set-up expired: start again"),
+            None => {
+                drop(p);
+                lock(&app.limiter).refund(ip);
+                return Resp::error(409, "set-up expired: start again");
+            }
         }
     };
     let Some(step) = check_totp(&key, b.code.trim(), crate::app::now(), 0) else {
-        lock(&app.limiter).fail(ip);
         return Resp::error(403, "that code is wrong: check the time on your phone and try the next code");
     };
     let (shown, hashes) = new_recovery();
@@ -429,7 +537,7 @@ fn confirm(app: &App, req: &Req, s: &Session) -> Resp {
     if a.mfa.is_some() {
         return Resp::error(409, "MFA is already on");
     }
-    a.mfa = Some(Mfa { secret: sealed, last_step: step, recovery: hashes });
+    a.mfa = Some(Mfa { secret: sealed, last_step: step, recovery: hashes, fails: 0 });
     let before = std::mem::take(&mut st.state.remembered);
     let (gone, kept): (Vec<_>, Vec<_>) = before.into_iter().partition(|r| r.user == s.user);
     st.state.remembered = kept;
@@ -442,7 +550,11 @@ fn confirm(app: &App, req: &Req, s: &Session) -> Resp {
     }
     drop(st);
     lock(&app.mfa).enrol.remove(&s.user);
-    lock(&app.limiter).success(ip);
+    {
+        let mut l = lock(&app.limiter);
+        l.refund(ip);
+        l.success(ip);
+    }
     let mut sessions = lock(&app.sessions);
     sessions.remove_user(&s.user);
     let (token, ns) = sessions.create(&s.user, s.role.clone());
@@ -505,7 +617,7 @@ mod tests {
         let (shown, hashes) = new_recovery();
         assert_eq!(shown.len(), RECOVERY_CODES);
         assert!(hashes.iter().all(|h| !shown.iter().any(|c| h.contains(&c.replace('-', "")))));
-        let mut m = Mfa { secret: s.seal("mfa:admin", &hex(RFC_KEY)), last_step: 0, recovery: hashes };
+        let mut m = Mfa { secret: s.seal("mfa:admin", &hex(RFC_KEY)), last_step: 0, recovery: hashes, fails: 0 };
         let typed = shown[2].to_lowercase().replace('-', " ");
         assert_eq!(verify_code(&s, "admin", &mut m, &typed, 0), Some(Used::Recovery));
         assert_eq!(verify_code(&s, "admin", &mut m, &shown[2], 0), None, "used once");
@@ -682,5 +794,96 @@ mod tests {
         let (t, ns) = lock(&app.sessions).create_with("router-user", Role::Admin, Some(auth::Secret("x".into())));
         assert_eq!(handle(&app, with_session(req("POST", "/api/v1/admins/mfa/start", r#"{"password":"a long admin password"}"#), &t, &ns.csrf)).status, 409);
         assert_eq!(json_of(&handle(&app, with_session(req("GET", "/api/v1/admins/mfa", ""), &t, &ns.csrf)))["local"], false);
+    }
+
+    fn wrong_for(key: &[u8]) -> &'static str {
+        let t = crate::app::now() / STEP;
+        ["000000", "111111", "222222", "333333"].into_iter().find(|w| (t - 1..=t + 1).all(|s| code_at(key, s) != *w)).unwrap()
+    }
+
+    fn pending_login(app: &Arc<App>) -> String {
+        let r = handle(app, req("POST", "/api/v1/login", r#"{"name":"admin","password":"a long admin password"}"#));
+        cookie(&r, COOKIE).unwrap()
+    }
+
+    #[test]
+    fn parallel_codes_on_one_sign_in_get_only_max_tries() {
+        let app = new_app();
+        let (_, _, key, _) = enrol(&app);
+        let p = pending_login(&app);
+        // a fresh limiter allows 5 failures from this address: the pending sign-in's 3 must be what stops it
+        *lock(&app.limiter) = Default::default();
+        let wrong = wrong_for(&key);
+        let statuses: Vec<(u16, String)> = std::thread::scope(|sc| {
+            let hs: Vec<_> = (0..24)
+                .map(|_| {
+                    let (app, p) = (app.clone(), p.clone());
+                    sc.spawn(move || {
+                        let r = handle(&app, with_pending(req("POST", "/api/v1/login/mfa", &format!(r#"{{"code":"{wrong}"}}"#)), &p));
+                        (r.status, json_of(&r)["error"].as_str().unwrap_or_default().to_string())
+                    })
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let checked = statuses.iter().filter(|(_, e)| e.starts_with("wrong code")).count();
+        assert_eq!(checked, MAX_TRIES as usize, "{statuses:?}");
+        assert_eq!(lock(&app.store).state.admins[0].mfa.as_ref().unwrap().fails, MAX_TRIES, "exactly that many codes were checked");
+    }
+
+    #[test]
+    fn wrong_codes_in_a_row_are_persisted_and_capped() {
+        let app = new_app();
+        let (_, _, key, _) = enrol(&app);
+        let wrong = wrong_for(&key);
+        lock(&app.store).state.admins[0].mfa.as_mut().unwrap().fails = MAX_CONSECUTIVE - 1;
+        lock(&app.store).save().unwrap();
+        let p1 = pending_login(&app);
+        let p2 = pending_login(&app);
+        let r = handle(&app, with_pending(req("POST", "/api/v1/login/mfa", &format!(r#"{{"code":"{wrong}"}}"#)), &p1));
+        assert_eq!(json_of(&r)["error"], "wrong code: enter your password again");
+        let good = code_at(&key, crate::app::now() / STEP + 1);
+        assert_eq!(handle(&app, with_pending(req("POST", "/api/v1/login/mfa", &format!(r#"{{"code":"{good}"}}"#)), &p2)).status, 401, "every pending sign-in of the account ended");
+        assert!(lock(&app.live.history).events.iter().any(|e| e.level == "error" && e.text.contains("wrong sign-in codes in a row")));
+        // survives a restart (it is in state.json)
+        let dir = lock(&app.store).dir();
+        assert_eq!(crate::store::Store::open(&dir).unwrap().state.admins[0].mfa.as_ref().unwrap().fails, MAX_CONSECUTIVE);
+        // the password again, then a correct code, clears it
+        let p3 = pending_login(&app);
+        assert_eq!(handle(&app, with_pending(req("POST", "/api/v1/login/mfa", &format!(r#"{{"code":"{good}"}}"#)), &p3)).status, 200);
+        assert_eq!(lock(&app.store).state.admins[0].mfa.as_ref().unwrap().fails, 0);
+    }
+
+    #[test]
+    fn password_change_ends_pending_sign_ins() {
+        let app = new_app();
+        let (c, csrf, key, _) = enrol(&app);
+        let p = pending_login(&app);
+        let r = handle(&app, with_session(req("POST", "/api/v1/admins/password", r#"{"current":"a long admin password","new":"a brand new password"}"#), &c, &csrf));
+        assert_eq!(r.status, 200);
+        let good = code_at(&key, crate::app::now() / STEP + 1);
+        assert_eq!(handle(&app, with_pending(req("POST", "/api/v1/login/mfa", &format!(r#"{{"code":"{good}"}}"#)), &p)).status, 401);
+    }
+
+    #[test]
+    fn wrong_codes_on_disable_count_for_the_account() {
+        let app = new_app();
+        let (c, csrf, key, _) = enrol(&app);
+        let wrong = wrong_for(&key);
+        let r = handle(&app, with_session(req("POST", "/api/v1/admins/mfa/disable", &format!(r#"{{"password":"a long admin password","code":"{wrong}"}}"#)), &c, &csrf));
+        assert_eq!(r.status, 403);
+        assert_eq!(lock(&app.store).state.admins[0].mfa.as_ref().unwrap().fails, 1);
+        assert_eq!(lock(&app.mfa).fails.get("admin").map(|q| q.len()), Some(1));
+    }
+
+    #[test]
+    fn a_clock_behind_the_last_code_is_reported() {
+        let app = new_app();
+        let (_, _, key, _) = enrol(&app);
+        lock(&app.store).state.admins[0].mfa.as_mut().unwrap().last_step = crate::app::now() / STEP + 10;
+        let p = pending_login(&app);
+        let good = code_at(&key, crate::app::now() / STEP);
+        assert_eq!(handle(&app, with_pending(req("POST", "/api/v1/login/mfa", &format!(r#"{{"code":"{good}"}}"#)), &p)).status, 401);
+        assert!(lock(&app.live.history).events.iter().any(|e| e.level == "warning" && e.text.contains("clock")));
     }
 }

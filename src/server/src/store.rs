@@ -116,6 +116,9 @@ pub struct Mfa {
     pub last_step: u64,
     /// SHA-256 of each unused recovery code; a used code is removed
     pub recovery: Vec<String>,
+    /// wrong codes in a row, from anywhere; reset only by a correct code (mfa::MAX_CONSECUTIVE)
+    #[serde(default)]
+    pub fails: u32,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]

@@ -63,10 +63,18 @@ the 8 recovery codes, which are shown only once. From then on:
   against the same per-address and global limits as wrong passwords, plus 10 per account in 15 minutes.
 - A code is accepted once (the last used time step is stored), within one 30-second step either side, so keep the
   phone's clock right. A recovery code works instead of a code, once each.
+- Every attempt is counted before its code is checked, so parallel requests get no extra tries. Wrong codes in a
+  row are also counted per account in `state.json` (they survive a restart) until a correct code: from 20 on, each
+  wrong code ends every pending sign-in of the account and logs an error event saying someone may know the
+  password. Accepted risk: whoever has the password can keep the account's codes refused (a denial of service).
+  The password is already known then, so change it.
+- If the clock of the machine running tikontrol goes back by more than a step, codes are refused until it catches
+  up with the last accepted one, and a warning event says so: keep the host's time right (NTP).
 - The key is encrypted at rest with the same key file as router passwords (`mfa:<name>` bound in); recovery codes
   are stored as SHA-256. Neither is shown again.
 - Turning MFA on ends your other sessions and "keep me signed in" browsers. Turning it off needs your password and
-  a code or recovery code. A new password keeps MFA.
+  a code or recovery code (wrong codes there count like at sign-in). A new password keeps MFA and ends sign-ins
+  still waiting for their code.
 
 MikroTik-account sign-ins are checked by the router and have no MFA here. Locked out with no recovery code left?
 Another tikontrol admin can remove and re-add your account; as the only admin, stop tikontrol, delete the `"mfa"`
