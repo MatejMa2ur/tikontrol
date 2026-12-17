@@ -12,6 +12,11 @@ still waiting for a test on real hardware.
   reaches nothing at home (no LAN devices, VLANs, tunnels, router settings or other VPN devices): it may only forward
   out of the WAN interface list. The rules go with the peer, and an existing device can be switched either way from
   the peers table.
+- **Desktop companion** for Windows, macOS and Linux (`src/companion`, [docs/COMPANION.md](docs/COMPANION.md)): a
+  small tray app. It picks up the VPN profile downloaded from Connect a device in one click, connects home through
+  the computer's own WireGuard (by itself when away), and shows this computer's Wi-Fi and delay, whether tikontrol is
+  reachable and the MikroTik devices nearby. Releases attach builds for each OS.
+- Profiles from Connect a device carry tikontrol's address as a comment, so the companion needs no typing.
 
 ## [0.1.0] - 2026-12-16
 

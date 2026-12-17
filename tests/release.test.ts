@@ -7,8 +7,9 @@ import { readFileSync, readdirSync } from 'node:fs'
 const read = (p: string) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8')
 const version = /^version = "(.+)"/m.exec(read('src/server/Cargo.toml'))![1]
 
-test('Cargo.toml, package.json and the changelog agree', () => {
+test('Cargo.toml files, package.json and the changelog agree', () => {
   assert.equal(JSON.parse(read('src/ui/package.json')).version, version)
+  assert.equal(/^version = "(.+)"/m.exec(read('src/companion/Cargo.toml'))![1], version, 'the desktop companion ships with each release')
   assert.match(read('CHANGELOG.md'), new RegExp(`^## \\[${version.replaceAll('.', '\\.')}\\] - \\d{4}-\\d{2}-\\d{2}$`, 'm'))
 })
 

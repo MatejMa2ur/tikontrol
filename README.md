@@ -141,6 +141,12 @@ less selfhost.sh   # read what it does first
 sh selfhost.sh
 ```
 
+### On your computer (optional)
+
+A small tray app for Windows, macOS and Linux: VPN home in one click (by itself when you're away), this computer's
+Wi-Fi and delay, and the MikroTik devices nearby. Download it from the latest release, then in tikontrol use
+**Settings → VPN → Connect a device** and click **Use it** in the app. See [COMPANION.md](docs/COMPANION.md).
+
 ### For development
 
 You need Node.js 24+ and a current Rust toolchain.
@@ -186,6 +192,7 @@ deploy/        Router installer and uninstaller, RouterOS App definition
 docs/          Install and deploy guides, plan, research, feature tracker, OpenAPI spec, screenshots
 src/server/    Rust server: RouterOS API client, auth, Safe apply, MCP; embeds the built UI
 src/ui/        Svelte 5 + Vite web UI
+src/companion/ Desktop companion app (Rust + egui): tray, VPN home, this computer's connection
 src/scripts/   Router snapshot, anonymiser, OUI table and progress counter
 tests/         UI logic and installer tests
 Containerfile  Multi-arch image (arm/v7, arm64, amd64), published to ghcr.io

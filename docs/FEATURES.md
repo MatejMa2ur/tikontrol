@@ -13,7 +13,7 @@ Clean-room: we copy the behaviour, never the assets.
 **Backing:** `ROS` = RouterOS API on the router · `CMR` = MikroTik CMR server · `tik` = our own logic/DB · `✗` = nothing can back it
 
 <!-- progress:start -->
-**Progress:** 133 ✅ · 132 🟨 · 0 🎨 · 55 ⬜ · 18 ➖ (338 items, 42% done) · 132 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
+**Progress:** 133 ✅ · 133 🟨 · 0 🎨 · 54 ⬜ · 18 ➖ (338 items, 42% done) · 133 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
 <!-- progress:end -->
 
 ---
@@ -422,7 +422,7 @@ before building it. Each row names the RouterOS feature that could back it.
 | Hotspot / Guest portal | RADIUS and external-portal authentication for guests | ROS hotspot profile `use-radius=yes`, `/radius service=hotspot`; external portal through a custom `login.html` redirect | 4 | ⬜ |
 | Hotspot / Guest portal | Data quota and rate limit per voucher (the voucher row covers create, print and expiry only) | ROS User Manager `/user-manager/limitation` `transfer-limit`, `rate-limit-*`, linked to profiles | 4 | ⬜ |
 | Hotspot / Guest portal | Portal extras: logo/background image, several languages, redirect URL after login, HTTPS portal certificate | ROS hotspot html dir + profile `login-by=https` `ssl-certificate=` | 4 | ⬜ |
-| Platform | Companion app for every device (WiFiman / Identity Endpoint style; design and recommendation in [research/companion_app.md](research/companion_app.md)): finds tikontrol and MikroTik routers on the LAN (MNDP), imports a VPN profile in one tap (WireGuard/BTH), runs a LAN and internet speed test, shows the current AP, band and signal. A WiFiman row exists only as ➖. | tik (PWA first; native shells optional) · ROS `/ip/neighbor`, `/tool/bandwidth-server` (btest) or a tik HTTPS speed endpoint | 4 | ⬜ |
+| Platform | Companion app for every device (WiFiman / Identity Endpoint style): **desktop app done as [COMPANION.md](COMPANION.md)** (`src/companion`, Rust + egui, about 6 MB, Windows/macOS/Linux): picks up the profile downloaded from Connect a device (one click; the download is deleted), VPN home from the tray through the OS's WireGuard, auto-connect away from home, home found by itself when the router announces itself (MNDP), this computer's Wi-Fi, gateway and delay, tikontrol reachable and Open, MikroTik devices nearby. Parsers and profile checks tested; runs on Linux under Xvfb with a stand-in nmcli. 🔌 connect and auto-connect on a real Windows, macOS and Linux laptop. Still open: phones (PWA only), speed test, invite links, remote desktop | tik · OS WireGuard (nmcli, wireguard.exe, scutil) · MNDP | 4 | 🟨 |
 | Platform | Wi-Fi and VPN provisioning profiles: an Apple `.mobileconfig`, Android/Windows Wi-Fi profiles and a WireGuard tunnel in one download per device (Identity Endpoint pushes Wi-Fi and VPN) | tik generates profiles in the browser; secrets never stored | 4 | ⬜ |
 | Dashboard | Scheduled speed tests (daily/weekly with history and an alert below a threshold). The speed test row covers runs on demand. | tik server scheduler (opt-in, outbound) | 3 | ⬜ |
 
