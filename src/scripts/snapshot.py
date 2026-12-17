@@ -119,6 +119,7 @@ Q = {
     "ipv6Pools": "[/ipv6/pool/print as-value proplist=name,prefix,prefix-length]",
     "ipv6Addresses": "[/ipv6/address/print as-value proplist=address,interface,from-pool,advertise,dynamic,comment]",
     "ipv6Dhcp": "[/ipv6/dhcp-client/print as-value proplist=interface,status,prefix,address,request,disabled,comment]",
+    "ipv6Neighbors": "[/ipv6/neighbor/print as-value proplist=address,mac-address,interface]",
     "ipv6DhcpServers": "[/ipv6/dhcp-server/print as-value proplist=name,interface,address-pool,disabled,comment]",
     # optional: the `ups` package (others give an error string: the UPS check reads "unknown")
     "ups": "[/system/ups/print as-value proplist=name,port,disabled,offline-time,min-runtime,alarm-setting,comment]",

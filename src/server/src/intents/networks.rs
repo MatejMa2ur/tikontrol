@@ -367,6 +367,52 @@ fn has_tag(r: &mut dyn Router, path: &str, tag: &str) -> bool {
     print(r, path, &["comment"], Some(("comment", tag))).unwrap_or_default().iter().any(|x| x.get("comment").is_some_and(|t| t == tag))
 }
 
+/// Each add with its tag, and notes for the plan.
+type Fences = (Vec<(Op, String)>, Vec<String>);
+
+/// IPv6 copies of the IPv4 fences on `ifn` that have none yet: its tikontrol isolation (tagged `tik:netiso:<name>`,
+/// so `set-network-isolation` and `remove-network` handle them) and tikontrol's "no internet" rule (same tag as the
+/// IPv4 one). Returns each add with its tag, and notes for the plan.
+fn v6_fences(r: &mut dyn Router, ifn: &str) -> Result<Fences, String> {
+    let mut out = vec![];
+    let mut notes = vec![];
+    let net = print(r, VLAN_IF, &["name", "comment"], Some(("name", ifn)))?
+        .into_iter()
+        .find(|v| v.get("name").is_some_and(|n| n == ifn))
+        .and_then(|v| v.get("comment").and_then(|t| t.strip_prefix("tik:net:")).map(String::from));
+    let mut fields = vec!["comment", "dynamic"];
+    fields.extend_from_slice(ISO_FIELDS);
+    let v4: Vec<Row> = print(r, FILTER, &fields, Some(("chain", "forward")))?.into_iter().filter(|x| x.get("chain").is_none_or(|c| c == "forward") && !truthy(x.get("dynamic")) && !truthy(x.get("disabled"))).collect();
+    let v6: Vec<Row> = print(r, V6FILTER, &["comment"], None).unwrap_or_default();
+    let v6_has = |t: &str| v6.iter().any(|x| x.get("comment").is_some_and(|c| c == t));
+    let first6 = if v4.is_empty() { None } else { first_rule(r, V6FILTER, "forward")? };
+    let at = |mut a: Vec<(&'static str, String)>, tag: &str| {
+        if let Some(id) = &first6 {
+            a.push(("place-before", id.clone()));
+        }
+        a.push(("comment", tag.to_string()));
+        a
+    };
+    if let Some(name) = &net {
+        let (c, ci) = (format!("tik:net:{name}"), format!("tik:netiso:{name}"));
+        let ours: Vec<&Row> = v4.iter().filter(|x| x.get("comment").is_some_and(|t| *t == c || *t == ci) && is_iso_rule(x, ifn)).collect();
+        let mode = current_iso(&ours, ifn);
+        if mode != Iso::None && !v6_has(&c) && !v6_has(&ci) {
+            for rule in iso_rules(ifn, mode) {
+                out.push((Op::add(V6FILTER, at(rule, &ci)), ci.clone()));
+            }
+            notes.push(format!("The network is {}: the same rules go into the IPv6 firewall.", iso_label(mode)));
+        }
+    }
+    let nowan = format!("tik:nowan:{ifn}");
+    if v4.iter().any(|x| x.get("comment") == Some(&nowan)) && !v6_has(&nowan) {
+        let rule = vec![("chain", "forward".to_string()), ("in-interface", ifn.to_string()), ("out-interface-list", "WAN".into()), ("connection-state", "new".into()), ("action", "drop".into())];
+        out.push((Op::add(V6FILTER, at(rule, &nowan)), nowan.clone()));
+        notes.push("Internet is off on this network: IPv6 gets the same block.".into());
+    }
+    Ok((out, notes))
+}
+
 /// Replaces the isolation rules of `ifn` on one filter table (IPv4 or IPv6) with those of `mode`, tagged `ci`.
 /// Returns the ops, their exact inverse and the mode found (enabled rules only). Nothing to do: empty ops.
 fn iso_swap(r: &mut dyn Router, path: &'static str, ifn: &str, c: &str, ci: &str, mode: Iso) -> Result<(Vec<Op>, Vec<Op>, Iso), String> {
@@ -612,6 +658,15 @@ fn build(i: &N, r: &mut dyn Router) -> Result<Plan, String> {
             }
             if !*internet {
                 ops.push(Op::add(FILTER, place(vec![("chain", "forward".into()), ("in-interface", ifn.clone()), ("out-interface-list", "WAN".into()), ("action", "drop".into())])));
+                // no internet over IPv6 either
+                if v6.is_some() {
+                    let first6 = first_rule(r, V6FILTER, "forward")?;
+                    let mut a = vec![("chain", "forward".into()), ("in-interface", ifn.clone()), ("out-interface-list", "WAN".into()), ("action", "drop".into())];
+                    if let Some(id) = first6 {
+                        a.push(("place-before", id));
+                    }
+                    ops.push(Op::add(V6FILTER, tag(a)));
+                }
             }
             let undo = undo_adds(&ops, &c);
             let mut p = plan(format!("Create network {name} (VLAN {vlan}, {}/{n})", ip(net)), Risk::Medium, ops, undo);
@@ -785,7 +840,18 @@ fn build(i: &N, r: &mut dyn Router) -> Result<Plan, String> {
                 if !print(r, V6ADDR, &[".id"], Some(("comment", &c)))?.is_empty() {
                     return Err(format!("{ifn} already has IPv6 from tikontrol: turn it off first"));
                 }
-                let mut p = plan(format!("IPv6 (SLAAC from {pool}) on {ifn}"), Risk::Low, vec![Op::add(V6ADDR, vec![("interface", ifn.clone()), ("from-pool", pool), ("advertise", "yes".into()), ("comment", c.clone())])], vec![remove(V6ADDR, &c)]);
+                let mut ops = vec![Op::add(V6ADDR, vec![("interface", ifn.clone()), ("from-pool", pool.clone()), ("advertise", "yes".into()), ("comment", c.clone())])];
+                let mut undo = vec![remove(V6ADDR, &c)];
+                // the network's IPv4 fences (isolation, no internet) apply to IPv6 too, or devices would go around them
+                let (fence, notes) = v6_fences(r, &ifn)?;
+                for (op, tag) in fence {
+                    if !undo.iter().any(|u| u.path == V6FILTER && u.find.as_ref().is_some_and(|(_, v)| *v == tag)) {
+                        undo.insert(0, remove(V6FILTER, &tag));
+                    }
+                    ops.push(op);
+                }
+                let mut p = plan(format!("IPv6 (SLAAC from {pool}) on {ifn}"), Risk::Low, ops, undo);
+                p.warnings.extend(notes);
                 p.warnings.push("Devices on this network get public IPv6 addresses. The default IPv6 firewall drops new inbound connections; check it is in place.".into());
                 p
             }
@@ -975,9 +1041,15 @@ fn build(i: &N, r: &mut dyn Router) -> Result<Plan, String> {
                 if !ours {
                     return Err(if at_create { format!("{ifn} was created without internet: remove and create the network again to change that") } else { format!("{ifn} is not blocked by tikontrol") });
                 }
-                // back where it was: before the rule that followed it
-                let undo = super::security::anchored(r, FILTER, Some(("chain", "forward")), &["chain", "in-interface", "out-interface-list", "connection-state", "action"], &c)?;
-                plan(format!("Internet on for {ifn}"), Risk::Low, vec![remove(FILTER, &c)], undo)
+                // back where it was: before the rule that followed it (IPv6 too, when it has one)
+                let fields = &["chain", "in-interface", "out-interface-list", "connection-state", "action"];
+                let mut ops = vec![remove(FILTER, &c)];
+                let mut undo = super::security::anchored(r, FILTER, Some(("chain", "forward")), fields, &c)?;
+                if has_tag(r, V6FILTER, &c) {
+                    ops.push(remove(V6FILTER, &c));
+                    undo.splice(0..0, super::security::anchored(r, V6FILTER, Some(("chain", "forward")), fields, &c)?);
+                }
+                plan(format!("Internet on for {ifn}"), Risk::Low, ops, undo)
             } else {
                 if ours || at_create {
                     return Err(format!("{ifn} already has no internet"));
@@ -994,7 +1066,19 @@ fn build(i: &N, r: &mut dyn Router) -> Result<Plan, String> {
                     a.push(("place-before", id));
                 }
                 a.push(("comment", c.clone()));
-                let mut p = plan(format!("Internet off for {ifn}"), Risk::Medium, vec![Op::add(FILTER, a)], vec![remove(FILTER, &c)]);
+                let mut ops = vec![Op::add(FILTER, a)];
+                let mut undo = vec![remove(FILTER, &c)];
+                // and over IPv6, when the network has it
+                if has_v6(r, &ifn) {
+                    let mut a6 = vec![("chain", "forward".to_string()), ("in-interface", ifn.clone()), ("out-interface-list", "WAN".into()), ("connection-state", "new".into()), ("action", "drop".into())];
+                    if let Some(id) = first_rule(r, V6FILTER, "forward")? {
+                        a6.push(("place-before", id));
+                    }
+                    a6.push(("comment", c.clone()));
+                    ops.push(Op::add(V6FILTER, a6));
+                    undo.insert(0, remove(V6FILTER, &c));
+                }
+                let mut p = plan(format!("Internet off for {ifn}"), Risk::Medium, ops, undo);
                 p.warnings.push("Devices there can't open new connections to the internet; they keep reaching the router (DNS, DHCP) and, unless isolated, your other networks. Connections already open keep going until they close.".into());
                 if print(r, BRIDGE, &["name"], Some(("name", &ifn)))?.iter().any(|x| x.get("name") == Some(&ifn)) {
                     p.warnings.push(format!("{ifn} is a whole bridge, usually your main network: every device on it loses the internet, possibly also this computer."));
@@ -1656,6 +1740,62 @@ mod tests {
         assert!(iso.contains(r#"place-before=[:pick [/ip/firewall/filter/find comment="tik:net:IoT"] 0]"#), "{iso}");
         let net = undo.iter().position(|c| c.ends_with("comment=tik:net:IoT") && c.starts_with("/ip/firewall")).unwrap();
         assert!(net < undo.iter().position(|c| c == iso).unwrap(), "the anchor comes back first");
+    }
+
+    #[test]
+    fn ipv6_later_gets_the_networks_isolation_and_no_internet_rules() {
+        let mut f = iso_fake(vec![
+            row(&[(".id", "*1"), ("chain", "forward"), ("in-interface", "vlan30"), ("out-interface-list", "!WAN"), ("connection-state", "new"), ("action", "drop"), ("comment", "tik:netiso:IoT")]),
+            row(&[(".id", "*2"), ("chain", "forward"), ("in-interface", "vlan30"), ("out-interface-list", "WAN"), ("connection-state", "new"), ("action", "drop"), ("comment", "tik:nowan:vlan30")]),
+            row(&[(".id", "*3"), ("chain", "forward"), ("in-interface", "vlan40"), ("out-interface-list", "!WAN"), ("action", "drop"), ("comment", "tik:net:Other")]),
+        ]);
+        f.answers.insert("/ipv6/pool/print".into(), Ok(vec![row(&[("name", "pd")])]));
+        f.answers.insert("/ipv6/firewall/filter/print".into(), Ok(vec![row(&[(".id", "*30"), ("chain", "forward"), ("comment", "tik:netiso:Other")])]));
+        let p = go(json!({"kind":"ipv6-lan","interface":"vlan30","pool":"pd"}), &mut f).unwrap();
+        assert_eq!(
+            p.cli()[1..],
+            [
+                "/ipv6/firewall/filter/add chain=forward in-interface=vlan30 out-interface-list=\"!WAN\" connection-state=new action=drop place-before=*30 comment=tik:netiso:IoT",
+                "/ipv6/firewall/filter/add chain=forward in-interface=vlan30 out-interface-list=WAN connection-state=new action=drop place-before=*30 comment=tik:nowan:vlan30",
+            ]
+        );
+        assert_eq!(p.undo_cli(), [r#"/ipv6/firewall/filter/remove [find comment="tik:nowan:vlan30"]"#, r#"/ipv6/firewall/filter/remove [find comment="tik:netiso:IoT"]"#, r#"/ipv6/address/remove [find comment="tik:v6lan:vlan30"]"#]);
+        // already fenced over IPv6: nothing added twice; both-way isolation: two rules, one undo
+        f.answers.insert("/ipv6/firewall/filter/print".into(), Ok(vec![row(&[("comment", "tik:netiso:IoT")]), row(&[("comment", "tik:nowan:vlan30")])]));
+        assert_eq!(go(json!({"kind":"ipv6-lan","interface":"vlan30","pool":"pd"}), &mut f).unwrap().cli().len(), 1);
+        let mut f = iso_fake(vec![row(&[("chain", "forward"), ("in-interface", "vlan30"), ("out-interface-list", "!WAN"), ("action", "drop"), ("comment", "tik:net:IoT")]), row(&[("chain", "forward"), ("out-interface", "vlan30"), ("in-interface-list", "!WAN"), ("action", "drop"), ("comment", "tik:net:IoT")])]);
+        f.answers.insert("/ipv6/pool/print".into(), Ok(vec![row(&[("name", "pd")])]));
+        let p = go(json!({"kind":"ipv6-lan","interface":"vlan30","pool":"pd"}), &mut f).unwrap();
+        assert_eq!(p.cli().iter().filter(|c| c.starts_with("/ipv6/firewall/filter/add")).count(), 2);
+        assert_eq!(p.undo_cli().len(), 2);
+        // a plain interface without tikontrol rules: just the address
+        assert_eq!(go(json!({"kind":"ipv6-lan","interface":"vlan50","pool":"pd"}), &mut f).unwrap().cli().len(), 1);
+    }
+
+    #[test]
+    fn no_internet_blocks_ipv6_too() {
+        let mut f = fake();
+        f.answers.insert("/ipv6/pool/print".into(), Ok(vec![row(&[("name", "pd")])]));
+        let p = go(json!({"kind":"create-network","name":"IoT","vlan":30,"subnet":"10.0.30.0/24","internet":false,"ipv6_pool":"pd"}), &mut f).unwrap();
+        assert!(p.cli().iter().any(|c| c.starts_with("/ipv6/firewall/filter/add chain=forward in-interface=vlan30 out-interface-list=WAN action=drop") && c.ends_with("comment=tik:net:IoT")), "{:?}", p.cli());
+        assert!(p.undo_cli().contains(&r#"/ipv6/firewall/filter/remove [find comment="tik:net:IoT"]"#.to_string()));
+
+        let mut f = fake();
+        f.answers.insert("/interface/print".into(), Ok(vec![row(&[("name", "vlan30")])]));
+        f.answers.insert("/interface/list/print".into(), Ok(vec![row(&[("name", "WAN")])]));
+        f.answers.insert("/ipv6/address/print".into(), Ok(vec![row(&[("interface", "vlan30"), ("address", "2001:db8:30::1/64")])]));
+        f.answers.insert("/ip/firewall/filter/print".into(), Ok(vec![row(&[(".id", "*7"), ("chain", "forward")])]));
+        let off = go(json!({"kind":"set-internet-access","interface":"vlan30","enabled":false}), &mut f).unwrap();
+        assert_eq!(off.cli()[1], "/ipv6/firewall/filter/add chain=forward in-interface=vlan30 out-interface-list=WAN connection-state=new action=drop comment=tik:nowan:vlan30");
+        assert_eq!(off.undo_cli(), [r#"/ipv6/firewall/filter/remove [find comment="tik:nowan:vlan30"]"#, r#"/ip/firewall/filter/remove [find comment="tik:nowan:vlan30"]"#]);
+        // on again: both removed, both come back
+        let rule = |id: &str| row(&[(".id", id), ("chain", "forward"), ("in-interface", "vlan30"), ("out-interface-list", "WAN"), ("connection-state", "new"), ("action", "drop"), ("comment", "tik:nowan:vlan30")]);
+        f.answers.insert("/ip/firewall/filter/print".into(), Ok(vec![rule("*8"), row(&[(".id", "*7"), ("chain", "forward")])]));
+        f.answers.insert("/ipv6/firewall/filter/print".into(), Ok(vec![rule("*9"), row(&[(".id", "*10"), ("chain", "forward")])]));
+        let on = go(json!({"kind":"set-internet-access","interface":"vlan30","enabled":true}), &mut f).unwrap();
+        assert_eq!(on.cli(), [r#"/ip/firewall/filter/remove [find comment="tik:nowan:vlan30"]"#, r#"/ipv6/firewall/filter/remove [find comment="tik:nowan:vlan30"]"#]);
+        assert!(on.undo_cli()[0].starts_with("/ipv6/firewall/filter/add") && on.undo_cli()[0].contains("place-before=*10"), "{:?}", on.undo_cli());
+        assert!(on.undo_cli()[1].starts_with("/ip/firewall/filter/add") && on.undo_cli()[1].contains("place-before=*7"));
     }
 
     #[test]

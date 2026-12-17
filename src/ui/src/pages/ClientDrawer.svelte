@@ -81,7 +81,12 @@
   let moveTo = $state('')
   const moveNet = $derived(moveNets.find((x) => x.name === moveTo))
   // the device this browser runs on, by the address the server sees (not reliable behind a proxy: a hint, not a guard)
-  const selfMacs = $derived(session.me?.you ? clients.filter((x) => x.ip === session.me?.you).map((x) => x.mac) : [])
+  const selfMacs = $derived.by(() => {
+    const you = session.me?.you?.toLowerCase()
+    if (!you) return []
+    // IPv4 from the client list, IPv6 from the router's neighbour table
+    return [...clients.filter((x) => x.ip === you).map((x) => x.mac), ...(raw.ipv6Neighbors ?? []).filter((n: any) => String(n.address ?? '').toLowerCase() === you).map((n: any) => String(n['mac-address'] ?? ''))].filter(Boolean)
+  })
   const move = $derived(moveNet ? moveDevice({ mac: c.mac, wired: c.wired, port: c.port }, moveNet, {
     bridgePorts: bports,
     macsOnPort: (p) => (raw.bridgeHosts ?? []).filter((h: any) => !h.local && h['on-interface'] === p).map((h: any) => String(h['mac-address'] ?? '')),
@@ -407,7 +412,7 @@
         <select aria-label="Network to move to" bind:value={moveTo}><option value="">Choose a network</option>{#each moveNets as x (x.name)}<option value={x.name}>{x.name} (VLAN {x.vlan})</option>{/each}</select>
         <button class="btn" disabled={!move || 'why' in move} aria-describedby="move-why" onclick={() => { if (move && !('why' in move)) review(move.title, move.cmds, move.intent) }}>Move</button>
       {/if}
-      <p class="small muted" id="move-why" role="status">{!moveNets.length ? "The router doesn't know which bridge this device is on, so there is no network to move it to." : !move ? 'Choose a network first.' : 'why' in move ? move.why : ''}</p>
+      <p class="small muted" id="move-why" role="status">{!moveNets.length ? "The router doesn't know which bridge this device is on, so there is no network to move it to." : !move ? 'Choose a network first.' : 'why' in move ? move.why : (move.warn ?? '')}</p>
       {#if moveSsids.length}<p class="small muted">Or join it to the Wi-Fi {moveSsids.map((x) => `“${x}”`).join(', ')}, which is on that network already.</p>{/if}
     </Field>
     <Field label="Network override" help={c.wired ? 'Wi-Fi clients only: this router\'s switch chip has no per-device VLAN for wired ports (use a port profile instead)' : 'Put this Wi-Fi device on another VLAN'}><input type="text" inputmode="numeric" bind:value={s.vlan} placeholder={vlanNow ? `VLAN ${vlanNow} now` : 'VLAN ID (none)'} disabled={c.wired} />

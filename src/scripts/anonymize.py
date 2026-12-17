@@ -96,6 +96,8 @@ d = scrub(d)
 for m in d.get("sfpMon") if isinstance(d.get("sfpMon"), list) else []:
     if isinstance(m, dict):
         m.update({k: v for k, v in (("sfp-vendor-name", "Example Optics"), ("sfp-vendor-part-number", "EX-SFP-10G")) if m.get(k)})
+# IPv6 neighbours: link-local and ULA addresses carry MAC-derived bits the rewrites above don't cover
+d.pop("ipv6Neighbors", None)
 d["identity"] = "Router"
 d["cloud"] = {**d.get("cloud", {}), "public-address": None, "dns-name": None}
 d["clock"] = {"time-zone-name": "Etc/UTC", "date": "2026-01-15", "time": "12:00:00"}

@@ -168,10 +168,14 @@
     ...(n.igmp && !bridge['igmp-snooping'] ? [`/interface/bridge/set ${bridge.name ?? 'bridge'} igmp-snooping=yes`] : []),
     ...(n.ipv6 && v6pool ? [`/ipv6/address/add interface=vlan${n.vlan} from-pool=${v6pool} advertise=yes`] : []),
     ...(n.filter !== 'none' ? [`# content filter: clients get DNS ${nDns.join(',')}`] : []),
-    ...(n.iot ? [
-      `${wifiPkg === 'wifi' ? '/interface/wifi' : '/interface/wireless'}/add master-interface=${n.radio} ssid=${rosQuote(n.ssid)} (WPA2, password not shown) client-isolation=${n.clientIso ? 'yes' : 'no'}`,
+    // the wifi package joins the VLAN through the virtual AP's datapath; legacy wireless through a bridge port
+    ...(n.iot ? (wifiPkg === 'wifi' ? [
+      `/interface/wifi/add master-interface=${n.radio} configuration.ssid=${rosQuote(n.ssid)} security.authentication-types=wpa2-psk security.passphrase=(not shown) datapath.client-isolation=${n.clientIso ? 'yes' : 'no'} datapath.bridge=(bridge of ${n.radio}) datapath.vlan-id=${n.vlan}`,
+    ] : [
+      `/interface/wireless/security-profiles/add mode=dynamic-keys authentication-types=wpa2-psk wpa2-pre-shared-key=(not shown)`,
+      `/interface/wireless/add master-interface=${n.radio} ssid=${rosQuote(n.ssid)} default-forwarding=${n.clientIso ? 'no' : 'yes'}`,
       `/interface/bridge/port/add bridge=(bridge of ${n.radio}) interface=(the new Wi-Fi) pvid=${n.vlan}`,
-    ] : []),
+    ]) : []),
   ])
   const objects = $derived(cmds.filter((c) => !c.startsWith('#')).length)
   const nProblem = $derived(

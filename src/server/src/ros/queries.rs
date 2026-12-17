@@ -178,6 +178,8 @@ const QUERIES: &[Q] = &[
     q("ipv6Addresses", "/ipv6/address/print", &["address", "interface", "from-pool", "advertise", "dynamic", "comment"]),
     // the ISP side of IPv6 (lib/ipv6.ts): is a prefix requested and handed out?
     q("ipv6Dhcp", "/ipv6/dhcp-client/print", &["interface", "status", "prefix", "address", "request", "disabled", "comment"]).arrays(&["request"]),
+    // which device a browser reaching tikontrol over IPv6 is (Move to network warns before moving it)
+    q("ipv6Neighbors", "/ipv6/neighbor/print", &["address", "mac-address", "interface"]),
     q("ipv6DhcpServers", "/ipv6/dhcp-server/print", &["name", "interface", "address-pool", "disabled", "comment"]),
     // optional: the `ups` package; without it the key is missing and the UPS check reads "unknown" (lib/resilience.ts)
     q("ups", "/system/ups/print", &["name", "port", "disabled", "offline-time", "min-runtime", "alarm-setting", "comment"]),

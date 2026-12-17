@@ -574,8 +574,7 @@ fn build(w: W, r: &mut dyn Router) -> Result<Plan, String> {
             let bridge = match vlan {
                 None => None,
                 Some(_) => Some(
-                    r.run(&Cmd::new("/interface/bridge/port/print").proplist(&["interface", "bridge"]).query("interface", &m))
-                        .unwrap_or_default()
+                    r.run(&Cmd::new("/interface/bridge/port/print").proplist(&["interface", "bridge"]).query("interface", &m))?
                         .into_iter()
                         .find(|x| x.get("interface") == Some(&m))
                         .and_then(|x| x.get("bridge").cloned())
@@ -583,7 +582,7 @@ fn build(w: W, r: &mut dyn Router) -> Result<Plan, String> {
                             // wifi package: the master may join its bridge through datapath.bridge only
                             Pkg::Wifi => r
                                 .run(&Cmd::new("/interface/wifi/print").proplist(&["name", "datapath.bridge"]).query("name", &m))
-                                .unwrap_or_default()
+                                .ok()?
                                 .into_iter()
                                 .find(|x| x.get("name") == Some(&m))
                                 .and_then(|x| x.get("datapath.bridge").filter(|b| !b.is_empty()).cloned()),
