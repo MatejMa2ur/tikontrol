@@ -71,8 +71,8 @@
       noWanWhy: wanDrop.some((r) => r.comment === `tik:nowan:${a.interface}`) ? '' : wanDrop.some((r) => String(r.comment ?? '').startsWith('tik:net:')) ? 'Off since the network was created; remove and create it again to change that' : wanDrop.length ? 'Off by a firewall rule made outside tikontrol' : '',
       conflict: srv?.['conflict-detection'] === true || srv?.['conflict-detection'] === 'true',
       relay: relay ? String(relay['dhcp-server'] ?? '') : '', relayTik: relay?.comment === `tik:relay:${a.interface}`,
-      alertOn: !!alert && alert.disabled !== true && alert.disabled !== 'true', alertTik: alert?.comment === `tik:dhcp-alert:${a.interface}`,
-      rogue: macList(alert?.['unknown-server']).filter((m) => !valid.includes(m.toUpperCase())),
+      alertOn: !!alert && alert.disabled !== true && alert.disabled !== 'true', alertExists: !!alert, alertTik: alert?.comment === `tik:dhcp-alert:${a.interface}`,
+      rogue: alert?.disabled === true || alert?.disabled === 'true' ? [] : macList(alert?.['unknown-server']).filter((m) => !valid.includes(m.toUpperCase())),
     }
   })
   type Net = (typeof existing)[number]
@@ -366,11 +366,11 @@
     <Field label="Conflict detection" help="Pings an address before handing it out and skips it when something answers" na={ed.server ? undefined : 'No DHCP server on this network'}>
       {#if ed.server}<span class="pill" class:ok={ed.conflict}>{ed.conflict ? 'On' : 'Off'}</span><button class="btn small" onclick={() => { setConflict(ed!, !ed!.conflict); ed = null }}>{ed.conflict ? 'Turn off' : 'Turn on'}</button>{/if}
     </Field>
-    <Field label="Rogue DHCP alert" help="The router reports DHCP servers other than itself on this network (Alarm Manager raises an alert). Detection only" na={dhcpAlerts === undefined ? 'Not readable on this router' : ed.server ? undefined : 'No DHCP server on this network'}>
+    <Field label="Rogue DHCP alert" help={`The router reports DHCP servers other than itself on this network and Alarm Manager raises an alert. Detection only. The router keeps an unknown server listed (and the alarm stays on) until the alert is reset on the router${ed.alertExists && !ed.alertTik ? '. This alert was set up outside tikontrol, so it is shown but not changed here' : ''}`} na={dhcpAlerts === undefined ? 'Not readable on this router' : ed.server ? undefined : 'No DHCP server on this network'}>
       {#if dhcpAlerts !== undefined && ed.server}
         <span class="pill" class:ok={ed.alertOn && !ed.rogue.length} class:bad={ed.rogue.length > 0}>{ed.rogue.length ? `${ed.rogue.length} unknown server${ed.rogue.length > 1 ? 's' : ''}` : ed.alertOn ? 'On' : 'Off'}</span>
         {#if ed.rogue.length}<span class="mono small">{ed.rogue.join(', ')}</span>{/if}
-        {#if !ed.alertOn && !ed.alertTik}<button class="btn small" onclick={() => { setDhcpAlert(ed!, true); ed = null }}>Turn on</button>
+        {#if !ed.alertExists}<button class="btn small" onclick={() => { setDhcpAlert(ed!, true); ed = null }}>Turn on</button>
         {:else if ed.alertTik}<button class="btn small" onclick={() => { setDhcpAlert(ed!, false); ed = null }}>Turn off</button>{/if}
       {/if}
     </Field>

@@ -276,11 +276,32 @@ pub struct Alerts {
     pub next_id: u64,
     /// newest first-seen time already checked for the "new client" rule (0 = not started)
     pub seen_until: u64,
-    /// VPN sessions connected at the last tick (key -> label); None until the first baseline
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub vpn: Option<BTreeMap<String, String>>,
-    /// tikontrol sign-in addresses seen per user, oldest first
-    pub logins: BTreeMap<String, Vec<String>>,
+    /// VPN sessions connected at the last tick, per source ("ppp", "wg"): key -> label. A source
+    /// with no entry has no baseline yet.
+    pub vpn: BTreeMap<String, BTreeMap<String, String>>,
+    /// tikontrol sign-in addresses seen per user
+    pub logins: BTreeMap<String, Logins>,
+    /// last time a held condition (HOLD) was true, so it clears only after it stayed away a while
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub last_true: BTreeMap<String, u64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Logins {
+    /// most recently used last
+    pub addrs: Vec<String>,
+    /// last sign-in, to evict the least recently seen user first
+    pub last: u64,
+}
+
+/// Conditions that clear only after staying false this long: loop protection re-enables a port after
+/// its disable time, and a loop that is still there trips it again, which would fire on every cycle.
+const HOLD: &[(&str, u64)] = &[("loopDetected", 900)];
+
+fn hold(key: &str) -> Option<u64> {
+    let rule = key.split(':').next().unwrap_or("");
+    HOLD.iter().find(|(r, _)| *r == rule).map(|(_, s)| *s)
 }
 
 /// Older state files have `"alerts": null`; read that (or anything unreadable) as the defaults.
@@ -333,6 +354,7 @@ pub fn conditions(r: &Rules, i: &Inputs) -> (Vec<Cond>, BTreeSet<&'static str>) 
             out.push(Cond { key: "unreachable".into(), rule: "unreachable", text: "tikontrol cannot read the router".into(), detail: Some(clean(e, 300)) });
         }
     }
+    let mut extra = Vec::new();
     let mut c = |key: String, rule: &'static str, text: String| out.push(Cond { key, rule, text, detail: None });
     let healthy = i.error.is_none() && i.snap.is_some();
     if healthy {
@@ -366,17 +388,26 @@ pub fn conditions(r: &Rules, i: &Inputs) -> (Vec<Cond>, BTreeSet<&'static str>) 
         }
         // detectors over data that may be missing (older RouterOS, no PoE, query failed): a rule whose
         // data wasn't read is not evaluated, so its alerts neither fire nor clear
+        // one alert per interface, the list in the (local-only) detail: the key stays the same while
+        // the list changes, so a growing list doesn't fire again and again
+        let group = |rule: &'static str, ifn: &str, text: String, items: &[String]| Cond {
+            key: format!("{rule}:{}", clean(ifn, 64)),
+            rule,
+            text,
+            detail: Some(items.iter().take(50).map(|x| clean(x, 200)).collect::<Vec<_>>().join("\n")),
+        };
         if let Some(found) = detect::rogue_dhcp(s) {
             evaluated.insert("rogueDhcp");
-            for (ifn, m) in found.into_iter().filter(|_| r.rogue_dhcp.enabled).take(MAX_NEW_CLIENTS) {
-                let (ifn, m) = (clean(&ifn, 64), clean(&m, 17));
-                c(format!("rogueDhcp:{ifn}/{m}"), "rogueDhcp", format!("Unknown DHCP server {m} answered on {ifn}"));
+            for (ifn, macs) in found.iter().filter(|_| r.rogue_dhcp.enabled) {
+                let n = macs.len();
+                extra.push(group("rogueDhcp", ifn, format!("{n} unknown DHCP server{} on {}", if n == 1 { "" } else { "s" }, clean(ifn, 64)), macs));
             }
         }
         if let Some(found) = detect::ip_conflicts(s) {
             evaluated.insert("ipConflict");
-            for (ip, text) in found.into_iter().filter(|_| r.ip_conflict.enabled).take(MAX_NEW_CLIENTS) {
-                c(format!("ipConflict:{}", clean(&ip, 15)), "ipConflict", format!("IP conflict: {}", clean(&text, 200)));
+            for (ifn, list) in found.iter().filter(|_| r.ip_conflict.enabled) {
+                let n = list.len();
+                extra.push(group("ipConflict", ifn, format!("{n} IP conflict{} on {}", if n == 1 { "" } else { "s" }, clean(ifn, 64)), list));
             }
         }
         if let Some(found) = detect::loops(s) {
@@ -407,6 +438,7 @@ pub fn conditions(r: &Rules, i: &Inputs) -> (Vec<Cond>, BTreeSet<&'static str>) 
             }
         }
     }
+    out.extend(extra);
     (out, evaluated)
 }
 
@@ -427,6 +459,9 @@ impl Alerts {
         let mut fired = Vec::new();
         let mut changed = false;
         let now_true: BTreeSet<String> = conds.iter().map(|c| c.key.clone()).collect();
+        for k in now_true.iter().filter(|k| hold(k).is_some()) {
+            self.last_true.insert(k.clone(), t);
+        }
         for c in conds {
             if !self.active.contains_key(&c.key) {
                 let id = self.record(t, c.rule, c.text, c.detail, None);
@@ -434,9 +469,10 @@ impl Alerts {
                 fired.push(id);
             }
         }
-        let gone: Vec<(String, u64)> = self.active.iter().filter(|(k, _)| !now_true.contains(*k) && evaluated.contains(k.split(':').next().unwrap_or(""))).map(|(k, v)| (k.clone(), *v)).collect();
+        let gone: Vec<(String, u64)> = self.active.iter().filter(|(k, _)| !now_true.contains(*k) && evaluated.contains(k.split(':').next().unwrap_or("")) && hold(k).is_none_or(|h| self.last_true.get(*k).is_none_or(|l| t >= l + h))).map(|(k, v)| (k.clone(), *v)).collect();
         for (k, id) in gone {
             self.active.remove(&k);
+            self.last_true.remove(&k);
             if let Some(a) = self.history.iter_mut().find(|a| a.id == id) {
                 a.cleared = Some(t);
             }
@@ -461,17 +497,26 @@ impl Alerts {
         (fired, changed)
     }
 
-    /// VPN sessions that connected or disconnected since the last tick, as one-shot alerts. The first
-    /// call only takes a baseline; it keeps tracking while the rule is off, so turning it on doesn't flood.
-    pub fn vpn_step(&mut self, t: u64, now: BTreeMap<String, String>) -> (Vec<u64>, bool) {
-        let now: BTreeMap<String, String> = now.into_iter().take(MAX_HISTORY).map(|(k, v)| (clean(&k, 200), clean(&v, 120))).collect();
-        let Some(before) = self.vpn.take() else {
-            self.vpn = Some(now);
-            return (vec![], true);
-        };
-        let changed = before != now;
-        let (up, down) = detect::vpn_changes(&before, &now);
-        self.vpn = Some(now);
+    /// VPN sessions that connected or disconnected since the last tick, as one-shot alerts. Each source
+    /// is compared only with its own previous set, and only when it was read this tick; its first read
+    /// is a baseline. It keeps tracking while the rule is off, so turning it on doesn't flood.
+    pub fn vpn_step(&mut self, t: u64, read: detect::VpnRead) -> (Vec<u64>, bool) {
+        let tidy = |m: BTreeMap<String, String>| -> BTreeMap<String, String> { m.into_iter().take(MAX_HISTORY).map(|(k, v)| (clean(&k, 200), clean(&v, 120))).collect() };
+        let wg = read.wg.map(|p| detect::wg_connected(self.vpn.get("wg"), &p.into_iter().map(|(k, l, a)| (clean(&k, 200), l, a)).collect::<Vec<_>>()));
+        let (mut up, mut down, mut changed) = (vec![], vec![], false);
+        for (src, now) in [("ppp", read.ppp), ("wg", wg)] {
+            let Some(now) = now.map(tidy) else { continue };
+            match self.vpn.insert(src.into(), now.clone()) {
+                None => changed = true,
+                Some(before) if before != now => {
+                    let (u, d) = detect::vpn_changes(&before, &now);
+                    up.extend(u);
+                    down.extend(d);
+                    changed = true;
+                }
+                Some(_) => {}
+            }
+        }
         let mut fired = vec![];
         if self.rules.vpn_session.enabled {
             let events = up.into_iter().map(|l| format!("VPN connected: {l}")).chain(down.into_iter().map(|l| format!("VPN disconnected: {l}")));
@@ -482,27 +527,29 @@ impl Alerts {
         (fired, changed)
     }
 
-    /// A successful tikontrol sign-in. Alerts when a user who has signed in before comes from an
-    /// address not seen for them; a user's first sign-in only remembers the address.
+    /// A successful tikontrol sign-in (password, MFA or a restored "keep me signed in" session).
+    /// Alerts when a user who has signed in before comes from an address not seen for them; a user's
+    /// first sign-in only remembers the address.
     pub fn sign_in(&mut self, t: u64, user: &str, addr: &str) -> Option<u64> {
         let (user, addr) = (clean(user, 64), clean(addr, 64));
         if !self.logins.contains_key(&user) {
             if self.logins.len() >= MAX_LOGIN_USERS {
-                let oldest = self.logins.keys().next().cloned().unwrap_or_default();
-                self.logins.remove(&oldest);
+                let lru = self.logins.iter().min_by_key(|(_, l)| l.last).map(|(u, _)| u.clone()).unwrap_or_default();
+                self.logins.remove(&lru);
             }
-            self.logins.insert(user, vec![addr]);
+            self.logins.insert(user, Logins { addrs: vec![addr], last: t });
             return None;
         }
         let known = self.logins.get_mut(&user)?;
-        if let Some(i) = known.iter().position(|a| *a == addr) {
-            let a = known.remove(i);
-            known.push(a); // most recent last, so the oldest ages out first
+        known.last = t;
+        if let Some(i) = known.addrs.iter().position(|a| *a == addr) {
+            let a = known.addrs.remove(i);
+            known.addrs.push(a); // most recent last, so the oldest ages out first
             return None;
         }
-        known.push(addr.clone());
-        if known.len() > MAX_ADDRS_PER_USER {
-            known.remove(0);
+        known.addrs.push(addr.clone());
+        if known.addrs.len() > MAX_ADDRS_PER_USER {
+            known.addrs.remove(0);
         }
         self.rules.admin_new_address.enabled.then(|| self.record(t, "adminNewAddress", format!("{user} signed in to tikontrol from a new address {addr}"), None, Some(t)))
     }
@@ -677,8 +724,8 @@ pub fn tick(app: &App) {
     let mut st = lock(&app.store);
     let (conds, evaluated) = conditions(&st.state.alerts.rules, &inputs);
     let (mut fired, mut changed) = st.state.alerts.step(t, conds, &evaluated, &inputs.new_clients);
-    if let Some(v) = inputs.snap.filter(|_| inputs.error.is_none()).and_then(detect::vpn_sessions) {
-        let (f, c) = st.state.alerts.vpn_step(t, v);
+    if let Some(snap) = inputs.snap.filter(|_| inputs.error.is_none()) {
+        let (f, c) = st.state.alerts.vpn_step(t, detect::vpn_read(snap));
         fired.extend(f);
         changed |= c;
     }
@@ -1096,20 +1143,25 @@ mod tests {
         for id in ["rogueDhcp", "ipConflict", "loopDetected", "poeFault"] {
             assert!(!ev.contains(id), "{id}: no data, keeps its state");
         }
-        s["dhcpAlerts"] = json!([{ "interface": "bridge", "valid-server": ["02:00:00:00:00:01"], "unknown-server": ["02:00:00:00:00:66"] }]);
-        s["arp"] = json!([{ "address": "192.0.2.9", "mac-address": "02:00:00:00:00:07", "status": "reachable" }]);
-        s["leases"] = json!([{ "address": "192.0.2.9", "mac-address": "02:00:00:00:00:08", "status": "bound" }]);
+        s["dhcpAlerts"] = json!([{ "interface": "bridge", "valid-server": ["02:00:00:00:00:01"], "unknown-server": ["02:00:00:00:00:66", "02:00:00:00:00:67"] }]);
+        s["arp"] = json!([{ "address": "192.0.2.9", "mac-address": "02:00:00:00:00:07", "interface": "bridge", "status": "reachable" }]);
+        s["leases"] = json!([{ "address": "192.0.2.9", "mac-address": "02:00:00:00:00:08", "status": "bound" }, { "address": "192.0.2.9", "mac-address": "02:00:00:00:00:09", "status": "bound" }]);
+        s["dhcpServers"] = json!([{ "name": "lan", "interface": "bridge" }]);
         s["ethernet"] = json!([{ "name": "ether3", "loop-protect-status": "disable" }]);
         s["poeMon"] = json!([{ "name": "ether4", "poe-out-status": "short-circuit" }]);
         s["routerboard"] = json!({ "current-firmware": "7.19", "upgrade-firmware": "7.20" });
         let (c, ev) = conditions(&r, &Inputs { snap: Some(&s), ..Default::default() });
-        assert_eq!(keys(&c), ["updateAvailable:firmware:7.20", "rogueDhcp:bridge/02:00:00:00:00:66", "ipConflict:192.0.2.9", "loopDetected:ether3", "poeFault:ether4"]);
+        assert_eq!(keys(&c), ["updateAvailable:firmware:7.20", "loopDetected:ether3", "poeFault:ether4", "rogueDhcp:bridge", "ipConflict:bridge"]);
+        assert_eq!(c[3].text, "2 unknown DHCP servers on bridge");
+        assert_eq!(c[3].detail.as_deref(), Some("02:00:00:00:00:66\n02:00:00:00:00:67"), "the list stays local");
+        assert_eq!(c[4].text, "1 IP conflict on bridge");
+        assert!(c[4].detail.as_deref().unwrap().contains("2 devices"));
         assert!(["rogueDhcp", "ipConflict", "loopDetected", "poeFault"].iter().all(|id| ev.contains(id)));
         let mut off = r.clone();
         off.rogue_dhcp.enabled = false;
         off.poe_fault.enabled = false;
         let (c, ev) = conditions(&off, &Inputs { snap: Some(&s), ..Default::default() });
-        assert_eq!(keys(&c).len(), 3);
+        assert_eq!(keys(&c).len(), 3, "{c:?}");
         assert!(ev.contains("rogueDhcp"), "a disabled rule clears its alerts");
         assert!(off.validate().is_ok());
         off.vpn_session.threshold = Some(5.0);
@@ -1120,22 +1172,46 @@ mod tests {
     }
 
     #[test]
-    fn vpn_sessions_baseline_then_connect_and_disconnect() {
+    fn vpn_sessions_baseline_then_connect_and_disconnect_per_source() {
         let mut a = Alerts::default();
-        let m = |v: &[(&str, &str)]| v.iter().map(|(k, l)| (k.to_string(), l.to_string())).collect::<BTreeMap<_, _>>();
-        assert_eq!(a.vpn_step(10, m(&[("ppp:l2tp:alice", "alice (l2tp)")])), (vec![], true), "first run: baseline only");
+        let m = |v: &[(&str, &str)]| Some(v.iter().map(|(k, l)| (k.to_string(), l.to_string())).collect::<BTreeMap<_, _>>());
+        let ppp = |v: &[(&str, &str)]| detect::VpnRead { ppp: m(v), wg: None };
+        let wg = |v: &[(&str, &str, u64)]| detect::VpnRead { ppp: None, wg: Some(v.iter().map(|(k, l, s)| (k.to_string(), l.to_string(), Some(*s))).collect()) };
+        assert_eq!(a.vpn_step(10, ppp(&[("ppp:l2tp:alice", "alice (l2tp)")])), (vec![], true), "first read: baseline only");
+        assert_eq!(a.vpn_step(15, wg(&[("wg:wg0:AAAA", "phone (WireGuard wg0)", 30)])), (vec![], true), "WireGuard's first read is its own baseline");
         assert!(a.history.is_empty());
-        assert_eq!(a.vpn_step(40, m(&[("ppp:l2tp:alice", "alice (l2tp)")])), (vec![], false));
-        let (f, _) = a.vpn_step(70, m(&[("wg:wg0:AAAA", "phone (WireGuard wg0)")]));
+        // PPP not read this tick (query failed): alice is not "disconnected"
+        assert_eq!(a.vpn_step(40, wg(&[("wg:wg0:AAAA", "phone (WireGuard wg0)", 60)])), (vec![], false));
+        let (f, _) = a.vpn_step(70, ppp(&[("ppp:sstp:bob", "bob (sstp)")]));
         assert_eq!(f.len(), 2);
         let texts: Vec<&str> = a.history.iter().map(|x| x.text.as_str()).collect();
-        assert_eq!(texts, ["VPN connected: phone (WireGuard wg0)", "VPN disconnected: alice (l2tp)"]);
+        assert_eq!(texts, ["VPN connected: bob (sstp)", "VPN disconnected: alice (l2tp)"]);
         assert!(a.history.iter().all(|x| x.rule == "vpnSession" && x.severity == Severity::Info && x.cleared == Some(70)));
+        // an idle WireGuard peer (5 min) stays connected; 11 min is a disconnect
+        assert!(a.vpn_step(100, wg(&[("wg:wg0:AAAA", "phone (WireGuard wg0)", 300)])).0.is_empty());
+        assert_eq!(a.vpn_step(130, wg(&[("wg:wg0:AAAA", "phone (WireGuard wg0)", 660)])).0.len(), 1);
         // off: still tracked, so turning it back on doesn't replay
         a.rules.vpn_session.enabled = false;
-        assert!(a.vpn_step(100, m(&[])).0.is_empty());
+        assert!(a.vpn_step(160, ppp(&[])).0.is_empty());
         a.rules.vpn_session.enabled = true;
-        assert!(a.vpn_step(130, m(&[])).0.is_empty());
+        assert!(a.vpn_step(190, ppp(&[])).0.is_empty());
+    }
+
+    #[test]
+    fn loop_alerts_clear_only_after_staying_away() {
+        let mut a = Alerts { seen_until: 1, ..Default::default() };
+        let ev: BTreeSet<&str> = ["loopDetected", "poeFault"].into();
+        let lp = || vec![Cond { key: "loopDetected:ether2".into(), rule: "loopDetected", text: "loop".into(), detail: None }];
+        assert_eq!(a.step(100, lp(), &ev, &[]).0.len(), 1);
+        // loop protection re-enabled the port; the loop is still there and trips it again
+        a.step(130, vec![], &ev, &[]);
+        assert!(a.active.contains_key("loopDetected:ether2"), "held");
+        assert!(a.step(400, lp(), &ev, &[]).0.is_empty(), "no second alert");
+        a.step(1200, vec![], &ev, &[]);
+        assert!(a.active.contains_key("loopDetected:ether2"), "still within 15 min of the last sighting");
+        a.step(1300, vec![], &ev, &[]);
+        assert!(!a.active.contains_key("loopDetected:ether2") && a.last_true.is_empty());
+        assert_eq!(a.history[0].cleared, Some(1300));
     }
 
     #[test]
@@ -1153,7 +1229,15 @@ mod tests {
         for i in 0..30 {
             a.sign_in(60 + i, "admin", &format!("203.0.113.{i}"));
         }
-        assert_eq!(a.logins["admin"].len(), MAX_ADDRS_PER_USER);
+        assert_eq!(a.logins["admin"].addrs.len(), MAX_ADDRS_PER_USER);
+        // a full table evicts the least recently seen user, not the first by name
+        let mut b = Alerts::default();
+        for i in 0..MAX_LOGIN_USERS {
+            b.sign_in(i as u64 + 1, &format!("user{i:03}"), "192.0.2.1");
+        }
+        b.sign_in(500, "user000", "192.0.2.1");
+        b.sign_in(501, "zed", "192.0.2.1");
+        assert!(b.logins.contains_key("user000") && !b.logins.contains_key("user001") && b.logins.contains_key("zed"));
         a.rules.admin_new_address.enabled = false;
         assert_eq!(a.sign_in(100, "admin", "192.0.2.99"), None);
     }
@@ -1163,7 +1247,7 @@ mod tests {
         let app = new_app();
         admin_session(&app);
         assert_eq!(handle(&app, req("POST", "/api/v1/login", r#"{"name":"admin","password":"a long admin password"}"#)).status, 200);
-        assert_eq!(lock(&app.store).state.alerts.logins["admin"], ["192.0.2.50"]);
+        assert_eq!(lock(&app.store).state.alerts.logins["admin"].addrs, ["192.0.2.50"]);
         assert!(lock(&app.store).state.alerts.history.is_empty());
         let mut r = req("POST", "/api/v1/login", r#"{"name":"admin","password":"a long admin password"}"#);
         r.peer = Some("198.51.100.20".parse().unwrap());

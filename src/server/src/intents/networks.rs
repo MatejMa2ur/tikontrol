@@ -884,8 +884,9 @@ fn build(i: &N, r: &mut dyn Router) -> Result<Plan, String> {
             let ifn = ifname(interface)?;
             let c = format!("tik:dhcp-alert:{ifn}");
             if !*enabled {
-                const F: [&str; 4] = ["interface", "valid-server", "alert-timeout", "disabled"];
-                let rows = print(r, ALERT, &[F[0], F[1], F[2], F[3], "comment"], Some(("comment", &c)))?;
+                // on-alert names a script (never its body): put back as it was
+                const F: [&str; 5] = ["interface", "valid-server", "alert-timeout", "on-alert", "disabled"];
+                let rows = print(r, ALERT, &[F[0], F[1], F[2], F[3], F[4], "comment"], Some(("comment", &c)))?;
                 let undo: Vec<Op> = rows.iter().filter(|x| x.get("comment") == Some(&c)).map(|x| Op::add(ALERT, F.iter().filter_map(|k| x.get(*k).filter(|v| !v.is_empty()).map(|v| (*k, v.clone()))).chain([("comment", c.clone())]).collect())).collect();
                 if undo.is_empty() {
                     return Err("only DHCP alerts created by tikontrol can be removed here".into());
@@ -1100,12 +1101,12 @@ mod tests {
         // no (enabled) DHCP server of ours there, a bad name, or an alert already there: refused
         assert!(go(json!({"kind":"dhcp-alert","interface":"vlan9","enabled":true}), &mut f).unwrap_err().contains("serves no DHCP"));
         assert!(go(json!({"kind":"dhcp-alert","interface":"bridge; /system/reboot","enabled":true}), &mut f).is_err());
-        f.answers.insert("/ip/dhcp-server/alert/print".into(), Ok(vec![row(&[("interface", "bridge"), ("valid-server", "02:00:00:00:00:AA"), ("alert-timeout", "1h"), ("disabled", "false"), ("comment", "tik:dhcp-alert:bridge")])]));
+        f.answers.insert("/ip/dhcp-server/alert/print".into(), Ok(vec![row(&[("interface", "bridge"), ("valid-server", "02:00:00:00:00:AA"), ("alert-timeout", "1h"), ("on-alert", "notify-me"), ("disabled", "false"), ("comment", "tik:dhcp-alert:bridge")])]));
         assert!(go(json!({"kind":"dhcp-alert","interface":"bridge","enabled":true}), &mut f).unwrap_err().contains("already"));
         // off: removes ours, undo puts back what was there
         let off = go(json!({"kind":"dhcp-alert","interface":"bridge","enabled":false}), &mut f).unwrap();
         assert_eq!(off.cli(), [r#"/ip/dhcp-server/alert/remove [find comment="tik:dhcp-alert:bridge"]"#]);
-        assert_eq!(off.undo_cli(), ["/ip/dhcp-server/alert/add interface=bridge valid-server=02:00:00:00:00:AA alert-timeout=1h disabled=false comment=tik:dhcp-alert:bridge"]);
+        assert_eq!(off.undo_cli(), ["/ip/dhcp-server/alert/add interface=bridge valid-server=02:00:00:00:00:AA alert-timeout=1h on-alert=notify-me disabled=false comment=tik:dhcp-alert:bridge"]);
         f.answers.insert("/ip/dhcp-server/alert/print".into(), Ok(vec![row(&[("interface", "bridge"), ("comment", "someone else's")])]));
         assert!(go(json!({"kind":"dhcp-alert","interface":"bridge","enabled":false}), &mut f).unwrap_err().contains("only DHCP alerts created by tikontrol"));
     }
