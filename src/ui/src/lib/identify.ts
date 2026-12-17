@@ -166,7 +166,8 @@ export const catOf = (topics: string[], message = ''): 'Clients' | 'WiFi' | 'Sys
 /** Longest announced name shown, in characters. */
 export const NAME_MAX = 63
 // control (C0/C1), Arabic letter mark, zero-width and bidi embedding/override/isolate marks, BOM
-const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g
+// also the blank Hangul fillers (U+115F, U+1160, U+3164) and the Mongolian vowel separator (U+180E), which show as nothing
+const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\u3164\ufeff]/g
 /** Untrusted device text made safe to show as a name: hidden and direction-changing characters dropped (they can
  *  reorder or disguise what is shown), whitespace runs made one space, at most `max` characters. */
 export function cleanName(s: string | undefined | null, max = NAME_MAX): string {
@@ -175,6 +176,19 @@ export function cleanName(s: string | undefined | null, max = NAME_MAX): string 
 
 /** The name a device announces for itself, for a client with no DHCP host name: the UPnP friendly name or mDNS
  *  `fn`, else its mDNS host name (without .local), else the host name or FQDN it asked DHCP for. Cleaned; '' when none. */
+/** At most `max` UTF-8 bytes, cut between characters: the server counts a Safe apply title in bytes. */
+export function cutBytes(s: string, max: number): string {
+  const enc = new TextEncoder()
+  let out = ''
+  let n = 0
+  for (const ch of s) {
+    n += enc.encode(ch).length
+    if (n > max) break
+    out += ch
+  }
+  return out.trimEnd()
+}
+
 export function announcedName(kv: [string, string, string][] = [], dhcp?: { host?: string; fqdn?: string }): string {
   const val = (k: string) => kv.find(([, key]) => key === k)?.[2]
   const host = val('host')?.replace(/\.local\.?$/i, '')

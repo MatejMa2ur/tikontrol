@@ -33,7 +33,8 @@
       {#if manual}
         <button class="btn" onclick={() => navigator.clipboard?.writeText(apply.cmds.join('\n'))}><Icon name="code" size={14} /> Copy commands</button>
       {:else}
-        <button class="btn primary" onclick={confirm} disabled={apply.busy || (isBackend && (!p || !p.canApply))} title={p && !p.canApply ? (p.reason ?? '') : ''}><Icon name="check" size={14} /> {p && !p.revertible ? 'Apply' : 'Apply with auto-revert'}</button>
+        <!-- hidden, not just disabled, when this role may not apply it (a hotspot operator outside vouchers): the note above says why -->
+        {#if !(p && !p.canApply)}<button class="btn primary" onclick={confirm} disabled={apply.busy || (isBackend && !p)}><Icon name="check" size={14} /> {p && !p.revertible ? 'Apply' : 'Apply with auto-revert'}</button>{/if}
       {/if}
     {/snippet}
   </Modal>

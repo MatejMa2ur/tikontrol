@@ -304,6 +304,9 @@ pub struct Remembered {
     pub role: Role,
     pub ros: Option<String>,
     pub expires: u64,
+    /// a tikontrol account (its current role is used on restore); None in entries written before this existed
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<bool>,
 }
 
 pub struct Store {

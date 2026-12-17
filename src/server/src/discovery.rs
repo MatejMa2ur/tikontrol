@@ -116,7 +116,29 @@ fn path(app: &App) -> PathBuf {
 }
 
 fn saved<'a>(app: &App, g: &'a mut St) -> &'a mut Saved {
-    g.saved.get_or_insert_with(|| std::fs::read(path(app)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default())
+    g.saved.get_or_insert_with(|| {
+        let mut sv: Saved = std::fs::read(path(app)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        sanitize(&mut sv);
+        sv
+    })
+}
+
+/// Cleans a loaded file the same way as fresh answers (it may be from an older version, or edited).
+fn sanitize(sv: &mut Saved) {
+    sv.devices.truncate(MAX_DEVICES);
+    for d in &mut sv.devices {
+        d.kv.truncate(MAX_KEYS);
+        for (s, k, v) in &mut d.kv {
+            (*s, *k, *v) = (clean(s, 16), clean(k, 64), clean(v, MAX_VAL));
+        }
+        d.kv.retain(|(_, k, v)| !k.is_empty() && !v.is_empty());
+    }
+    sv.fps.truncate(MAX_DEVICES);
+    for f in &mut sv.fps {
+        for t in [&mut f.prl, &mut f.class, &mut f.host, &mut f.fqdn] {
+            *t = clean(t, 64);
+        }
+    }
 }
 
 pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
@@ -676,7 +698,8 @@ fn text(b: &[u8]) -> String {
 /// Untrusted device text kept as plain text: control, bidi-override and zero-width characters dropped (they
 /// can reorder or hide what a name shows), whitespace runs made one space, at most `n` chars.
 pub fn clean(s: &str, n: usize) -> String {
-    let hidden = |c: char| c.is_control() || matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
+    // also the blank Hangul fillers and the Mongolian vowel separator, which show as nothing
+    let hidden = |c: char| c.is_control() || matches!(c, '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{3164}' | '\u{FEFF}');
     s.chars().filter(|c| !hidden(*c)).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(n).collect::<String>().trim_end().to_string()
 }
 
@@ -730,7 +753,10 @@ mod tests {
     fn device_text_drops_bidi_and_invisible_characters() {
         assert_eq!(clean("Living\u{202E}moor TV\u{200B}", 64), "Livingmoor TV");
         assert_eq!(clean("  Hall \t\n  hub\u{2066}\u{2069}  ", 64), "Hall hub");
-        assert_eq!(clean("\u{061C}\u{FEFF}", 64), "");
+        assert_eq!(clean("\u{061C}\u{FEFF}\u{115F}\u{1160}\u{3164}\u{180E}", 64), "");
+        let mut sv = Saved { devices: vec![Dev { ip: "192.0.2.9".into(), mac: None, t: 1, kv: vec![("mdns".into(), "fn".into(), "Hub\u{202E}1".into()), ("mdns".into(), "x".into(), "\u{200B}".into())] }], ..Default::default() };
+        sanitize(&mut sv);
+        assert_eq!(sv.devices[0].kv, vec![("mdns".to_string(), "fn".to_string(), "Hub1".to_string())], "cleaned on load");
         assert_eq!(clean(&"é".repeat(100), 63).chars().count(), 63);
     }
 

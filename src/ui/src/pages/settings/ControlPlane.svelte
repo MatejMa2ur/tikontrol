@@ -368,7 +368,7 @@
     {#if backupJob}<button class="btn small" onclick={() => review('Stop automatic backups', ['/system/scheduler/remove [find name="tik-backup"]'], { kind: 'backup-schedule', enabled: false })}>Stop</button>{/if}</div>
   {#if isBackend && isAdmin}
     <h4>Copies off the router</h4>
-    <p class="muted small">tikontrol keeps the last copies of the router's automatic export ({off?.source ?? 'tik-auto.rsc'}) on its own storage, so a dead router or a reset doesn't take them along. Checked hourly; a new copy is made when the export changed. Exports leave out passwords and keys, but they describe the whole network, so tikontrol encrypts each copy at rest. Reading a file needs the stored write user with the <code>ftp</code> policy. Admins only.</p>
+    <p class="muted small">tikontrol keeps the last copies of the router's automatic export ({off?.source ?? 'tik-auto.rsc'}) on its own storage, so a dead router or a reset doesn't take them along. Checked hourly; a new copy is made when the export changed. Exports leave out passwords and keys, but they describe the whole network, so tikontrol encrypts each copy at rest. The key is tikontrol's own store key, kept in the same data folder as the copies: it protects a copy that leaves that folder on its own, not against someone who can read the whole folder, so back up and guard that folder like the router itself. Reading a file needs the stored write user with the <code>ftp</code> policy. Admins only.</p>
     {#if off}
       <div class="row wrap small">
         <label class="chk"><input type="checkbox" bind:checked={offCfg.enabled} /> Keep copies off the router</label>

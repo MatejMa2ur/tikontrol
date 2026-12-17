@@ -3,6 +3,7 @@
 // confirmation the router reverts by itself. Without an intent (or without the server) the commands are
 // shown for the user to run in RouterOS, nothing is sent.
 import { api } from './backend'
+import { cleanName, cutBytes } from './identify'
 import { isBackend } from './data'
 
 export type Intent = { kind: string; [k: string]: unknown }
@@ -23,6 +24,8 @@ export function review(title: string, cmds: string | string[], intent?: Intent) 
   apply.notice = ''
   apply.title = title
   apply.cmds = Array.isArray(cmds) ? cmds : [cmds] // one entry per command; RouterOS scripts may contain ';' themselves
+  // a batch carries its title to the server, which allows 1-120 bytes (an announced name can be long in UTF-8)
+  if (intent?.kind === 'batch' && typeof intent.title === 'string') intent = { ...intent, title: cutBytes(cleanName(intent.title, 120), 120) }
   apply.intent = intent ?? null
   apply.preview = null
   apply.error = ''

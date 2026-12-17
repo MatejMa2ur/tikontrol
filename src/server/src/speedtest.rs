@@ -210,7 +210,11 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
             };
             let mut g = lock(st());
             let sv = saved(app, &mut g);
-            if !keep_url {
+            if !keep_url && url != sv.url {
+                // the endpoint decides which outside server tikontrol talks to: admins only
+                if !s.role.can(Cap::Admin) {
+                    return Some(Resp::error(403, "only an admin can change the speed test endpoint; a site admin can set the schedule"));
+                }
                 sv.url = url;
             }
             if let Some(sc) = b.schedule {

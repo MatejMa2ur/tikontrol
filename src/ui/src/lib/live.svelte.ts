@@ -142,6 +142,8 @@ export const canEditShared = () => !isBackend || atLeast(session.me?.role, 'site
 export const announced = { of: (_c: { mac: string; name: string }): string | undefined => undefined }
 /** Your alias, else the name the router knows, else the one the device announces, else the generated "Maker 12:34". */
 export const displayName = (c: { mac: string; name: string }) => prefs.aliases[c.mac] || announced.of(c) || c.name
+/** The shown name is what the device announced about itself (untrusted, so the UI marks it "(announced)"). */
+export const isAnnounced = (c: { mac: string; name: string }) => !prefs.aliases[c.mac] && !!announced.of(c)
 export const iconOf = (c: { mac: string; kind: string }) => prefs.icons[c.mac] || c.kind
 export const tagsOf = (mac: string): string[] => prefs.tags[mac] ?? []
 /** Bytes the shared prefs take as JSON: the server refuses more than 200 000 (api.rs put_prefs). */

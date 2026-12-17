@@ -8,7 +8,8 @@
 //! - Only `.rsc` exports, never a binary `.backup`: RouterOS leaves passwords and keys out of `/export` unless
 //!   `show-sensitive` is given, which tikontrol never does. They still describe the whole network (addresses,
 //!   names, firewall), so each copy is encrypted at rest with the store key (ChaCha20-Poly1305, label bound to
-//!   the copy's id) and decrypted only for a download.
+//!   the copy's id) and decrypted only for a download. The key is tikontrol's store key, in the same data folder as
+//!   the copies: it protects a copy that leaves that folder on its own, not against someone who can read the whole folder.
 //! - Bounded: at most `MAX_KEEP` copies, each at most 4 MB (tools::EXPORT_MAX), and `MAX_TOTAL` bytes on disk;
 //!   the oldest go first, the newest always stays.
 
@@ -79,7 +80,8 @@ fn running() -> &'static Mutex<u64> {
     R.get_or_init(Mutex::default)
 }
 
-/// One copy at a time (schedule and manual), so the index is never written by two at once.
+/// Held for every load, change and save of an index.json (schedule, copies and the routes), so two writers
+/// never interleave. Lock order: this, then the store.
 fn pulling() -> &'static Mutex<()> {
     static P: OnceLock<Mutex<()>> = OnceLock::new();
     P.get_or_init(Mutex::default)
@@ -96,6 +98,11 @@ fn index(d: &Path) -> PathBuf {
 
 fn load(d: &Path) -> Saved {
     std::fs::read(index(d)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn load_locked(d: &Path) -> Saved {
+    let _one = lock(pulling());
+    load(d)
 }
 
 fn save(d: &Path, s: &Saved) -> std::io::Result<()> {
@@ -160,9 +167,9 @@ pub fn store_copy(d: &Path, sv: &mut Saved, sealer: &Sealer, text: &[u8], source
 
 /// Reads `name` from the router and keeps a copy. Ok(true) when a new copy was stored.
 fn pull(app: &App, r: &mut dyn Router, name: &str, modified: &str) -> Result<bool, String> {
-    let _one = lock(pulling());
     let text = crate::tools::read_file(r, name).map_err(|e| if e.contains("not enough permissions") { "the write user may not read files: add the ftp policy to its group".to_string() } else { e })?;
     let d = dir(app);
+    let _one = lock(pulling());
     let st = lock(&app.store);
     let mut sv = load(&d);
     let r = store_copy(&d, &mut sv, &st.sealer, &text, name, modified, now());
@@ -189,27 +196,31 @@ fn check(app: &App) {
         return;
     }
     let d = dir(app);
-    let sv = load(&d);
-    if !sv.enabled || now() < sv.last + EVERY {
-        return;
-    }
     let snap = app.snap.read().unwrap_or_else(|e| e.into_inner()).data.clone();
-    let Some(snap) = snap else { return };
-    let found = signature(&snap, SOURCE);
-    let mut sv = sv;
-    sv.last = now();
-    let Some((sig, date)) = found else {
-        sv.error = Some(format!("no {SOURCE} on the router yet: turn on automatic backups on the router (below)"));
+    let (sig, date) = {
+        let _one = lock(pulling());
+        let mut sv = load(&d);
+        if !sv.enabled || now() < sv.last + EVERY {
+            return;
+        }
+        let Some(snap) = snap else { return };
+        sv.last = now();
+        let Some((sig, date)) = signature(&snap, SOURCE) else {
+            sv.error = Some(format!("no {SOURCE} on the router yet: turn on automatic backups on the router (below)"));
+            let _ = save(&d, &sv);
+            return;
+        };
+        if sig == sv.seen {
+            sv.error = None;
+            let _ = save(&d, &sv);
+            return;
+        }
         let _ = save(&d, &sv);
-        return;
+        (sig, date)
     };
-    if sig == sv.seen {
-        sv.error = None;
-        let _ = save(&d, &sv);
-        return;
-    }
-    let _ = save(&d, &sv);
+    // the router read runs without the lock; pull takes it to store the copy
     let res = stored_writer(app).and_then(|mut w| pull(app, w.as_mut(), SOURCE, &date));
+    let _one = lock(pulling());
     let mut sv = load(&d);
     match res {
         Ok(new) => {
@@ -268,7 +279,7 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
     }
     let d = dir(app);
     Some(match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/api/v1/backups") => Resp::json(200, &view(&load(&d))),
+        ("GET", "/api/v1/backups") => Resp::json(200, &view(&load_locked(&d))),
         ("PUT", "/api/v1/backups") => {
             let b: Cfg = match body(req) {
                 Ok(b) => b,
@@ -277,6 +288,7 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
             if b.keep == 0 || b.keep > MAX_KEEP {
                 return Some(Resp::error(400, &format!("keep must be 1-{MAX_KEEP}")));
             }
+            let _one = lock(pulling());
             let mut sv = load(&d);
             let was = sv.enabled;
             sv.enabled = b.enabled;
@@ -329,7 +341,7 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
         }
         ("GET", "/api/v1/backups/file") => {
             let id = req.param("id").unwrap_or_default();
-            let sv = load(&d);
+            let sv = load_locked(&d);
             let Some(c) = sv.copies.iter().find(|c| valid_id(&id) && c.id == id) else { return Some(Resp::error(404, "no such copy")) };
             let sealed = std::fs::read_to_string(file(&d, &c.id)).unwrap_or_default();
             let Some(plain) = lock(&app.store).sealer.open_str(&label(&c.id), &sealed) else { return Some(Resp::error(500, "the copy can't be decrypted (damaged, or made with another key)")) };
@@ -339,6 +351,7 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
         }
         ("DELETE", "/api/v1/backups") => {
             let id = req.param("id").unwrap_or_default();
+            let _one = lock(pulling());
             let mut sv = load(&d);
             let Some(pos) = sv.copies.iter().position(|c| valid_id(&id) && c.id == id) else { return Some(Resp::error(404, "no such copy")) };
             let c = sv.copies.remove(pos);

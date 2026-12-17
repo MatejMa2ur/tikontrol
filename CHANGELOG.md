@@ -44,25 +44,31 @@ still waiting for a test on real hardware.
 - **Roles:** besides Admin and View only there are now **Hotspot operator** (creates and removes voucher batches,
   nothing else) and **Site admin** (applies changes through Safe apply and sets tikontrol's schedules, discovery,
   drift and alert rules, but manages no users, router credentials, API keys, MCP, alert channels or backups). Admins
-  assign roles in Settings → Control Plane; a changed role ends that user's sessions. The server checks every
+  assign roles in Settings → Control Plane; a changed role ends that user's sessions, and every request reads the
+  account's current role, so a demotion or removal also applies to a request already on its way. A hotspot operator
+  can keep or revert only a change they started, and the UI hides the Apply button they can't use (`/me` now lists
+  the role's `can`). Only admins see other users' roles. The server checks every
   signed-in route against one table (`src/server/src/roles.rs`) before it runs, and a route missing from the table is
   refused, with a test that tries every route as every role. An MCP token now acts with the role of the admin who
   turned MCP on, as it is now: it stops proposing changes when they are demoted and stops working when their account
-  is removed (turn MCP on again to bind an older token to you). Discovery, drift, retention, the floor plan, cable test,
+  is removed (turn MCP on again to bind an older token to you). An owner signed in with a MikroTik account counts as
+  site admin at most, and the setup-token session can't turn MCP on. Discovery, drift, retention, the floor plan, cable test,
   Wi-Fi scan, alert rules and MCP proposals move from Admin to Site admin. Existing `admin` and `viewer` users keep
   their role. API `1.1.0`: `PUT /api/v1/admins`, roles `hotspot` and `site-admin`.
 - **Scheduled speed tests:** off by default; daily or weekly at a chosen hour (Dashboard → Speed Test → History).
   Each run contacts the same outside server as Run Now (Cloudflare unless you set your own endpoint), keeps to the
   last 50 results and raises a warning alert on your alert channels when download or upload falls below the minimum
-  you set.
+  you set. A site admin sets the schedule; changing the endpoint stays admin-only.
 - **Off-router backup copies:** tikontrol can keep the last N (1-30) copies of the router's automatic export
   (`tik-auto.rsc`, now daily or weekly) on its own storage, encrypted at rest, at most 48 MB, with download and delete
   for admins (Settings → Control Plane → Backups). Off by default; reading the file needs the stored write user with
-  the `ftp` policy. Not yet checked on real hardware.
+  the `ftp` policy. The encryption key is tikontrol's store key in the same data folder, so it protects a copy taken
+  out on its own, not someone who can read the whole folder. Not yet checked on real hardware.
 - **Client names:** a client the router knows no name for now shows the name it announces (UPnP friendly name, mDNS
   name or host, or the DHCP host name it asked for) on every page, not only the client list. The name is cleaned
-  first: control, bidi-override and zero-width characters are dropped and it is cut at 63 characters; the server
-  drops the same characters from everything discovery hears.
+  first: control, bidi-override, zero-width and blank filler characters are dropped and it is cut at 63 characters;
+  the server drops the same characters from everything discovery hears, also from what it saved earlier. An
+  announced name is marked "(announced)" in the client list and drawer.
 - **Routing:** NAT rules section: every `/ip/firewall/nat` rule in order, plus Safe-apply source NAT per network
   (`source-nat`), 1:1 NAT (`one-to-one-nat`, High risk) and NAT loopback for tikontrol port forwards (`hairpin-nat`,
   High risk), each removable with `remove-nat`, which puts the rules back where they were; removing a port forward
