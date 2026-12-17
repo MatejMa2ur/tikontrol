@@ -1,6 +1,6 @@
 //! tikontrol's own users (not RouterOS users). Listing shows names and roles only, never hashes.
-//! Adding and removing users needs the admin role; the last admin and your own account can't be
-//! removed. Changing your password needs the current one, ends all your sessions and starts a new one.
+//! Adding, removing and changing the role of users needs the admin role; the last admin and your own
+//! account can't be removed or demoted, and a changed role ends that user's sessions. Changing your password needs the current one, ends all your sessions and starts a new one.
 
 use crate::api::{body, saved};
 use crate::app::{lock, App};
@@ -19,6 +19,13 @@ pub const MAX_ADMINS: usize = 50;
 struct NewAdmin {
     name: String,
     password: String,
+    role: Role,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetRole {
+    name: String,
     role: Role,
 }
 
@@ -44,7 +51,8 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
             let list: Vec<_> = st.state.admins.iter().map(|a| json!({ "name": a.name, "role": a.role, "you": a.name == s.user })).collect();
             Resp::json(200, &json!(list))
         }
-        ("POST", "/api/v1/admins") | ("DELETE", "/api/v1/admins") if !admin => Resp::error(403, "admin role required"),
+        ("POST" | "PUT" | "DELETE", "/api/v1/admins") if !admin => Resp::error(403, "admin role required"),
+        ("PUT", "/api/v1/admins") => set_role(app, req, s),
         ("POST", "/api/v1/admins") => {
             let b: NewAdmin = match body(req) {
                 Ok(b) => b,
@@ -100,6 +108,41 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
     })
 }
 
+/// Changes another user's role. Their sessions and remembered browsers end, so the new role applies at once.
+fn set_role(app: &App, req: &Req, s: &Session) -> Resp {
+    let b: SetRole = match body(req) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    if b.name == s.user {
+        return Resp::error(409, "you can't change your own role");
+    }
+    let mut st = lock(&app.store);
+    let Some(pos) = st.state.admins.iter().position(|a| a.name == b.name) else { return Resp::error(404, "no such user") };
+    let old = st.state.admins[pos].role;
+    if old == b.role {
+        return Resp::json(200, &json!({ "ok": true }));
+    }
+    let admins = st.state.admins.iter().filter(|a| a.role == Role::Admin).count();
+    if old == Role::Admin && admins <= 1 {
+        return Resp::error(409, "can't demote the last admin");
+    }
+    st.state.admins[pos].role = b.role;
+    let remembered = st.state.remembered.clone();
+    st.state.remembered.retain(|r| r.user != b.name);
+    let r = st.save();
+    if r.is_err() {
+        st.state.admins[pos].role = old;
+        st.state.remembered = remembered;
+        return saved(r);
+    }
+    drop(st);
+    lock(&app.sessions).remove_user(&b.name);
+    lock(&app.mfa).drop_user(&b.name);
+    audit(app, s, format!("changed the role of {} from {} to {}", b.name, crate::roles::label(old), crate::roles::label(b.role)));
+    saved(r)
+}
+
 fn change_password(app: &App, req: &Req, s: &Session) -> Resp {
     let b: NewPassword = match body(req) {
         Ok(b) => b,
@@ -118,7 +161,7 @@ fn change_password(app: &App, req: &Req, s: &Session) -> Resp {
     if b.new == b.current {
         return Resp::error(400, "the new password must be different");
     }
-    let mut fresh = match auth::new_admin(&me.name, &b.new, me.role.clone()) {
+    let mut fresh = match auth::new_admin(&me.name, &b.new, me.role) {
         Ok(a) => a,
         Err(e) => return Resp::error(400, &e),
     };
@@ -138,7 +181,7 @@ fn change_password(app: &App, req: &Req, s: &Session) -> Resp {
     lock(&app.mfa).drop_user(&s.user); // sign-ins started with the old password end too
     let mut sessions = lock(&app.sessions);
     sessions.remove_user(&s.user);
-    let (token, ns) = sessions.create(&s.user, s.role.clone());
+    let (token, ns) = sessions.create(&s.user, s.role);
     drop(sessions);
     lock(&app.live.history).event(Ev { t: crate::app::now(), cat: "Admin".into(), level: "info".into(), text: format!("{}: changed their password", s.user), mac: None, port: None });
     Resp::json(200, &json!({ "user": ns.user, "role": ns.role, "csrf": ns.csrf })).with("set-cookie", auth::session_cookie(&token, app.tls))
@@ -192,6 +235,38 @@ mod tests {
         assert_eq!(call("GET", "/api/v1/admins", "").status, 401, "removed user's sessions end");
         assert_eq!(handle(&app, with_session(req("DELETE", "/api/v1/admins?name=viewer", ""), &sc, &scsrf)).status, 200);
         assert_eq!(handle(&app, with_session(req("DELETE", "/api/v1/admins?name=nobody", ""), &sc, &scsrf)).status, 404);
+    }
+
+    #[test]
+    fn roles_can_be_changed_by_admins_and_end_sessions() {
+        let app = new_app();
+        let (c, csrf) = admin_session(&app);
+        let call = |m: &str, p: &str, b: &str| handle(&app, with_session(req(m, p, b), &c, &csrf));
+        for (name, role) in [("ops", "site-admin"), ("desk", "hotspot")] {
+            assert_eq!(call("POST", "/api/v1/admins", &format!(r#"{{"name":"{name}","password":"a long {name} password!","role":"{role}"}}"#)).status, 200);
+        }
+        let list = json_of(&call("GET", "/api/v1/admins", ""));
+        assert_eq!(list[1]["role"], "site-admin");
+        assert_eq!(list[2]["role"], "hotspot");
+        let (oc, ocsrf) = login(&app, "ops", "a long ops password!");
+        assert_eq!(json_of(&handle(&app, with_session(req("GET", "/api/v1/me", ""), &oc, &ocsrf)))["role"], "site-admin");
+        // a site admin manages no users
+        assert_eq!(handle(&app, with_session(req("PUT", "/api/v1/admins", r#"{"name":"desk","role":"admin"}"#), &oc, &ocsrf)).status, 403);
+        assert_eq!(call("PUT", "/api/v1/admins", r#"{"name":"ops","role":"root"}"#).status, 400);
+        assert_eq!(call("PUT", "/api/v1/admins", r#"{"name":"nobody","role":"viewer"}"#).status, 404);
+        assert_eq!(call("PUT", "/api/v1/admins", r#"{"name":"admin","role":"viewer"}"#).status, 409, "not yourself");
+        assert_eq!(call("PUT", "/api/v1/admins", r#"{"name":"ops","role":"viewer"}"#).status, 200);
+        assert_eq!(handle(&app, with_session(req("GET", "/api/v1/me", ""), &oc, &ocsrf)).status, 401, "their session ended");
+        let (oc, ocsrf) = login(&app, "ops", "a long ops password!");
+        assert_eq!(json_of(&handle(&app, with_session(req("GET", "/api/v1/me", ""), &oc, &ocsrf)))["role"], "viewer");
+        // the last admin can't be demoted by another admin either
+        assert_eq!(call("PUT", "/api/v1/admins", r#"{"name":"desk","role":"admin"}"#).status, 200);
+        let (dc, dcsrf) = login(&app, "desk", "a long desk password!");
+        assert_eq!(handle(&app, with_session(req("PUT", "/api/v1/admins", r#"{"name":"admin","role":"viewer"}"#), &dc, &dcsrf)).status, 200);
+        assert_eq!(handle(&app, with_session(req("PUT", "/api/v1/admins", r#"{"name":"admin","role":"admin"}"#), &dc, &dcsrf)).status, 200);
+        crate::app::lock(&app.store).state.admins.retain(|a| a.name != "admin");
+        let me = crate::app::lock(&app.store).state.admins.iter().filter(|a| a.role == crate::store::Role::Admin).count();
+        assert_eq!(me, 1);
     }
 
     #[test]

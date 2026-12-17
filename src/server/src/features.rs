@@ -1,5 +1,6 @@
 //! Safe apply routes (see apply.rs). Preview is open to every signed-in user so "Show in RouterOS"
-//! works in read-only mode; applying needs the admin role, read-write mode and the writer user.
+//! works in read-only mode; applying needs a role that may apply the change's intent kinds (roles.rs:
+//! site admin and admin anything, a hotspot operator voucher batches), read-write mode and the writer user.
 
 use crate::api::body;
 use crate::app::{lock, now, App, As};
@@ -7,7 +8,8 @@ use crate::apply::{self, Plan, WINDOW_SECS};
 use crate::auth::Session;
 use crate::http::{Req, Resp};
 use crate::live::Ev;
-use crate::store::{hex, random_bytes, Mode, Role};
+use crate::roles::Cap;
+use crate::store::{hex, random_bytes, Mode};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -31,6 +33,8 @@ struct Change {
     site: String,
     /// runs on the CMR server (cmr.rs), which may be a separate controller
     cmr: bool,
+    /// the intent kinds it holds, checked against the role of whoever applies, keeps or reverts it
+    kinds: Vec<String>,
 }
 
 fn changes() -> &'static Mutex<BTreeMap<String, Change>> {
@@ -95,9 +99,22 @@ pub(crate) fn can_write(app: &App, s: &Session) -> Result<(), &'static str> {
 }
 
 fn can_write_for(app: &App, s: &Session, cmr: bool) -> Result<(), &'static str> {
-    if s.role != Role::Admin {
-        return Err("only admins can change the router");
+    if !s.role.can(Cap::Apply) {
+        return Err("only site admins and admins can change the router");
     }
+    writable(app, s, cmr)
+}
+
+/// Whether this role may apply a change of these kinds here, and the router can be written.
+fn can_apply(app: &App, s: &Session, cmr: bool, kinds: &[String]) -> Result<(), &'static str> {
+    if !crate::roles::may_apply(s.role, kinds) {
+        return Err(if s.role.can(Cap::Hotspot) { "a hotspot operator can only add and remove voucher batches" } else { "view-only: your role can't change the router" });
+    }
+    writable(app, s, cmr)
+}
+
+/// Everything but the role: demo mode, the access mode and a writer to change the router with.
+fn writable(app: &App, s: &Session, cmr: bool) -> Result<(), &'static str> {
     if app.demo.is_some() {
         return Err("demo mode: applying is disabled (this is sample data, not a router)");
     }
@@ -157,36 +174,38 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
                 Err(e) => return Some(Resp::error(400, &e)),
             };
             let id = hex(&random_bytes::<6>());
+            let kinds = crate::roles::kinds(&b.intent);
+            let can = can_apply(app, s, cmr, &kinds);
             let resp = json!({
                 "id": id, "title": plan.title, "risk": plan.risk, "warnings": plan.warnings,
                 "commands": plan.cli(), "undo": plan.undo_cli(), "revertible": plan.revertible,
-                "window": WINDOW_SECS, "canApply": can_write_for(app, s, cmr).is_ok(), "reason": can_write_for(app, s, cmr).err(),
+                "window": WINDOW_SECS, "canApply": can.is_ok(), "reason": can.err(),
             });
             let mut c = lock(changes());
             if !make_room(&mut c, &s.user, now()) {
                 return Some(Resp::error(429, "too many pending changes"));
             }
-            c.insert(id, Change { plan, user: s.user.clone(), created: now(), state: State::Previewed, site: app.site.clone(), cmr });
+            c.insert(id, Change { plan, user: s.user.clone(), created: now(), state: State::Previewed, site: app.site.clone(), cmr, kinds });
             Resp::json(200, &resp)
         }
         ("POST", "/api/v1/apply/start") => {
             // refused at once when neither the router nor the controller can be written
-            if let Err(e) = can_write(app, s).or_else(|_| can_write_for(app, s, true)) {
+            if let Err(e) = writable(app, s, false).or_else(|_| writable(app, s, true)) {
                 return Some(Resp::error(403, e));
             }
             let b: Id = match body(req) {
                 Ok(b) => b,
                 Err(r) => return Some(r),
             };
-            let (plan, cmr) = {
+            let (plan, cmr, kinds) = {
                 let c = lock(changes());
                 match c.get(&b.id).filter(|x| x.site == app.site) {
-                    Some(x) if x.state == State::Previewed && x.user == s.user => (x.plan.clone(), x.cmr),
+                    Some(x) if x.state == State::Previewed && x.user == s.user => (x.plan.clone(), x.cmr, x.kinds.clone()),
                     Some(_) => return Some(Resp::error(409, "this change was already applied or belongs to someone else")),
                     None => return Some(Resp::error(404, "no such change: preview it again")),
                 }
             };
-            if let Err(e) = can_write_for(app, s, cmr) {
+            if let Err(e) = can_apply(app, s, cmr, &kinds) {
                 return Some(Resp::error(403, e));
             }
             let mut w = match writer_for(app, s, cmr) {
@@ -215,7 +234,7 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
         }
         ("POST", "/api/v1/apply/keep") | ("POST", "/api/v1/apply/revert") => {
             // refused at once when neither the router nor the controller can be written
-            if let Err(e) = can_write(app, s).or_else(|_| can_write_for(app, s, true)) {
+            if let Err(e) = writable(app, s, false).or_else(|_| writable(app, s, true)) {
                 return Some(Resp::error(403, e));
             }
             let keep = req.path.ends_with("/keep");
@@ -223,16 +242,16 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
                 Ok(b) => b,
                 Err(r) => return Some(r),
             };
-            let (plan, cmr) = {
+            let (plan, cmr, kinds) = {
                 let c = lock(changes());
-                match c.get(&b.id).filter(|x| x.site == app.site).map(|x| (x.state.clone(), x.plan.clone(), x.cmr)) {
-                    Some((State::Armed { deadline }, p, cmr)) if now() + MARGIN < deadline => (p, cmr),
-                    Some((State::Armed { .. }, _, _)) => return Some(Resp::error(409, "too late: the router is reverting this change by itself")),
+                match c.get(&b.id).filter(|x| x.site == app.site).map(|x| (x.state.clone(), x.plan.clone(), x.cmr, x.kinds.clone())) {
+                    Some((State::Armed { deadline }, p, cmr, k)) if now() + MARGIN < deadline => (p, cmr, k),
+                    Some((State::Armed { .. }, _, _, _)) => return Some(Resp::error(409, "too late: the router is reverting this change by itself")),
                     Some(_) => return Some(Resp::error(409, "this change is not waiting for confirmation")),
                     None => return Some(Resp::error(404, "no such change")),
                 }
             };
-            if let Err(e) = can_write_for(app, s, cmr) {
+            if let Err(e) = can_apply(app, s, cmr, &kinds) {
                 return Some(Resp::error(403, e));
             }
             let mut w = match writer_for(app, s, cmr) {
@@ -268,7 +287,7 @@ mod room_tests {
     use crate::apply::{Plan, Risk};
 
     fn ch(user: &str, created: u64, state: State) -> Change {
-        Change { plan: Plan { title: String::new(), risk: Risk::Low, warnings: vec![], ops: vec![], undo: vec![], revertible: true }, user: user.into(), created, state, site: String::new(), cmr: false }
+        Change { plan: Plan { title: String::new(), risk: Risk::Low, warnings: vec![], ops: vec![], undo: vec![], revertible: true }, user: user.into(), created, state, site: String::new(), cmr: false, kinds: vec![] }
     }
 
     #[test]
@@ -347,6 +366,40 @@ mod tests {
         assert!(!raw.contains("router-pass"));
         let sess = format!("{:?}", lock(&app.sessions).get(&cookie).unwrap());
         assert!(!sess.contains("router-pass") && sess.contains("***"));
+    }
+
+    #[test]
+    fn site_admins_apply_and_hotspot_operators_only_vouchers() {
+        use crate::store::Role;
+        let app = Arc::new(app_with_router("read,write,api,test", Mode::ReadWrite));
+        {
+            let mut st = lock(&app.store);
+            let pw = st.sealer.seal("router-password:writer", "router-pass");
+            st.state.router.as_mut().unwrap().writer = Some(Cred { user: "tik-write".into(), password: pw });
+            st.state.admins.push(crate::auth::new_admin("ops", "a long ops password!", Role::SiteAdmin).unwrap());
+            st.state.admins.push(crate::auth::new_admin("desk", "a long desk password!", Role::Hotspot).unwrap());
+        }
+        let session = |name: &str, pw: &str| {
+            let (st, v, cookie) = login(&app, name, pw);
+            assert_eq!(st, 200);
+            (cookie, v["csrf"].as_str().unwrap().to_string())
+        };
+        let (oc, ocsrf) = session("ops", "a long ops password!");
+        let r = handle(&app, with_session(req("POST", "/api/v1/apply/preview", DNS), &oc, &ocsrf));
+        assert_eq!(id_of(&r)["canApply"], true, "{:?}", id_of(&r));
+        let id = id_of(&r)["id"].as_str().unwrap().to_string();
+        assert_eq!(handle(&app, with_session(req("POST", "/api/v1/apply/start", &format!(r#"{{"id":"{id}"}}"#)), &oc, &ocsrf)).status, 200);
+
+        let (hc, hcsrf) = session("desk", "a long desk password!");
+        let r = handle(&app, with_session(req("POST", "/api/v1/apply/preview", DNS), &hc, &hcsrf));
+        assert_eq!(id_of(&r)["canApply"], false);
+        assert!(id_of(&r)["reason"].as_str().unwrap().contains("voucher"));
+        let id = id_of(&r)["id"].as_str().unwrap().to_string();
+        let r = handle(&app, with_session(req("POST", "/api/v1/apply/start", &format!(r#"{{"id":"{id}"}}"#)), &hc, &hcsrf));
+        assert_eq!(r.status, 403);
+        // the site admin's armed change can't be kept or reverted by the hotspot operator either
+        let armed = lock(super::changes()).iter().find(|(_, c)| c.user == "ops").map(|(k, _)| k.clone()).unwrap();
+        assert_eq!(handle(&app, with_session(req("POST", "/api/v1/apply/keep", &format!(r#"{{"id":"{armed}"}}"#)), &hc, &hcsrf)).status, 403);
     }
 
     #[test]

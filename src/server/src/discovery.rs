@@ -5,7 +5,7 @@
 //! - Nothing leaves the LAN: both groups are link-local multicast, answers are only taken from private or
 //!   link-local IPv4 sources, and a UPnP description is fetched only from the responder's own private
 //!   address over plain HTTP, without redirects, capped at 64 KB and 2 s.
-//! - Every value is untrusted device text: control characters stripped, `MAX_KEYS` keys per device and
+//! - Every value is untrusted device text: control, bidi-override and zero-width characters stripped, `MAX_KEYS` keys per device and
 //!   `MAX_VAL` chars per value. It is shown as text only and never used to build RouterOS commands.
 //! - Results live in `discovery.json` next to `history.json`, keyed by IP, with the MAC from ARP/leases.
 //!
@@ -22,7 +22,7 @@ use crate::app::{lock, now, App};
 use crate::auth::Session;
 use crate::http::{Req, Resp};
 use crate::live::Ev;
-use crate::store::{write_private, Role};
+use crate::store::write_private;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
@@ -123,7 +123,7 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
     if !matches!(req.path.as_str(), "/api/v1/discovery" | "/api/v1/discovery/run" | "/api/v1/discovery/forget") {
         return None;
     }
-    let admin = s.role == Role::Admin;
+    let admin = s.role.can(crate::roles::Cap::Apply);
     Some(match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/api/v1/discovery") => {
             let mut g = lock(st());
@@ -132,7 +132,7 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
             let sv = saved(app, &mut g);
             Resp::json(200, &json!({ "auto": sv.auto, "ident": sv.ident, "dhcp": sv.dhcp, "listening": listening, "dhcpError": err, "running": running, "last": last, "wait": (last + MIN_GAP).saturating_sub(now()), "minGap": MIN_GAP, "devices": sv.devices, "fingerprints": sv.fps }))
         }
-        ("PUT" | "POST", _) if !admin => Resp::error(403, "admin role required"),
+        ("PUT" | "POST", _) if !admin => Resp::error(403, "site admin role required"),
         ("PUT", "/api/v1/discovery") => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -292,7 +292,6 @@ struct Found(BTreeMap<Ipv4Addr, Vec<Kv>>);
 
 impl Found {
     fn add(&mut self, ip: Ipv4Addr, src: &str, key: &str, val: &str) {
-        let clean = |s: &str, n: usize| s.chars().filter(|c| !c.is_control()).take(n).collect::<String>().trim().to_string();
         let (k, v) = (clean(key, 64), clean(val, MAX_VAL));
         if !lan(ip) || k.is_empty() || v.is_empty() {
             return;
@@ -671,7 +670,14 @@ fn remember(app: &App, mut fp: Fp) {
 
 /// Device text from a DHCP option: control characters stripped, at most 64 chars.
 fn text(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).chars().filter(|c| !c.is_control()).take(64).collect::<String>().trim().to_string()
+    clean(&String::from_utf8_lossy(b), 64)
+}
+
+/// Untrusted device text kept as plain text: control, bidi-override and zero-width characters dropped (they
+/// can reorder or hide what a name shows), whitespace runs made one space, at most `n` chars.
+pub fn clean(s: &str, n: usize) -> String {
+    let hidden = |c: char| c.is_control() || matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
+    s.chars().filter(|c| !hidden(*c)).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(n).collect::<String>().trim_end().to_string()
 }
 
 /// A client's BOOTREQUEST (DISCOVER, REQUEST or INFORM): its MAC and options 55/60/12/81. None for
@@ -720,6 +726,14 @@ pub fn dhcp(p: &[u8]) -> Option<Fp> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn device_text_drops_bidi_and_invisible_characters() {
+        assert_eq!(clean("Living\u{202E}moor TV\u{200B}", 64), "Livingmoor TV");
+        assert_eq!(clean("  Hall \t\n  hub\u{2066}\u{2069}  ", 64), "Hall hub");
+        assert_eq!(clean("\u{061C}\u{FEFF}", 64), "");
+        assert_eq!(clean(&"é".repeat(100), 63).chars().count(), 63);
+    }
+
     use super::*;
 
     #[test]

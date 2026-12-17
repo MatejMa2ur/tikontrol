@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { atLeast } from '../lib/roles'
   import { keep, kept } from '../lib/keep'
   import { untrack, onMount } from 'svelte'
   import { subtitle, signalQuality, bps, bytes, dur, events, clients, isBackend, whyBand, raw, ports, hw, type Client } from '../lib/data'
@@ -331,7 +332,7 @@
         {#each said?.kv ?? [] as [src, k, v]}<div class="row small ev"><span class="pill tiny">{src === 'mdns' ? 'mDNS' : 'SSDP'}</span> <span class="muted">{k}:</span> <span class="said">{v}</span></div>{/each}
         {#if heard}{#each [['asks for (55)', heard.prl], ['vendor class (60)', heard.class], ['host name (12)', heard.host], ['FQDN (81)', heard.fqdn]].filter(([, v]) => v) as [k, v]}<div class="row small ev"><span class="pill tiny">DHCP</span> <span class="muted">{k}:</span> <span class="said mono">{v}</span></div>{/each}{/if}
         <p class="tiny muted">{#if said}Asked {new Date(said.t * 1000).toLocaleString()} at {said.ip}. {/if}{#if heard}DHCP request heard {new Date(heard.t * 1000).toLocaleString()}. {/if}Devices describe themselves; treat it as a hint.</p>
-        {#if isBackend && session.me?.role === 'admin'}<button class="btn small" disabled={forgot.busy} onclick={forget}>{forgot.busy ? 'Forgetting…' : 'Forget and identify again'}</button>{/if}
+        {#if isBackend && atLeast(session.me?.role, 'site-admin')}<button class="btn small" disabled={forgot.busy} onclick={forget}>{forgot.busy ? 'Forgetting…' : 'Forget and identify again'}</button>{/if}
         {#if forgot.text}<p class="small" role="status">{forgot.text}</p>{/if}
       </section>
     {/if}

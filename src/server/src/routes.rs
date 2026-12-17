@@ -23,6 +23,7 @@ pub fn extra(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
     if let Some(r) = crate::drift::route(app, req, s) { return Some(r) }
     if let Some(r) = crate::siem::route(app, req, s) { return Some(r) }
     if let Some(r) = crate::wifiwatch::route(app, req, s) { return Some(r) }
+    if let Some(r) = crate::backups::route(app, req, s) { return Some(r) }
     Some(match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/api/v1/live") => live(app),
         ("GET", "/api/v1/history") => {
@@ -65,7 +66,7 @@ pub fn extra(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
             Ok(b) => Resp::new(200, "application/json", b).with("cache-control", "no-store".into()),
             Err(_) => Resp::json(200, &Value::Null),
         },
-        ("PUT" | "DELETE", "/api/v1/floorplan") if s.role != crate::store::Role::Admin => Resp::error(403, "admin role required"),
+        ("PUT" | "DELETE", "/api/v1/floorplan") if !s.role.can(crate::roles::Cap::Apply) => Resp::error(403, "site admin role required"),
         ("DELETE", "/api/v1/floorplan") => match std::fs::remove_file(floorplan_path(app)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Resp::error(500, "could not delete the floor plan"),
             _ => Resp::json(200, &json!({ "ok": true })),
@@ -81,7 +82,7 @@ pub fn extra(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
             crate::api::saved(crate::store::write_private(&floorplan_path(app), &serde_json::to_vec(&b).unwrap_or_default()))
         }
         ("GET", "/api/v1/retention") => Resp::json(200, &json!({ "days": crate::live::retention_days(lock(&app.store).state.history_days), "max": crate::live::MAX_DAYS })),
-        ("PUT", "/api/v1/retention") if s.role != crate::store::Role::Admin => Resp::error(403, "admin role required"),
+        ("PUT", "/api/v1/retention") if !s.role.can(crate::roles::Cap::Apply) => Resp::error(403, "site admin role required"),
         ("PUT", "/api/v1/retention") => {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]

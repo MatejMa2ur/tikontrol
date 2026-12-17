@@ -9,7 +9,7 @@
 use crate::app::{lock, now, App};
 use crate::auth::Session;
 use crate::http::{Req, Resp};
-use crate::store::{write_private, Role};
+use crate::store::write_private;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -86,7 +86,7 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
             let old: BTreeMap<String, Vec<Value>> = serde_json::from_value(saved["config"].clone()).unwrap_or_default();
             Resp::json(200, &json!({ "saved": saved["saved"], "changes": diff(&old, &blueprint(&cur)) }))
         }
-        ("POST", "/api/v1/drift/baseline") if s.role != Role::Admin => Resp::error(403, "admin role required"),
+        ("POST", "/api/v1/drift/baseline") if !s.role.can(crate::roles::Cap::Apply) => Resp::error(403, "site admin role required"),
         ("POST", "/api/v1/drift/baseline") => {
             let Some(cur) = current() else { return Some(Resp::error(503, "no router data yet")) };
             let b = json!({ "saved": now(), "config": blueprint(&cur) });

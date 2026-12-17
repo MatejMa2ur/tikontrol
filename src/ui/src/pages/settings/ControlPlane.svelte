@@ -9,6 +9,7 @@
   import Qr from '../../lib/ui/Qr.svelte'
   import { cmr, loadCmr } from '../../lib/cmr.svelte'
   import { privateIp } from '../../lib/guide'
+  import { ROLES, ROLE_HELP, ROLE_LABEL, atLeast, type Role } from '../../lib/roles'
 
   const users: any[] = raw.users ?? []
   // full backups plus tikontrol's own text exports (tik-*.rsc, listed by RouterOS as type "script")
@@ -19,17 +20,42 @@
   const backups: any[] = [...(raw.backups ?? []), ...((raw.exports ?? []) as any[]).filter((f) => /(^|\/)tik-[\w-]+\.rsc$/.test(f.name ?? ''))]
   // exports carry no passwords or keys, so they may be downloaded; .backup files stay on the router
   const exportUrl = (name: string) => `/api/v1/tools/export?name=${encodeURIComponent(name)}${site ? `&site=${encodeURIComponent(site)}` : ''}`
+  // the router's own backup job (intents/system.rs backup-schedule) writes tik-auto.rsc
+  const backupJob: any = ((raw.scheduler ?? []) as any[]).find((j) => j.name === 'tik-backup')
+  // off-router copies of tik-auto.rsc, kept encrypted by tikontrol (src/server/src/backups.rs); admins only
+  type OffCopy = { id: string; t: number; source: string; modified: string; size: number }
+  type Off = { enabled: boolean; keep: number; maxKeep: number; maxBytes: number; stored: number; copies: OffCopy[]; last: number; error: string | null; source: string }
+  let off = $state<Off | null>(null)
+  let offCfg = $state({ enabled: false, keep: 7 })
+  let offMsg = $state('')
+  let offBusy = $state(false)
+  const offUrl = (id: string) => `/api/v1/backups/file?id=${encodeURIComponent(id)}${site ? `&site=${encodeURIComponent(site)}` : ''}`
+  async function loadOff() {
+    if (!isBackend || session.me?.role !== 'admin') return
+    try { off = await api<Off>('/backups'); offCfg = { enabled: off.enabled, keep: off.keep } } catch (e) { offMsg = (e as Error).message }
+  }
+  async function offRun(f: () => Promise<unknown>, ok: string) {
+    offMsg = ''
+    try { await f(); offMsg = ok } catch (e) { offMsg = (e as Error).message }
+    await loadOff()
+  }
+  const saveOff = () => offRun(() => api('/backups', { method: 'PUT', body: { enabled: offCfg.enabled, keep: +offCfg.keep } }), offCfg.enabled ? 'Saved: tikontrol checks for a new export within the hour.' : 'Saved: no new copies are made.')
+  const copyNow = async () => { offBusy = true; await offRun(async () => { const r = await api<{ new: boolean }>('/backups/run', { method: 'POST' }); if (!r.new) throw new Error('No change since the newest copy: nothing new kept.') }, 'Copied.'); offBusy = false }
+  const removeOff = (id: string) => confirm('Delete this copy? It is gone from tikontrol for good.') && offRun(() => api(`/backups?id=${encodeURIComponent(id)}`, { method: 'DELETE' }), 'Copy deleted.')
+  loadOff()
   // SSH public keys (intents/users.rs): fingerprints only; tikontrol removes only keys it tagged
   const sshKeys: any[] = raw.sshKeys ?? []
   const tikKey = (k: any) => { const m = /^tik:ssh-key:[^:]+:(.+)$/.exec(k.comment ?? ''); return m ? { label: m[1] } : null }
   let nk = $state({ user: users[0]?.name ?? '', label: '', key: '' })
   const addKey = () => review(`Add SSH key ${nk.label} for ${nk.user}`, [`/user/ssh-keys/add user=${nk.user} key="${nk.key.trim().split(/\s+/).slice(0, 2).join(' ')}" comment=tik:ssh-key:${nk.user}:${nk.label}`], { kind: 'ssh-key', user: nk.user, label: nk.label, key: nk.key })
   const isAdmin = !isBackend || session.me?.role === 'admin'
+  /** Safe apply, drift and MCP proposals: site admins too (src/server/src/roles.rs) */
+  const isSiteAdmin = !isBackend || atLeast(session.me?.role, 'site-admin')
 
   // tikontrol's own users (backend) — the RouterOS users below are shown read-only
-  type Admin = { name: string; role: 'admin' | 'viewer'; you: boolean }
+  type Admin = { name: string; role: Role; you: boolean }
   let admins = $state<Admin[]>([])
-  let nu = $state({ name: '', password: '', role: 'viewer' as 'admin' | 'viewer' })
+  let nu = $state({ name: '', password: '', role: 'viewer' as Role })
   let pw = $state({ current: '', next: '' })
   let msg = $state('')
   let err = $state('')
@@ -42,6 +68,9 @@
     try { await f(); msg = ok; await loadAdmins() } catch (e) { err = (e as Error).message }
   }
   const addAdmin = () => act(async () => { await api('/admins', { method: 'POST', body: { name: nu.name, password: nu.password, role: nu.role } }); nu = { name: '', password: '', role: 'viewer' } }, 'User added.')
+  const setRole = (a: Admin, role: Role) => role !== a.role && confirm(`Make ${a.name} ${ROLE_LABEL[role]}? Their sessions end now and they sign in again with the new role.`)
+    ? act(() => api('/admins', { method: 'PUT', body: { name: a.name, role } }), `${a.name} is now ${ROLE_LABEL[role]}.`)
+    : loadAdmins() // puts the select back
   const removeAdmin = (name: string) => confirm(`Remove ${name}? Their sessions end now.`) && act(() => api(`/admins?name=${encodeURIComponent(name)}`, { method: 'DELETE' }), `${name} removed.`)
   async function changePassword() {
     err = ''; msg = ''
@@ -110,7 +139,7 @@
   async function loadMcp() {
     try {
       mcp = await api<McpCfg>('/mcp')
-      proposals = isAdmin ? await api<Proposal[]>('/mcp/proposals') : []
+      proposals = isSiteAdmin ? await api<Proposal[]>('/mcp/proposals') : []
     } catch (e) { mcpErr = (e as Error).message }
   }
   async function mcpPost(path: string, body: unknown = {}) {
@@ -248,14 +277,17 @@
     {#if ctlMsg}<p class="small" role="status">{ctlMsg}</p>{/if}
   </Section>
 
-  <Section title="tikontrol users" desc="Who can sign in to tikontrol. Viewers see everything but change nothing.">
+  <Section title="tikontrol users" desc="Who can sign in to tikontrol, and what each role may do. tikontrol checks the role on every request; MCP tokens and API keys never get more than their owner (API keys are view only).">
+    <ul class="small roles">{#each ROLES as r}<li><b>{ROLE_LABEL[r]}</b>: {ROLE_HELP[r]}</li>{/each}</ul>
     <table><thead><tr><th>Name</th><th>Role</th><th></th></tr></thead>
-      <tbody>{#each admins as a}<tr class="nohover"><td><b>{a.name}</b>{#if a.you} <span class="muted small">(you)</span>{/if}</td><td><span class="pill">{a.role}</span></td>
+      <tbody>{#each admins as a}<tr class="nohover"><td><b>{a.name}</b>{#if a.you} <span class="muted small">(you)</span>{/if}</td>
+        <td>{#if isAdmin && !a.you}<select value={a.role} onchange={(e) => setRole(a, (e.currentTarget as HTMLSelectElement).value as Role)} aria-label="Role of {a.name}">{#each ROLES as r}<option value={r}>{ROLE_LABEL[r]}</option>{/each}</select>
+          {:else}<span class="pill">{ROLE_LABEL[a.role] ?? a.role}</span>{/if}</td>
         <td class="r">{#if isAdmin && !a.you}<button class="btn small" onclick={() => removeAdmin(a.name)}>Remove</button>{/if}</td></tr>
         {:else}<tr class="nohover"><td colspan="3" class="muted">No tikontrol accounts yet: MikroTik accounts sign in without one.</td></tr>{/each}</tbody></table>
     {#if isAdmin}
       <div class="add"><input type="text" bind:value={nu.name} placeholder="Username" aria-label="New username" autocomplete="off" /><input type="password" bind:value={nu.password} placeholder="Password (12+ characters)" aria-label="New user's password" autocomplete="new-password" />
-        <select bind:value={nu.role} aria-label="Role"><option value="viewer">viewer</option><option value="admin">admin</option></select>
+        <select bind:value={nu.role} aria-label="Role">{#each ROLES as r}<option value={r}>{ROLE_LABEL[r]}</option>{/each}</select>
         <button class="btn primary" disabled={!nu.name || nu.password.length < 12} onclick={addAdmin}><Icon name="plus" size={14} /> Add</button></div>
     {/if}
     {#if session.me?.mikrotik}<p class="muted small">You signed in with a MikroTik account: change its password on the router (System → Users).</p>
@@ -331,12 +363,34 @@
         {:else}{#if isBackend && isAdmin && !session.me?.readOnly && /\.rsc$/.test(b.name)}<a class="btn small" href={exportUrl(b.name)} download>Download</a>{/if}
           <button class="btn small" title="A script export is restored by hand on a reset router: tikontrol won't import a whole configuration over a running one" onclick={() => review(`Restore ${b.name}`, [`# on a router reset without defaults:`, `/import file-name=${b.name}`])}>How to restore</button>{/if}
         {#if ownFile(b.name)}<button class="btn small" onclick={() => review(`Delete ${b.name}`, [`/file/remove [find name="${b.name}"]`], { kind: 'remove-backup-file', name: b.name })}>Delete</button>{/if}</td></tr>{/each}</tbody></table>
-  <div class="row muted small sched">Automatic: <button class="btn small" onclick={() => review('Weekly backups', ['/system/scheduler/add name=tik-backup interval=7d on-event="/export file=tik-auto"'], { kind: 'backup-schedule', enabled: true, interval: '7d' })}>Weekly backups</button></div>
+  <div class="row muted small sched">Automatic, on the router ({backupJob ? `every ${backupJob.interval}` : 'off'}):
+    {#each [['1d', 'Daily'], ['7d', 'Weekly']] as [iv, l]}<button class="btn small" disabled={backupJob?.interval === iv} onclick={() => review(`${l} backups`, [`/system/scheduler/add name=tik-backup interval=${iv} on-event="/export file=tik-auto"`], { kind: 'backup-schedule', enabled: true, interval: iv })}>{l} backups</button>{/each}
+    {#if backupJob}<button class="btn small" onclick={() => review('Stop automatic backups', ['/system/scheduler/remove [find name="tik-backup"]'], { kind: 'backup-schedule', enabled: false })}>Stop</button>{/if}</div>
+  {#if isBackend && isAdmin}
+    <h4>Copies off the router</h4>
+    <p class="muted small">tikontrol keeps the last copies of the router's automatic export ({off?.source ?? 'tik-auto.rsc'}) on its own storage, so a dead router or a reset doesn't take them along. Checked hourly; a new copy is made when the export changed. Exports leave out passwords and keys, but they describe the whole network, so tikontrol encrypts each copy at rest. Reading a file needs the stored write user with the <code>ftp</code> policy. Admins only.</p>
+    {#if off}
+      <div class="row wrap small">
+        <label class="chk"><input type="checkbox" bind:checked={offCfg.enabled} /> Keep copies off the router</label>
+        <label class="row">Keep the last <input type="number" min="1" max={off.maxKeep} bind:value={offCfg.keep} aria-label="How many copies to keep" style="width:5em" /></label>
+        <button class="btn small" onclick={saveOff}>Save</button>
+        <button class="btn small" disabled={offBusy} onclick={copyNow}>{offBusy ? 'Copying…' : 'Copy now'}</button>
+      </div>
+      <p class="muted small">{off.copies.length} cop{off.copies.length === 1 ? 'y' : 'ies'}, {(off.stored / 1048576).toFixed(1)} of {(off.maxBytes / 1048576).toFixed(0)} MB; the oldest go first.{#if off.last} Last check {new Date(off.last * 1000).toLocaleString()}.{/if}</p>
+      {#if off.error}<p class="err small" role="alert">{off.error}</p>{/if}
+      {#if off.copies.length}
+        <table><thead><tr><th>Copied</th><th>Router file</th><th class="r">Size</th><th></th></tr></thead>
+          <tbody>{#each off.copies as c (c.id)}<tr class="nohover"><td>{new Date(c.t * 1000).toLocaleString()}</td><td class="mono small">{c.source}{#if c.modified} <span class="muted">({c.modified})</span>{/if}</td><td class="r">{(c.size / 1024).toFixed(1)} KB</td>
+            <td class="r"><a class="btn small" href={offUrl(c.id)} download>Download</a> <button class="btn small" onclick={() => removeOff(c.id)}>Delete</button></td></tr>{/each}</tbody></table>
+      {/if}
+    {/if}
+    <div aria-live="polite">{#if offMsg}<p class="small">{offMsg}</p>{/if}</div>
+  {/if}
 </Section>
 
 {#if isBackend}
   <Section title="Blueprint & config drift" desc="Save this router's configuration as a blueprint, then see what changed since: rows added and removed per menu. Built from tikontrol's read-only view (no passwords or keys), not from /export.">
-    {#snippet actions()}{#if isAdmin}<button class="btn" onclick={saveBlueprint}>Save blueprint</button>{/if}{/snippet}
+    {#snippet actions()}{#if isSiteAdmin}<button class="btn" onclick={saveBlueprint}>Save blueprint</button>{/if}{/snippet}
     {#if drift?.saved}
       <p class="muted small">Blueprint from {new Date(drift.saved * 1000).toLocaleString()}.</p>
       {#each drift.changes as c}
@@ -440,6 +494,7 @@
 </Section>
 
 <style>
+  .roles { margin: 0 0 8px; padding-left: 1.2em; }
   .add { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
   .sched { gap: 8px; margin-top: 8px; }
   .r { text-align: right; }

@@ -12,14 +12,29 @@
   import { cmr, loadCmr } from '../lib/cmr.svelte'
   import { apply } from '../lib/apply.svelte'
   import { keep } from '../lib/keep'
+  import { atLeast } from '../lib/roles'
+  import { DAYS, OFF, fromUtc, localOffset, toUtc, type Schedule } from '../lib/speedtest'
 
   // speed test (server side, src/server/src/speedtest.rs)
-  type Run = { t: number; down: number; up: number; ping: number; host: string }
-  let st = $state<{ url: string; default: string; results: Run[]; running: boolean; wait: number }>({ url: '', default: 'https://speed.cloudflare.com', results: [], running: false, wait: 0 })
-  let stUrl = $state(''), stErr = $state('')
+  type Run = { t: number; down: number; up: number; ping: number; host: string; auto?: boolean }
+  let st = $state<{ url: string; default: string; results: Run[]; running: boolean; wait: number; max?: number; schedule?: Schedule }>({ url: '', default: 'https://speed.cloudflare.com', results: [], running: false, wait: 0 })
+  let stUrl = $state(''), stErr = $state(''), stMsg = $state('')
+  const canTest = isBackend && atLeast(session.me?.role, 'site-admin')
+  // the schedule as the browser shows it: local hour and weekday (the server keeps UTC)
+  let sch = $state({ ...OFF })
+  const loadSchedule = (s: Schedule = OFF) => { const l = fromUtc(s.hour, s.day, localOffset()); sch = { ...s, ...l } }
+  async function saveSchedule() {
+    stErr = ''; stMsg = ''
+    const u = toUtc(+sch.hour, +sch.day, localOffset())
+    try {
+      await api('/speedtest', { method: 'PUT', body: { schedule: { every: sch.every, ...u, minDown: +sch.minDown || 0, minUp: +sch.minUp || 0 } } })
+      stMsg = sch.every === 'off' ? 'Scheduled tests are off.' : 'Schedule saved.'
+      await loadTest()
+    } catch (e) { stErr = (e as Error).message }
+  }
   const testHost = $derived((() => { try { return new URL(st.url || st.default).hostname } catch { return '?' } })())
   const lastTest = $derived(st.results.at(-1))
-  const loadTest = () => api<typeof st>('/speedtest').then((v) => { st = v; stUrl = v.url === v.default ? '' : v.url }).catch(() => {})
+  const loadTest = () => api<typeof st>('/speedtest').then((v) => { st = v; stUrl = v.url === v.default ? '' : v.url; loadSchedule(v.schedule) }).catch(() => {})
   if (isBackend) loadTest()
   async function runTest() {
     stErr = ''; st.running = true
@@ -146,18 +161,31 @@
     <div class="row between tiny muted"><span>-12h</span><span>Now</span></div>
     <hr />
     <div class="row between"><b>Speed Test</b>
-      {#if isBackend && session.me?.role === 'admin'}<button class="link small" disabled={st.running || st.wait > 0} onclick={runTest} title={st.wait > 0 ? `Next run possible in ${Math.ceil(st.wait / 60)} min` : `Contacts ${testHost}`}>{st.running ? 'Running…' : 'Run Now'}</button>{/if}
+      {#if canTest}<button class="link small" disabled={st.running || st.wait > 0} onclick={runTest} title={st.wait > 0 ? `Next run possible in ${Math.ceil(st.wait / 60)} min` : `Contacts ${testHost}`}>{st.running ? 'Running…' : 'Run Now'}</button>{/if}
     </div>
-    <div class="tiny muted">{#if isBackend}Opt-in: runs only when an admin presses Run Now and contacts <b>{testHost}</b>{testHost === 'speed.cloudflare.com' ? ' (Cloudflare)' : ''}. It measures the connection of the host tikontrol runs on, which is the router's line only when tikontrol runs on the router.{:else}Needs the tikontrol server.{/if}</div>
+    <div class="tiny muted">{#if isBackend}Opt-in: runs only when a site admin presses Run Now{st.schedule && st.schedule.every !== 'off' ? `, and ${st.schedule.every} on the schedule` : ''}, and contacts <b>{testHost}</b>{testHost === 'speed.cloudflare.com' ? ' (Cloudflare, an outside server)' : ''}. It measures the connection of the host tikontrol runs on, which is the router's line only when tikontrol runs on the router.{:else}Needs the tikontrol server.{/if}</div>
     {#if stErr}<div class="tiny bad" role="alert">{stErr}</div>{/if}
     <div class="row between last"><b>Last Speed Test</b>{#if lastTest}<span class="tiny" title={new Date(lastTest.t * 1000).toLocaleString()}><span class="down">↓ {bps(lastTest.down)}</span> <span class="up">↑ {bps(lastTest.up)}</span> · {lastTest.ping} ms</span>{:else}<span class="tiny muted">Never</span>{/if}</div>
-    {#if st.results.length || (isBackend && session.me?.role === 'admin')}
-      <details class="tiny"><summary>History ({st.results.length})</summary>
+    {#if st.results.length || canTest}
+      <details class="tiny"><summary>History ({st.results.length}{st.max ? ` of the last ${st.max}` : ''})</summary>
         <table class="mini">
           <thead><tr><th>When</th><th class="r">Down</th><th class="r">Up</th><th class="r">Ping</th></tr></thead>
-          <tbody>{#each [...st.results].reverse() as r}<tr><td>{new Date(r.t * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</td><td class="r down">{bps(r.down)}</td><td class="r up">{bps(r.up)}</td><td class="r">{r.ping} ms</td></tr>{/each}</tbody>
+          <tbody>{#each [...st.results].reverse() as r}<tr><td>{new Date(r.t * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</td><td class="r down">{bps(r.down)}</td><td class="r up">{bps(r.up)}</td><td class="r">{r.ping} ms{#if r.auto} <span class="muted" title="Run by the schedule">· sched.</span>{/if}</td></tr>{/each}</tbody>
         </table>
-        {#if session.me?.role === 'admin'}
+        {#if canTest}
+          <fieldset class="sched">
+            <legend>Scheduled test</legend>
+            <label class="row">Run <select bind:value={sch.every} aria-label="Scheduled speed test"><option value="off">Off</option><option value="daily">Daily</option><option value="weekly">Weekly</option></select></label>
+            {#if sch.every !== 'off'}
+              {#if sch.every === 'weekly'}<label class="row">On <select bind:value={sch.day} aria-label="Day of the week">{#each DAYS as d, i}<option value={i}>{d}</option>{/each}</select></label>{/if}
+              <label class="row">At <select bind:value={sch.hour} aria-label="Hour (your time)">{#each Array.from({ length: 24 }, (_, h) => h) as h}<option value={h}>{String(h).padStart(2, '0')}:00</option>{/each}</select></label>
+              <label class="row">Alert below ↓ <input type="number" min="0" max="100000" step="1" bind:value={sch.minDown} aria-label="Alert when download is below, Mbit/s (0 for none)" /> Mbit/s</label>
+              <label class="row">and ↑ <input type="number" min="0" max="100000" step="1" bind:value={sch.minUp} aria-label="Alert when upload is below, Mbit/s (0 for none)" /> Mbit/s</label>
+              <p class="muted">Each run contacts <b>{testHost}</b>, an outside server, and moves about 35 MB. A result below a minimum raises an alert on your alert channels (0 = no alert). Times are yours; the last {st.max ?? 50} results are kept.</p>
+            {/if}
+            <button class="link small" onclick={saveSchedule}>Save schedule</button>
+          </fieldset>
+          <div aria-live="polite">{#if stMsg}<span class="muted">{stMsg}</span>{/if}</div>
           <label class="row">Endpoint <input type="url" bind:value={stUrl} placeholder={st.default} aria-label="Speed test endpoint (HTTPS)" /></label>
           <button class="link small" onclick={saveUrl}>Save endpoint</button> <span class="muted">Must speak Cloudflare's /__down and /__up.</span>
         {/if}
@@ -423,6 +451,8 @@
   .health i { flex: 1; background: var(--ok); } .health i.warn { background: var(--warn); } .health i.bad { background: var(--bad); } .health i.none { background: var(--cells); }
   .link { background: none; border: 0; color: var(--accent); cursor: pointer; padding: 0; }
   .last { margin-top: 8px; }
+  .sched { border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; margin: 6px 0; display: grid; gap: 4px; }
+  .sched input[type="number"] { width: 6em; }
   .widths { display: grid; grid-template-columns: 52px repeat(4, 1fr); gap: 2px; align-items: center; text-align: center; font-size: 11.5px; }
   .widths span { padding: 2px 0; border-radius: 4px; color: var(--muted); }
   .widths span.on { background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--accent); font-weight: 650; }

@@ -3,8 +3,8 @@
 // Every device value is untrusted text, shown as plain text only.
 import { api, preload } from './backend'
 import { clients, isBackend, raw, type Client, type Kind } from './data'
-import { appleName, fingerprintKey, fromPrl, guessDevice, guessModel, identOn, listed } from './identify'
-import { prefs, displayName } from './live.svelte'
+import { announcedName, appleName, fingerprintKey, fromPrl, guessDevice, guessModel, identOn, listed } from './identify'
+import { announced, prefs, displayName } from './live.svelte'
 
 export type Said = { ip: string; mac?: string; t: number; kv: [source: string, key: string, value: string][] }
 export type Heard = { mac: string; t: number; prl: string; class: string; host: string; fqdn: string }
@@ -18,6 +18,11 @@ if (isBackend) { if (preload.disc) Object.assign(disc, preload.disc); else loadD
 export const saidBy = (c: { mac: string; ip: string }) => disc.devices.find((d) => d.mac === c.mac) ?? disc.devices.find((d) => !d.mac && d.ip === c.ip)
 export const heardFrom = (c: { mac: string }) => disc.fingerprints.find((f) => f.mac === c.mac.toUpperCase())
 const pick = (d: Said | undefined, keys: string[]) => d && keys.map((k) => d.kv.find(([, key]) => key === k)?.[2]).find(Boolean)
+
+/** No lease comment and no DHCP host name: the router only has the generated "Maker 12:34" name. */
+const unnamed = (c: { mac: string; name: string; hostname?: string }) => !c.hostname && c.name.endsWith(c.mac.slice(-5))
+// every page's displayName() falls back to the announced name, also where identity() isn't used
+announced.of = (c) => (disc.ident && unnamed(c) ? announcedName(saidBy({ mac: c.mac, ip: (c as { ip?: string }).ip ?? '' })?.kv, heardFrom(c)) || undefined : undefined)
 
 export type Source = 'you' | 'neighbor' | 'model' | 'learned' | 'list' | 'name'
 export const SOURCES: Record<Source, { label: string; confidence: 'high' | 'medium' | 'low' }> = {
@@ -64,8 +69,8 @@ function guessed(c: Client): Identity {
   const d = saidBy(c), f = heardFrom(c)
   const maker = c.vendor ?? pick(d, ['manufacturer', 'usb_MFG', 'mfr']) ?? fromPrl(f?.prl)?.maker
   const model = pick(d, ['modelName', 'model', 'md', 'rpMd', 'am', 'ty', 'product', 'usb_MDL'])
-  // no lease comment or DHCP host name: the name the device announced (mDNS host, UPnP name, DHCP option 12/81)
-  const said = !c.hostname && c.name.endsWith(c.mac.slice(-5)) ? pick(d, ['host', 'friendlyName', 'fn']) || f?.host || f?.fqdn.split('.')[0] : undefined
+  // no lease comment or DHCP host name: the name the device announced (UPnP name, mDNS name or host, DHCP option 12/81)
+  const said = unnamed(c) ? announcedName(d?.kv, f) || undefined : undefined
   const out: Identity = { ...c, vendor: maker, model, ...(said && { name: said }) }
   if (!disc.ident) return out
   const neighbor = Array.isArray(raw.neighbors) && raw.neighbors.some((n: any) => n?.['mac-address'] === c.mac)

@@ -3,6 +3,7 @@
 import { clients, internet, router, isBackend } from './data'
 import { api, site, ApiError, session } from './backend'
 import type { TwinPrefs } from './twin'
+import { atLeast } from './roles'
 import { applyTheme, cleanTweaks, designs, palettes, DEFAULT_DESIGN, DEFAULT_PALETTE, type Tweaks } from './themes'
 
 const N = 120 // seconds of history in the WAN chart
@@ -135,9 +136,12 @@ $effect.root(() => {
   })
 })
 /** Whether this user may change the site-wide prefs (supernet, provisioning rules, port profiles): the server refuses
- *  viewers with 403. Everyone may in the mockup. */
-export const canEditShared = () => !isBackend || session.me?.role === 'admin'
-export const displayName = (c: { mac: string; name: string }) => prefs.aliases[c.mac] || c.name
+ *  roles below site admin with 403. Everyone may in the mockup. */
+export const canEditShared = () => !isBackend || atLeast(session.me?.role, 'site-admin')
+/** Set by discovery.svelte.ts: the name a client announces (mDNS/UPnP/DHCP) when the router knows none, cleaned. */
+export const announced = { of: (_c: { mac: string; name: string }): string | undefined => undefined }
+/** Your alias, else the name the router knows, else the one the device announces, else the generated "Maker 12:34". */
+export const displayName = (c: { mac: string; name: string }) => prefs.aliases[c.mac] || announced.of(c) || c.name
 export const iconOf = (c: { mac: string; kind: string }) => prefs.icons[c.mac] || c.kind
 export const tagsOf = (mac: string): string[] => prefs.tags[mac] ?? []
 /** Bytes the shared prefs take as JSON: the server refuses more than 200 000 (api.rs put_prefs). */

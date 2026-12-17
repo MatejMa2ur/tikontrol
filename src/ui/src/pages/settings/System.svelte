@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { atLeast } from '../../lib/roles'
   import { NOTICE } from '../../lib/legal'
   import { raw, router, isBackend, bytes } from '../../lib/data'
   import { site as siteId } from '../../lib/backend'
@@ -40,7 +41,7 @@
   const svcDirty = $derived(services.some((s) => svc[s.name] === !!s.disabled))
   let safe = $state({ minutes: 5 })
   // tikontrol's own history (src/server/src/live.rs prune): days kept, stored on the tikontrol server
-  const isAdmin = isBackend && session.me?.role === 'admin'
+  const isAdmin = isBackend && atLeast(session.me?.role, 'site-admin') // these settings need a site admin or admin
   let keep = $state({ days: 90, saved: 90, msg: '' })
   if (isBackend) api<{ days: number }>('/retention').then((r) => { keep.days = keep.saved = r.days }).catch(() => {})
   async function saveRetention() {
@@ -67,7 +68,7 @@
     if (!confirm('Forget what tikontrol learned about every device? Your own icon choices stay.')) return
     try { const r = await api<{ forgotten: number }>('/discovery/forget', { method: 'POST', body: { all: true } }); await loadDiscovery(); forgetMsg = `Forgotten (${r.forgotten} entries). Devices are identified again from what they send next.` } catch (e) { forgetMsg = (e as Error).message }
   }
-  const serverOnly = isBackend ? (isAdmin ? undefined : 'Only an admin can change this') : 'Available with the tikontrol server'
+  const serverOnly = isBackend ? (isAdmin ? undefined : 'Only a site admin or admin can change this') : 'Available with the tikontrol server'
   let diag = $state({ tool: 'ping', host: '1.1.1.1', count: 4 })
   let out = $state<{ command: string; rows: Record<string, string>[]; note?: string | null } | null>(null)
   let diagErr = $state('')
@@ -252,7 +253,7 @@
 {/if}
 
 <Section title="Device identification" desc="How tikontrol tells what each client is. Nothing is ever sent outside your network, and nothing is changed on the router.">
-  <Field label="Identify devices" help="Guesses each client's type and OS (phone, TV, printer…) from what tikontrol already reads from the router: the DHCP host name and vendor class, the maker of the MAC address (a built-in table) and MikroTik neighbour announcements. When you pick an icon, similar devices get the same one. Off: clients show only what the router reports, and the two options below stop." na={isBackend && !isAdmin ? 'Only an admin can change this' : undefined}>
+  <Field label="Identify devices" help="Guesses each client's type and OS (phone, TV, printer…) from what tikontrol already reads from the router: the DHCP host name and vendor class, the maker of the MAC address (a built-in table) and MikroTik neighbour announcements. When you pick an icon, similar devices get the same one. Off: clients show only what the router reports, and the two options below stop." na={isBackend && !isAdmin ? 'Only a site admin or admin can change this' : undefined}>
     <Toggle bind:checked={() => disc.ident, (v) => setIdent({ ident: v })} disabled={isBackend && !isAdmin} label="Identify devices" /></Field>
   <Field label="Ask devices on the LAN (sends queries)" help="Listens on the network. Every 10 minutes, sends mDNS and SSDP queries on tikontrol's own network and reads the name and model each device reports about itself." na={serverOnly ?? (disc.ident ? undefined : 'Needs Identify devices')}>
     <Toggle bind:checked={() => disc.auto, (v) => setIdent({ auto: v })} disabled={!!serverOnly || !disc.ident} label="Ask devices on the LAN" /></Field>
@@ -268,7 +269,7 @@
 </Section>
 
 <Section title="Data retention" desc="How long tikontrol keeps its own history: traffic charts, events and per-client usage. Stored on the tikontrol server, not the router. Minute detail is kept for at most 7 days.">
-  <Field label="Keep history for" help={isBackend ? (isAdmin ? 'Shortening it deletes older history right away' : 'Only an admin can change this') : 'Available with the tikontrol server'}>
+  <Field label="Keep history for" help={isBackend ? (isAdmin ? 'Shortening it deletes older history right away' : 'Only a site admin or admin can change this') : 'Available with the tikontrol server'}>
     <select bind:value={keep.days} disabled={!isAdmin} aria-label="History retention">{#each [[1, '1 day'], [7, '7 days'], [30, '30 days'], [90, '90 days']] as [d, l]}<option value={d}>{l}</option>{/each}</select>
     <button class="btn" disabled={!isAdmin || +keep.days === keep.saved} onclick={saveRetention}>Save</button></Field>
   {#if keep.msg}<div class="muted small" role="status">{keep.msg}</div>{/if}

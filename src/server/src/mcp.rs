@@ -83,6 +83,11 @@ pub fn handle(app: &Arc<App>, req: &Req) -> Resp {
         return Resp::error(401, "missing or wrong MCP token").with("www-authenticate", "Bearer".into());
     }
     lock(&app.mcp.limiter).success(ip);
+    // the token acts with its owner's role, as it is now
+    let Some(role) = owner_role(&lock(&app.store).state) else {
+        return Resp::error(401, "the MCP token's owner no longer exists: an admin must turn MCP on again").with("www-authenticate", "Bearer".into());
+    };
+    let propose = read_write(app) && role.can(crate::roles::Cap::Apply);
     if req.method != "POST" {
         return Resp::error(405, "MCP takes POST only (no SSE stream)").with("allow", "POST".into());
     }
@@ -101,7 +106,7 @@ pub fn handle(app: &Arc<App>, req: &Req) -> Resp {
         // notifications (notifications/initialized, cancelled) and responses need no answer
         (None, Some(_)) => Resp::new(202, "application/json", vec![]),
         (Some(_), None) if msg.contains_key("result") || msg.contains_key("error") => Resp::new(202, "application/json", vec![]),
-        (Some(id @ (Value::String(_) | Value::Number(_))), Some(m)) => rpc(200, id.clone(), dispatch(app, m, msg.get("params").unwrap_or(&Value::Null))),
+        (Some(id @ (Value::String(_) | Value::Number(_))), Some(m)) => rpc(200, id.clone(), dispatch(app, m, msg.get("params").unwrap_or(&Value::Null), propose)),
         _ => rpc(400, Value::Null, Err((-32600, "invalid JSON-RPC request".into()))),
     }
 }
@@ -120,7 +125,23 @@ fn read_write(app: &App) -> bool {
     app.demo.is_none() && lock(&app.store).state.router.as_ref().is_some_and(|r| r.mode == Mode::ReadWrite)
 }
 
-fn dispatch(app: &App, method: &str, p: &Value) -> RpcResult {
+/// The role the MCP token acts with: its owner's current role. A tikontrol account that was removed ends
+/// the token (None); a MikroTik account keeps the role it signed in with when it made the token; a token
+/// made before owners were recorded only reads.
+pub fn owner_role(st: &crate::store::State) -> Option<Role> {
+    let m = &st.mcp;
+    if m.owner.is_empty() {
+        return Some(Role::Viewer);
+    }
+    match st.admins.iter().find(|a| a.name == m.owner) {
+        Some(a) if m.owner_local => Some(a.role),
+        None if m.owner_local => None,
+        _ => Some(m.owner_role.unwrap_or(Role::Viewer)),
+    }
+}
+
+/// `propose`: read-write mode and an owner who may apply changes (`owner_role`).
+fn dispatch(app: &App, method: &str, p: &Value, propose: bool) -> RpcResult {
     match method {
         "initialize" => {
             let v = p["protocolVersion"].as_str().filter(|v| SUPPORTED.contains(v)).unwrap_or(PROTOCOL);
@@ -132,8 +153,8 @@ fn dispatch(app: &App, method: &str, p: &Value) -> RpcResult {
             }))
         }
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tools(read_write(app)) })),
-        "tools/call" => call(app, p),
+        "tools/list" => Ok(json!({ "tools": tools(propose) })),
+        "tools/call" => call(app, p, propose),
         _ => Err((-32601, "method not found".into())),
     }
 }
@@ -187,7 +208,7 @@ fn tool_error(msg: &str) -> Value {
     json!({ "content": [{ "type": "text", "text": msg }], "isError": true })
 }
 
-fn call(app: &App, p: &Value) -> RpcResult {
+fn call(app: &App, p: &Value, may_propose: bool) -> RpcResult {
     let name = p["name"].as_str().ok_or((-32602, "params.name is required".to_string()))?;
     let args = match &p["arguments"] {
         Value::Null => Value::Object(Map::new()),
@@ -197,6 +218,9 @@ fn call(app: &App, p: &Value) -> RpcResult {
     if name == "propose_change" {
         if !read_write(app) {
             return Ok(tool_error("MCP follows read-only mode: tikontrol is connected read-only, so it takes no proposed changes."));
+        }
+        if !may_propose {
+            return Ok(tool_error("The MCP token's owner can't change the router, so it takes no proposed changes."));
         }
         return Ok(match propose(app, args) {
             Ok(v) => wrap(false, v),
@@ -871,10 +895,11 @@ pub fn session_route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
     let admin = s.role == Role::Admin;
     Some(match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/api/v1/mcp") => config(app, req),
-        ("GET", "/api/v1/mcp/proposals") if !admin => Resp::error(403, "admin role required"),
+        ("GET", "/api/v1/mcp/proposals") if !s.role.can(crate::roles::Cap::Apply) => Resp::error(403, "site admin role required"),
         ("GET", "/api/v1/mcp/proposals") => Resp::json(200, &json!(lock(&app.mcp.proposals).1)),
-        ("POST", "/api/v1/mcp/enable" | "/api/v1/mcp/disable" | "/api/v1/mcp/privacy") | ("DELETE", "/api/v1/mcp/proposals") if !admin => Resp::error(403, "admin role required"),
-        ("POST", "/api/v1/mcp/enable") => enable(app),
+        ("DELETE", "/api/v1/mcp/proposals") if !s.role.can(crate::roles::Cap::Apply) => Resp::error(403, "site admin role required"),
+        ("POST", "/api/v1/mcp/enable" | "/api/v1/mcp/disable" | "/api/v1/mcp/privacy") if !admin => Resp::error(403, "admin role required"),
+        ("POST", "/api/v1/mcp/enable") => enable(app, s),
         ("POST", "/api/v1/mcp/disable") => {
             let mut st = lock(&app.store);
             let old = st.state.mcp.clone();
@@ -928,18 +953,21 @@ fn endpoint(req: &Req) -> Option<String> {
 }
 
 fn config(app: &App, req: &Req) -> Resp {
-    let (enabled, privacy) = {
+    let (enabled, privacy, owner, role) = {
         let st = lock(&app.store);
-        (st.state.mcp.enabled, st.state.mcp.privacy)
+        (st.state.mcp.enabled, st.state.mcp.privacy, st.state.mcp.owner.clone(), owner_role(&st.state))
     };
-    Resp::json(200, &json!({ "enabled": enabled, "privacy": privacy, "endpoint": endpoint(req), "readWrite": read_write(app), "protocolVersion": PROTOCOL }))
+    Resp::json(200, &json!({ "enabled": enabled, "privacy": privacy, "endpoint": endpoint(req), "readWrite": read_write(app), "protocolVersion": PROTOCOL, "owner": owner, "ownerRole": role }))
 }
 
 /// Turns MCP on with a new token (rotating any old one). Only the hash is stored; the token is returned once.
-fn enable(app: &App) -> Resp {
+fn enable(app: &App, s: &Session) -> Resp {
     let token = format!("tikmcp_{}", hex(&random_bytes::<32>()));
     let mut st = lock(&app.store);
     let old = st.state.mcp.clone();
+    st.state.mcp.owner_local = s.ros.is_none() && st.state.admins.iter().any(|a| a.name == s.user);
+    st.state.mcp.owner = s.user.clone();
+    st.state.mcp.owner_role = Some(s.role);
     if !old.enabled {
         st.state.mcp.privacy = true; // privacy is the default each time MCP is switched on
     }
@@ -1163,6 +1191,35 @@ mod tests {
         let id = lock(&app.mcp.proposals).1[0].id;
         assert_eq!(api(&app, with_session(req("DELETE", &format!("/api/v1/mcp/proposals?id={id}"), ""), &c, &csrf)).status, 200);
         assert_eq!(lock(&app.mcp.proposals).1.len(), MAX_PROPOSALS - 1);
+    }
+
+    #[test]
+    fn the_token_is_bounded_by_its_owners_role() {
+        let (app, _c, _csrf, tok) = enabled();
+        lock(&app.store).state.router = Some(RouterCfg { host: "192.0.2.1".into(), port: 8729, pin: "00".into(), mode: Mode::ReadWrite, reader: Cred { user: "r".into(), password: String::new() }, writer: Some(Cred { user: "w".into(), password: String::new() }) });
+        assert_eq!(lock(&app.store).state.mcp.owner, "admin");
+        let tools = |app: &Arc<App>| json_of(&api(app, mcp_req(Some(&tok), &rpc_body("tools/list", json!({})))))["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert!(tools(&app).contains(&"propose_change".to_string()));
+        // demoted to view-only: reads still work, proposing doesn't
+        let set = |r: Role| lock(&app.store).state.admins.iter_mut().find(|a| a.name == "admin").unwrap().role = r;
+        set(Role::Hotspot);
+        assert!(!tools(&app).contains(&"propose_change".to_string()));
+        let refused = call_tool(&app, &tok, "propose_change", json!({ "title": "x", "commands": ["/x"] }));
+        assert!(text_of(&refused).contains("owner can't change the router"));
+        assert!(lock(&app.mcp.proposals).1.is_empty());
+        set(Role::SiteAdmin);
+        assert!(tools(&app).contains(&"propose_change".to_string()));
+        // the owner is gone: the token stops working
+        lock(&app.store).state.admins.retain(|a| a.name != "admin");
+        let peer = mcp_req(Some(&tok), &rpc_body("tools/list", json!({})));
+        assert_eq!(api(&app, peer).status, 401);
+        // a token from before owners were recorded only reads
+        let mut st = crate::store::State::default();
+        st.mcp.enabled = true;
+        assert_eq!(owner_role(&st), Some(Role::Viewer));
+        st.mcp.owner = "router-admin".into();
+        st.mcp.owner_role = Some(Role::Admin);
+        assert_eq!(owner_role(&st), Some(Role::Admin), "a MikroTik account keeps the role it had");
     }
 
     #[test]

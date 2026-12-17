@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { atLeast } from './roles'
   // Alarm Manager wired to the tikontrol server (/api/v1/alerts). Used by Events.svelte when a
   // backend is present; the mockup keeps its own fake state. All text is interpolated (escaped).
   import { api, session } from './backend'
@@ -23,7 +24,8 @@
 
   let { view, unacked = $bindable(0) }: { view: 'alarms' | 'channels'; unacked?: number } = $props()
 
-  const admin = session.me?.role === 'admin'
+  const admin = session.me?.role === 'admin' // channels hold secrets
+  const ruler = atLeast(session.me?.role, 'site-admin') // rules and quiet hours
   const sevs: Sev[] = ['info', 'warning', 'critical']
   const labels: Record<string, string> = {
     wanDown: 'Internet goes down',
@@ -168,10 +170,10 @@
           {#each order as id (id)}
             {#if rules[id]}
               <tr class="nohover">
-                <td><Toggle bind:checked={rules[id].enabled} label={labels[id]} disabled={!admin} /></td>
+                <td><Toggle bind:checked={rules[id].enabled} label={labels[id]} disabled={!ruler} /></td>
                 <td>{labels[id]}</td>
-                <td>{#if rules[id].threshold !== undefined}<label class="row th"><input type="number" min="1" max="100" bind:value={rules[id].threshold} disabled={!admin} aria-label="{labels[id]} threshold in percent" /> %</label>{:else}<span class="muted">–</span>{/if}</td>
-                <td><select bind:value={rules[id].severity} disabled={!admin} aria-label="{labels[id]} severity">{#each sevs as s}<option value={s}>{s}</option>{/each}</select></td>
+                <td>{#if rules[id].threshold !== undefined}<label class="row th"><input type="number" min="1" max="100" bind:value={rules[id].threshold} disabled={!ruler} aria-label="{labels[id]} threshold in percent" /> %</label>{:else}<span class="muted">–</span>{/if}</td>
+                <td><select bind:value={rules[id].severity} disabled={!ruler} aria-label="{labels[id]} severity">{#each sevs as s}<option value={s}>{s}</option>{/each}</select></td>
               </tr>
             {/if}
           {/each}
@@ -181,13 +183,13 @@
   </Section>
 
   <Section title="Quiet hours" desc="Alerts are still recorded; notifications are held back. Times are in your browser's time zone ({tz}).">
-    <Field label="Enabled"><Toggle bind:checked={quiet.enabled} label="Quiet hours" disabled={!admin} /></Field>
+    <Field label="Enabled"><Toggle bind:checked={quiet.enabled} label="Quiet hours" disabled={!ruler} /></Field>
     <Field label="From / to">
-      <select bind:value={quiet.start} disabled={!admin} aria-label="Quiet hours start">{#each hours as h}<option value={h}>{pad(h)}</option>{/each}</select>
-      <select bind:value={quiet.end} disabled={!admin} aria-label="Quiet hours end">{#each hours as h}<option value={h}>{pad(h)}</option>{/each}</select>
+      <select bind:value={quiet.start} disabled={!ruler} aria-label="Quiet hours start">{#each hours as h}<option value={h}>{pad(h)}</option>{/each}</select>
+      <select bind:value={quiet.end} disabled={!ruler} aria-label="Quiet hours end">{#each hours as h}<option value={h}>{pad(h)}</option>{/each}</select>
     </Field>
-    <Field label="Critical alerts" help="Still notify during quiet hours"><Toggle bind:checked={quiet.criticalBypass} label="Critical alerts bypass quiet hours" disabled={!admin} /></Field>
-    {#if admin}<div class="r"><button class="btn primary" disabled={busy} onclick={saveRules}>Save rules</button></div>{:else}<p class="muted small">Only an admin can change rules.</p>{/if}
+    <Field label="Critical alerts" help="Still notify during quiet hours"><Toggle bind:checked={quiet.criticalBypass} label="Critical alerts bypass quiet hours" disabled={!ruler} /></Field>
+    {#if ruler}<div class="r"><button class="btn primary" disabled={busy} onclick={saveRules}>Save rules</button></div>{:else}<p class="muted small">Only a site admin or admin can change rules.</p>{/if}
   </Section>
 
   <Section title="History" desc="The last 500 alerts, newest first.">
