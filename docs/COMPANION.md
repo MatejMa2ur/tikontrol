@@ -60,11 +60,11 @@ The downloaded file is deleted from Downloads after **Use it**, so the key isn't
 
 ## First start on Windows and macOS
 
-The builds aren't signed (that needs paid certificates, and this is a free personal project):
-
-- **Windows** shows SmartScreen: click **More info → Run anyway**.
-- **macOS 15 and later**: open the app once (it is blocked), then **System Settings → Privacy & Security → Open
-  Anyway**, and confirm with your password. On older macOS, right-click the app and choose **Open**.
+- **Windows**: the build isn't signed, so SmartScreen asks once: click **More info → Run anyway**.
+- **macOS**: when the release was built with a Developer ID (see [RELEASING.md](RELEASING.md)), the app is signed and
+  notarised by Apple and opens without a warning; macOS shows the signer's name as the developer. A build without
+  it is unsigned: on macOS 15 and later, open the app once (it is blocked), then **System Settings → Privacy &
+  Security → Open Anyway**, and confirm with your password. On older macOS, right-click the app and choose **Open**.
 
 ## Limits
 
