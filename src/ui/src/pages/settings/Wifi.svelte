@@ -9,9 +9,12 @@
   import Modal from '../../lib/ui/Modal.svelte'
   import Qr from '../../lib/ui/Qr.svelte'
   import { cmr, loadCmr } from '../../lib/cmr.svelte'
-  import { nightOptimise, validTime, tuningOf, tuningIntent, tuningValid, validRekey, MIN_RATES, type Tuning } from '../../lib/wifiplus'
+  import { nightOptimise, validTime, tuningOf, tuningIntent, tuningValid, validRekey, MIN_RATES, sigRangeOf, sigRangeIntent, SIG_MIN, SIG_MAX, type Tuning } from '../../lib/wifiplus'
+  import { wifiDoctor } from '../../lib/wifidoctor'
 
   const legacy = hw.wifiPackage !== 'wifi'
+  // WiFi Doctor (lib/wifidoctor.ts): config mistakes with a Safe-apply fix where one exists
+  const doctor = wifiDoctor(raw)
   const pkg = legacy ? 'wireless' : 'wifi'
   const NEW_PKG = `Needs the new wifi package (hAP ax/be). Not available on ${router.board ?? 'this router'}`
 
@@ -43,7 +46,18 @@
 
   // PMF, DTIM, rekey, multicast to unicast, minimum rate (server: wifi-tuning), read from the SSID's first interface
   let tune = $state<Tuning | null>(null), tuneWas = $state<Tuning | null>(null)
-  function open(i: number) { tuneWas = i >= 0 && list[i].ifaces[0] ? tuningOf(raw, legacy, list[i].ifaces[0]) : null; tune = tuneWas && { ...tuneWas }; editIdx = i; edit = i < 0 ? { ...fromRouter({ ssid: '', radios: phys.map((r) => ({ name: r.name, band: r.band, running: true })), clients: 0 }), name: '' } : structuredClone($state.snapshot(list[i])) }
+  // minimum signal per interface (server: wifi-signal-range / remove-wifi-signal-range); '' = off
+  let sigEd = $state<Record<string, string>>({})
+  const sigNow = (ifn: string) => { const n = sigRangeOf(raw, ifn); return n === null ? '' : String(n) }
+  const SIG_STEPS = Array.from({ length: (SIG_MAX - SIG_MIN) / 5 + 1 }, (_, k) => SIG_MIN + 5 * k)
+  const sigOpts = (ifn: string) => [...new Set([...SIG_STEPS, ...(sigNow(ifn) ? [+sigNow(ifn)] : [])])].sort((a, b) => a - b)
+  const sigIntent = (ifn: string) => sigRangeIntent(pkg, ifn, sigNow(ifn) ? +sigNow(ifn) : null, sigEd[ifn] ? +sigEd[ifn] : null)
+  function reviewSig(ifn: string) {
+    const i = sigIntent(ifn) as Intent | undefined
+    if (i) review(i.kind === 'wifi-signal-range' ? `${ifn} only accepts clients at ${i.min} dBm or better` : `Remove the signal limit on ${ifn}`, cmds(i), i)
+  }
+  function open(i: number) { sigEd = Object.fromEntries((i >= 0 ? list[i].ifaces : []).map((f) => [f, sigNow(f)]));
+    tuneWas = i >= 0 && list[i].ifaces[0] ? tuningOf(raw, legacy, list[i].ifaces[0]) : null; tune = tuneWas && { ...tuneWas }; editIdx = i; edit = i < 0 ? { ...fromRouter({ ssid: '', radios: phys.map((r) => ({ name: r.name, band: r.band, running: true })), clients: 0 }), name: '' } : structuredClone($state.snapshot(list[i])) }
   // Safe apply intents (server: src/server/src/intents/wifi.rs). One intent per review.
   function intentFor(s: Ssid): Intent | undefined {
     if (editIdx < 0) { const m = phys.find((r) => s.bands.includes(r.band)); return m && s.password.length >= 8 ? { kind: 'wifi-guest', package: pkg, master: m.name, ssid: s.name, passphrase: s.password } : undefined }
@@ -151,6 +165,17 @@
   const channels = (band: string) => (band.startsWith('2') ? ['auto', '1', '6', '11'] : band.startsWith('6') ? ['auto', '5', '37', '69', '101', '133', '165', '197'] : ['auto', '36', '44', '52', '100', '116', '132', '149'])
 </script>
 
+{#if doctor.length}
+  <Section title="WiFi Doctor" desc="Checks of the current Wi-Fi settings. Each fix opens Safe apply: you see the change first, and it reverts unless you keep it." ros={legacy ? '/interface/wireless/print proplist=name,ssid,band,frequency,channel-width,security-profile,default-forwarding,rate-set,supported-rates-b; /interface/wireless/security-profiles/print proplist=name,mode,authentication-types,management-protection; /interface/wireless/monitor [find] once' : '/interface/wifi/print proplist=name,configuration.ssid,channel.band,channel.frequency,channel.width,security.authentication-types,security.management-protection,datapath.client-isolation; /interface/wifi/monitor [find] once'}>
+    <ul class="doctor">
+      {#each doctor as d (d.id)}
+        <li><span class="dot {d.level}" aria-hidden="true"></span><div><b>{d.title}</b><span class="muted small"> · {d.level === 'bad' ? 'problem' : d.level === 'warn' ? 'warning' : 'note'}</span><div class="muted small">{d.detail}</div></div>
+          {#if d.fix}{@const f = d.fix}<button class="btn small" onclick={() => review(f.title, cmds(f.intent as Intent), f.intent as Intent)}>Review fix: {f.label}</button>{/if}</li>
+      {/each}
+    </ul>
+  </Section>
+{/if}
+
 <Section title="WiFi networks" desc="Each SSID can broadcast on one or more bands." ros={legacy ? '/interface/wireless/print; /interface/wireless/security-profiles/print proplist=name,mode,authentication-types,management-protection' : '/interface/wifi/print proplist=name,configuration.ssid,channel.band,master-interface,security.authentication-types,configuration.hide-ssid,running,disabled,comment; /interface/wifi/network/print'}>
   {#snippet actions()}<button class="btn primary" onclick={() => open(-1)}><Icon name="plus" size={14} /> Create New</button>{/snippet}
   <table>
@@ -222,7 +247,7 @@
     </table>
   {:else}<div class="muted small">No access rules, signal limits or schedules from tikontrol.</div>{/if}
   {#if otherRules}<div class="muted small">{otherRules} more access-list {otherRules === 1 ? 'entry was' : 'entries were'} set up outside tikontrol (left as they are).</div>{/if}
-  <div class="muted small">Signal limits are set per device on the Clients page ("Why is this client on 2.4 GHz?"); schedules in a network's Advanced settings.</div>
+  <div class="muted small">Signal limits and schedules are set in a network's Advanced settings (signal limits also per device on the Clients page).</div>
 </Section>
 
 {#if edit}
@@ -258,6 +283,13 @@
           <Field label="Network type"><select bind:value={pp.type}>{#each ['private', 'private-with-guest', 'public-free', 'public-chargeable', 'personal-device'] as t}<option value={t}>{t}</option>{/each}</select><Toggle bind:checked={pp.internet} label="Internet" /></Field>
         {/if}
         {#if !legacy && (edit.passpoint || list[editIdx].passpoint)}<Field label=""><button class="btn small" onclick={() => reviewPasspoint(edit!)}>Review Passpoint</button></Field>{/if}
+        <Field label="Minimum signal" help="Disconnects clients weaker than this, so they move to a closer access point or another band. Off lets every client stay">
+          {#each edit.ifaces as ifn}
+            <span class="row sig"><label class="small" for="sig-{ifn}">{ifn}</label>
+              <select id="sig-{ifn}" aria-label="Minimum signal on {ifn}" bind:value={sigEd[ifn]}><option value="">Off</option>{#each sigOpts(ifn) as d}<option value={String(d)}>{d} dBm</option>{/each}</select>
+              {#if sigIntent(ifn)}<button class="btn small" aria-label="Review minimum signal on {ifn}" onclick={() => reviewSig(ifn)}>Review</button>{/if}</span>
+          {/each}
+        </Field>
         {#if tune}
           <h4 class="sub">Tuning</h4>
           <Field label="Protected management frames (802.11w)" help={legacy ? 'Set on the security profile, which other SSIDs may share' : 'WPA3 needs it; "Allowed" lets older devices in too'}><select bind:value={tune.pmf}><option value="disabled">Off</option><option value="allowed">Allowed</option><option value="required">Required</option></select></Field>
@@ -296,4 +328,9 @@
   .small { font-size: 12px; }
   .qrbox { display: grid; justify-items: center; gap: 8px; margin-top: 12px; }
   .pill { margin-left: 6px; }
+  .sig { gap: 6px; margin-right: 12px; }
+  .doctor { list-style: none; margin: 0; padding: 0; }
+  .doctor li { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .doctor li > div { flex: 1; }
+  .doctor .dot { margin-top: 6px; }
 </style>

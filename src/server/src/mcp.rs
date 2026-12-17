@@ -623,7 +623,7 @@ fn wifi_overview(ctx: &Ctx, d: &Value) -> Result<Value, String> {
         .enumerate()
         .map(|(i, w)| radio(txt(&w["name"]), txt(&w["ssid"]), txt(&w["band"]), txt(&w["frequency"]), txt(&w["channel-width"]), w, radios_mon.get(i)))
         .collect();
-    out.extend(arr(d, "wifiNew").iter().map(|w| radio(txt(&w["name"]), txt(&w["configuration.ssid"]), txt(&w["channel.band"]), String::new(), txt(&w["channel.width"]), w, None)));
+    out.extend(arr(d, "wifiNew").iter().map(|w| radio(txt(&w["name"]), txt(&w["configuration.ssid"]), txt(&w["channel.band"]), txt(&w["channel.frequency"]), txt(&w["channel.width"]), w, None)));
     Ok(json!({ "radios": out }))
 }
 

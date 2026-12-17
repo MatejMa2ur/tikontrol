@@ -72,3 +72,20 @@ export function tuningIntent(pkg: 'wireless' | 'wifi', interfaces: string[], was
   if (pkg === 'wireless' && now.minRate !== was.minRate) i.min_rate = now.minRate
   return Object.keys(i).length ? { kind: 'wifi-tuning', package: pkg, interfaces, ...i } : undefined
 }
+
+/** Minimum signal (server: wifi-signal-range): the dBm of tikontrol's tik:sigrange:<if> accept rule, or null when off.
+ * Reads the access list of the router's package (normalizeWifi output, or the raw accessList / accessListNew). */
+export function sigRangeOf(raw: any, iface: string): number | null {
+  const acl = list(raw?.accessList).length ? list(raw?.accessList) : list(raw?.accessListNew)
+  const r = acl.find((a) => a?.comment === `tik:sigrange:${iface}` && a['signal-range'])
+  const n = parseInt(String(r?.['signal-range'] ?? '').split('..')[0], 10)
+  return Number.isFinite(n) ? n : null
+}
+export const SIG_MIN = -90, SIG_MAX = -50
+export const validSig = (n: number | null) => n === null || (Number.isInteger(n) && n >= SIG_MIN && n <= SIG_MAX)
+
+/** The intent for one interface's minimum signal, or undefined when it didn't change. null = off. */
+export function sigRangeIntent(pkg: 'wireless' | 'wifi', iface: string, was: number | null, now: number | null): Record<string, unknown> | undefined {
+  if (now === was || !validSig(now)) return undefined
+  return now === null ? { kind: 'remove-wifi-signal-range', package: pkg, interface: iface } : { kind: 'wifi-signal-range', package: pkg, interface: iface, min: now }
+}

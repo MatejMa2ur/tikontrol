@@ -195,6 +195,7 @@ Cross-cutting questions (dotted proplists, Safe apply under device mode or after
 - [ ] **Minimum data rate per band (raises the basic rate, drops legacy 802.11b, makes clients roam earlier) (SSID → Tuning; legacy rates only)** 🟨: apply on a real AP and check the router accepts the property name
 - [ ] **PMF (802.11w): Protected Management Frames, set to required, optional or off (SSID → Tuning; security profile or security.management-protection)** 🟨: apply on a real AP and check the router accepts the property name
 - [ ] **DTIM period and group rekey interval (SSID → Tuning; DTIM on the wifi package only)** 🟨: apply on a real AP and check the router accepts the property name
+- [ ] **Minimum RSSI per SSID or radio: disconnect clients below a signal level. Per interface in the SSID editor (Advanced: off or -90 to -50 dBm), read from the tik:sigrange:<if> access-list rule; also in the client drawer's 2.4 GHz fix.** 🟨: check on both packages that the accept rule with `signal-range` plus the reject rule disconnect weak clients only, and that removing it restores access.
 - [ ] **VLAN-only network (no router IP and no DHCP: the gateway is another device, or the VLAN is L2 only)** 🟨: a VLAN-only network crosses two tagged ports with VLAN filtering on
 - [ ] **DHCP relay to an external DHCP server per network (Edit network, when this router serves no DHCP there)** 🟨: a device on that network gets a lease from the outside server
 - [ ] **Ping conflict detection before handing out a lease (Edit network)** 🟨: an address answering ping is skipped

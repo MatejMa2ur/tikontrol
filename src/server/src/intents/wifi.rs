@@ -101,7 +101,8 @@ enum W {
         package: Pkg,
         mac: String,
     },
-    /// 5 GHz only accepts clients heard at `min` dBm or better: an accept rule with signal-range, then reject the rest.
+    /// One interface (any band) only accepts clients heard at `min` dBm or better: an accept rule with signal-range,
+    /// then reject the rest.
     WifiSignalRange {
         #[serde(default)]
         package: Pkg,
@@ -682,8 +683,8 @@ fn build(w: W, r: &mut dyn Router) -> Result<Plan, String> {
             let mut undo = vec![Op::on(pkg.acl(), "remove", "comment", &c, vec![])];
             undo.extend(readd(pkg.acl(), &keys, &old));
             let mut p = plan(format!("{i} only accepts clients at {min} dBm or better"), Risk::Medium, ops, undo);
-            p.warnings.push(format!("Wi-Fi clients on {i} weaker than {min} dBm are disconnected and must use another band; clients reconnect when this applies or reverts."));
-            p.warnings.push("Pick a threshold a few dB away from where a device usually sits, or it keeps bouncing at the edge. Devices that only have this band can't join from weak spots.".into());
+            p.warnings.push(format!("Wi-Fi clients on {i} weaker than {min} dBm are disconnected: they must move closer, or use another access point or band. Clients reconnect when this applies or reverts."));
+            p.warnings.push("Pick a threshold a few dB away from where a device usually sits, or it keeps bouncing at the edge. Devices farther away than that can't join this interface at all; on 2.4 GHz, often the only band smart-home devices have, that may leave them with no Wi-Fi.".into());
             Ok(p)
         }
         W::RemoveWifiSignalRange { package: pkg, interface } => {
@@ -1561,6 +1562,34 @@ mod tests {
         let mut f = Fake::default();
         f.answers.insert("/interface/wireless/print".into(), Ok(vec![row(&[("frequency", "5640")])]));
         assert!(go(json!({"kind": "wifi-radio", "interface": "wlan2", "frequency": "5180"}), &mut f).unwrap().warnings.iter().any(|w| w.contains("200 mW")));
+    }
+
+    #[test]
+    fn signal_range_works_on_any_band_and_package_and_restores_the_old_limit() {
+        // new package, a 2.4 GHz interface that already has a limit: replaced, and the undo puts the old one back
+        let mut f = Fake::default();
+        f.answers.insert("/interface/wifi/access-list/print".into(), Ok(vec![row(&[("interface", "wifi2"), ("signal-range", "-80..120"), ("action", "accept"), ("comment", "tik:sigrange:wifi2")])]));
+        let p = go(json!({"kind": "wifi-signal-range", "package": "wifi", "interface": "wifi2", "min": -90}), &mut f).unwrap();
+        assert_eq!(
+            p.cli(),
+            [
+                r#"/interface/wifi/access-list/remove [find comment="tik:sigrange:wifi2"]"#,
+                "/interface/wifi/access-list/add interface=wifi2 signal-range=-90..120 action=accept comment=tik:sigrange:wifi2",
+                "/interface/wifi/access-list/add interface=wifi2 action=reject comment=tik:sigrange:wifi2",
+            ]
+        );
+        assert_eq!(p.undo_cli(), [r#"/interface/wifi/access-list/remove [find comment="tik:sigrange:wifi2"]"#, "/interface/wifi/access-list/add interface=wifi2 signal-range=-80..120 action=accept comment=tik:sigrange:wifi2"]);
+        // the warnings don't assume 5 GHz
+        assert!(p.warnings.iter().all(|w| !w.contains("5 GHz") && !w.contains("must use another band")), "{:?}", p.warnings);
+        assert!(go(json!({"kind": "wifi-signal-range", "package": "wifi", "interface": "wifi2", "min": -50}), &mut Fake::default()).is_ok());
+        for bad in [json!({"kind": "wifi-signal-range", "interface": "wlan1", "min": -91}), json!({"kind": "wifi-signal-range", "interface": "wlan1", "min": -49}), json!({"kind": "wifi-signal-range", "interface": "wlan1\"]", "min": -70})] {
+            assert!(go(bad.clone(), &mut Fake::default()).is_err(), "{bad}");
+        }
+        // remove: only ours, and the undo re-adds it exactly
+        assert!(go(json!({"kind": "remove-wifi-signal-range", "package": "wifi", "interface": "wifi2"}), &mut Fake::default()).unwrap_err().contains("created by tikontrol"));
+        let p = go(json!({"kind": "remove-wifi-signal-range", "package": "wifi", "interface": "wifi2"}), &mut f).unwrap();
+        assert_eq!(p.cli(), [r#"/interface/wifi/access-list/remove [find comment="tik:sigrange:wifi2"]"#]);
+        assert_eq!(p.undo_cli(), ["/interface/wifi/access-list/add interface=wifi2 signal-range=-80..120 action=accept comment=tik:sigrange:wifi2"]);
     }
 
     #[test]
