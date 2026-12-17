@@ -5,6 +5,7 @@
   import Section from '../../lib/ui/Section.svelte'
   import Field from '../../lib/ui/Field.svelte'
   import Toggle from '../../lib/ui/Toggle.svelte'
+  import { natRows, loopbackCandidates, sourceNat, oneToOne } from '../../lib/nat'
 
   const nat: any[] = raw.nat ?? []
   const routes: any[] = raw.routes ?? []
@@ -21,6 +22,30 @@
     if (fwdClient && !fwdClient.fixedIp && fwd.fix) {
       review(title, [`/ip/dhcp-server/lease/make-static [find mac-address=${fwdClient.mac}]`, cmd], { kind: 'batch', title, intents: [{ kind: 'fixed-ip', mac: fwdClient.mac }, pf] })
     } else review(title, [cmd], pf)
+  }
+  // custom NAT rules (server: intents/nat.rs); interface lists come from their members, the server checks they exist
+  const natList = natRows(nat)
+  const lists = [...new Set<string>(['WAN', 'LAN', ...(raw.listMembers ?? []).map((m: any) => String(m.list ?? '')).filter(Boolean)])]
+  const loops = loopbackCandidates(nat)
+  let snat = $state({ src: '', out: 'WAN', to: '' })
+  const snatI = $derived(sourceNat(snat.src, snat.out, snat.to))
+  let one = $state({ ext: '', int: '' })
+  const oneI = $derived(oneToOne(one.ext, one.int))
+  let loop = $state('')
+  function addSnat() {
+    if (typeof snatI === 'string') return
+    const i = snatI as { src: string; out_list: string; to_address: string }
+    review(`Source NAT ${i.src}`, [`/ip/firewall/nat/add chain=srcnat src-address=${i.src} out-interface-list=${i.out_list} action=${i.to_address ? `src-nat to-addresses=${i.to_address}` : 'masquerade'} place-before=… comment=tik:snat:${i.src}`], snatI)
+  }
+  function addOne() {
+    if (typeof oneI === 'string') return
+    const i = oneI as { external: string; internal: string }
+    review(`1:1 NAT ${i.external}`, [`/ip/firewall/nat/add chain=dstnat dst-address=${i.external} action=netmap to-addresses=${i.internal} place-before=… comment=tik:nat1:${i.external}:in`, `/ip/firewall/nat/add chain=srcnat src-address=${i.internal} out-interface-list=WAN action=netmap to-addresses=${i.external} place-before=… comment=tik:nat1:${i.external}:out`], oneI)
+  }
+  function addLoop() {
+    const c = loops.find(([p, n]) => `${p}:${n}` === loop)
+    if (!c) return
+    review(`NAT loopback ${c[0]} ${c[1]}`, [`/ip/firewall/nat/add chain=dstnat in-interface-list=LAN dst-address-type=local protocol=${c[0]} dst-port=${c[1]} action=dst-nat to-addresses=${c[2]} … comment=tik:hairpin:${c[0]}:${c[1]}:in`, `/ip/firewall/nat/add chain=srcnat dst-address=${c[2]} action=masquerade … comment=tik:hairpin:${c[0]}:${c[1]}:out`], { kind: 'hairpin-nat', protocol: c[0], port: c[1] })
   }
   let rt = $state({ dst: '', gw: '' })
   let dns = $state({ name: '', ip: '' })
@@ -83,6 +108,39 @@
   </div>
   {#if fwdWhy && (fwd.name || fwd.port || fwd.to)}<p class="muted small">{fwdWhy}</p>{/if}
   {#if fwdClient && !fwdClient.fixedIp}<label class="row small fixnote"><input type="checkbox" bind:checked={fwd.fix} /> {fwdClient.name} has a dynamic address: also make {fwdClient.ip} fixed, so the forward keeps working after its lease changes.</label>{/if}
+</Section>
+
+<Section title="NAT rules" desc="Every NAT rule on the router, in order. Rules made here can be removed here; change the others in RouterOS." ros="/ip/firewall/nat/print">
+  <table><thead><tr><th>Chain</th><th>Matches</th><th>Action</th><th>To</th><th>Comment</th><th></th></tr></thead>
+    <tbody>{#each natList as n}<tr class="nohover" class:off={n.disabled}><td>{n.chain}</td><td class="small">{n.match}</td><td>{n.action}{#if n.disabled} <span class="pill">Disabled</span>{/if}</td><td class="mono small">{n.to || '—'}</td><td class="small">{n.label || '—'}</td>
+      <td class="r">{#if n.remove}<button class="btn small" aria-label="Remove NAT rule {n.label}" onclick={() => review(`Remove NAT rule ${n.label}`, [`/ip/firewall/nat/remove [find comment="${n.label}"]`], n.remove)}>Remove</button>{/if}</td></tr>
+    {:else}<tr class="nohover"><td colspan="6" class="muted">No NAT rules.</td></tr>{/each}</tbody></table>
+  <h4 class="small">Source NAT for a network</h4>
+  <p class="muted small">Hide a network behind the router's address (masquerade), or send it out as one fixed address of the router.</p>
+  <div class="add">
+    <span class="lf small"><label for="snat-1">Network</label><input id="snat-1" type="text" bind:value={snat.src} placeholder="10.0.30.0/24" /></span>
+    <span class="lf small"><label for="snat-2">Out of</label><select id="snat-2" bind:value={snat.out}>{#each lists as l}<option>{l}</option>{/each}</select></span>
+    <span class="lf small"><label for="snat-3">As address (empty: masquerade)</label><input id="snat-3" type="text" bind:value={snat.to} placeholder="198.51.100.2" /></span>
+    <button class="btn primary" disabled={typeof snatI === 'string'} onclick={addSnat}><Icon name="plus" size={14} /> Add</button>
+  </div>
+  {#if snat.src && typeof snatI === 'string'}<p class="small warn" aria-live="polite">{snatI}</p>{/if}
+  {#if snat.out !== 'WAN'}<p class="note small warnbox">NAT out of {snat.out} rather than WAN hides devices' addresses from each other and can cut access to them. High risk.</p>{/if}
+  <h4 class="small">1:1 NAT</h4>
+  <p class="muted small">Give a device its own public address from your ISP: every port of it reaches the device, and the device goes out as that address.</p>
+  <div class="add">
+    <span class="lf small"><label for="one-1">Public address</label><input id="one-1" type="text" bind:value={one.ext} placeholder="203.0.113.10" /></span>
+    <span class="lf small"><label for="one-2">Device</label><select id="one-2" bind:value={one.int}><option value="">Device…</option>{#each clients.filter((c) => c.ip && c.ip !== '—') as c}<option value={c.ip}>{c.name} ({c.ip})</option>{/each}</select></span>
+    <button class="btn primary" disabled={typeof oneI === 'string'} onclick={addOne}><Icon name="plus" size={14} /> Add</button>
+  </div>
+  {#if one.ext && one.int && typeof oneI === 'string'}<p class="small warn" aria-live="polite">{oneI}</p>{/if}
+  <h4 class="small">NAT loopback</h4>
+  <p class="muted small">Lets devices at home reach a port forward through your public address or DDNS name, like they would from outside.</p>
+  {#if loops.length}
+    <div class="add">
+      <span class="lf small"><label for="loop-1">Port forward</label><select id="loop-1" bind:value={loop}><option value="">Port forward…</option>{#each loops as [p, n, to]}<option value={`${p}:${n}`}>{p} {n} → {to}</option>{/each}</select></span>
+      <button class="btn primary" disabled={!loop} onclick={addLoop}><Icon name="plus" size={14} /> Add</button>
+    </div>
+  {:else}<p class="muted small">No port forward made by tikontrol is waiting for loopback.</p>{/if}
 </Section>
 
 <Section title="Static routes" ros="/ip/route/print">
@@ -155,4 +213,6 @@
   .r { text-align: right; margin-top: 10px; }
   .small { font-size: 12px; }
   .btn.small { padding: 3px 9px; }
+  .off { opacity: 0.6; }
+  .warnbox { padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--warn) 14%, transparent); color: var(--warn); margin: 8px 0; }
 </style>

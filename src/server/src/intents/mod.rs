@@ -4,6 +4,7 @@
 pub mod cmr;
 pub mod dns;
 pub mod hotspot;
+pub mod nat;
 pub mod internet;
 pub mod networks;
 pub mod ports;

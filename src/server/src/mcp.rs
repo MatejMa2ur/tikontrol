@@ -758,7 +758,7 @@ fn has_secret_field(v: &Value) -> bool {
 /// Intent kinds that open a way into the network or the router: a VPN peer, server or user, a port forward, a
 /// management service, UPnP, a DHCP relay (the outside server then decides gateway and DNS), a walled-garden entry (guests reach it without logging in). An assistant could be steered (prompt injection through a device name or SSID) into
 /// proposing its controller's own WireGuard key, and a busy admin might apply it. These are made in the web UI only.
-const ACCESS_KINDS: &[&str] = &["wireguard-peer", "wireguard-server", "wireguard-peer-enabled", "vpn-server", "vpn-user", "site-to-site", "back-to-home", "port-forward", "set-service", "set-upnp", "dhcp-relay", "igmp-proxy", "walled-garden"];
+const ACCESS_KINDS: &[&str] = &["wireguard-peer", "wireguard-server", "wireguard-peer-enabled", "vpn-server", "vpn-user", "site-to-site", "back-to-home", "port-forward", "one-to-one-nat", "set-service", "set-upnp", "dhcp-relay", "igmp-proxy", "walled-garden"];
 
 /// Whether the intent, or any intent inside a batch, grants access (or takes DNS protection away).
 fn grants_access(v: &Value) -> bool {

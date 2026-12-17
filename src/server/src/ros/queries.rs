@@ -69,7 +69,7 @@ const QUERIES: &[Q] = &[
     one("dns", "/ip/dns/print", &["cache-size", "cache-used"]),
     q("adlist", "/ip/dns/adlist/print", &["url", "name-count", "match-count", "disabled"]),
     q("filter", "/ip/firewall/filter/print", &["chain", "action", "comment", "disabled", "in-interface-list", "connection-state", "src-mac-address", "src-address", "src-address-list", "protocol", "tls-host", "time", "out-interface-list", "dst-address", "dst-address-list", "dst-port", "bytes", "packets"]).arrays(&["connection-state"]),
-    q("nat", "/ip/firewall/nat/print", &["chain", "action", "protocol", "dst-port", "to-addresses", "to-ports", "comment", "disabled", "bytes", "packets"]),
+    q("nat", "/ip/firewall/nat/print", &["chain", "action", "protocol", "src-address", "dst-address", "dst-address-type", "dst-port", "in-interface", "in-interface-list", "out-interface", "out-interface-list", "to-addresses", "to-ports", "comment", "disabled", "bytes", "packets"]),
     q("addresses", "/ip/address/print", &["address", "interface", "comment"]),
     q("linkQuality", "/interface/wireless/registration-table/print", &["mac-address", "tx-ccq", "p-throughput"]),
     // ponytail: dotted proplist names are unverified over the API (docs/NEXT_STEPS.md)
