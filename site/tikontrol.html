@@ -15,7 +15,7 @@
 <div class="page">
     <header class="hero hero--tall">
         <div class="bar">
-            <a class="brand" href="index.html">tik<span>ontrol</span></a>
+            <a class="brand" href="index.html">tikontrol</a>
             <nav aria-label="Main">
                 <ul>
                     <li><a href="index.html">Home</a></li>
@@ -29,10 +29,9 @@
         </div>
 
         <div class="hero-bottom">
-            <p class="kicker">The project</p>
-            <h1 class="display">One router, <span>seen clearly.</span></h1>
-            <p class="hero-lead">tikontrol is a hobby project, built for its author's own home network and shared as
-                is. This page sums up what it does, how to install it and how it keeps a router safe.</p>
+            <h1 class="display">About tikontrol</h1>
+            <p class="hero-lead">A personal hobby project, built for its author's own home network and shared as is.
+                What it does, how to install it and how it handles security.</p>
             <div class="actions">
                 <a class="button" href="#areas">What it covers
                     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg>
@@ -52,8 +51,7 @@
         <section class="block" aria-labelledby="about-title">
             <div class="inner narrow">
                 <p class="label">About</p>
-                <h2 class="statement" id="about-title">A clean web UI for RouterOS, with the router as the only
-                    source of truth.</h2>
+                <h2 class="statement" id="about-title">A web UI for RouterOS, with the router as the only source of truth.</h2>
                 <p class="lead">Dashboard, clients, devices and topology, ports, insights and events, plus settings
                     for Wi-Fi, networks, internet and VPN. tikontrol is in early development: it runs on real router
                     data, and most features work but have not had their full test pass on hardware yet.</p>
@@ -121,7 +119,7 @@
                     change cuts the router's LAN off.</p>
                 <div class="examples">
                     <article class="example tone-1">
-                        <span class="chip">RouterOS 7.22+, container package, ext4 USB or microSD</span>
+                        <span class="chip">RouterOS 7.22+ (7.26 on 32-bit ARM), container package, ext4 USB or microSD</span>
                         <h3>On your router</h3>
                         <p>Paste this line in the router terminal. It checks the router first and stops with a plain
                             explanation when something is missing.</p>
@@ -155,14 +153,17 @@ npm install &amp;&amp; npm run dev</code></pre>
                 <div class="facts facts--top">
                     <div class="fact">
                         <p class="label">After install</p>
-                        <h3>Sign in once</h3>
-                        <p>Open <code>https://tikontrol.lan:8443</code> and sign in with your MikroTik admin account.
-                            tikontrol creates its own read-only user and never stores the admin password.</p>
+                        <h3>First sign-in</h3>
+                        <p>On the router: open <code>https://tikontrol.lan:8443</code> and sign in with your MikroTik
+                            admin account. tikontrol creates its own read-only user and never stores the admin
+                            password. On a home server, <code>selfhost.sh</code> prints the address and a setup token
+                            for the first account.</p>
                     </div>
                     <div class="fact">
                         <p class="label">Updates</p>
-                        <h3>Automatic</h3>
-                        <p>New releases install by themselves, and your settings survive updates.</p>
+                        <h3>Updating</h3>
+                        <p>On the router, new releases install by themselves. On a home server, run
+                            <code>sh selfhost.sh update</code>. Settings survive updates.</p>
                     </div>
                     <div class="fact">
                         <p class="label">Companion</p>
@@ -175,12 +176,12 @@ npm install &amp;&amp; npm run dev</code></pre>
 
         <div class="split split--even">
             <section class="split-card dark" aria-labelledby="ro-title">
-                <p class="label" id="ro-title">Read-only by default</p>
+                <h2 class="label" id="ro-title">Read-only by default</h2>
                 <p class="split-text">The router enforces it, not just the UI: tikontrol connects with a custom
                     read-only group and stores no write credential until you allow changes.</p>
             </section>
             <section class="split-card" aria-labelledby="sa-title">
-                <p class="label" id="sa-title">Safe apply</p>
+                <h2 class="label" id="sa-title">Safe apply</h2>
                 <p class="split-text">Every change is shown first, and the router undoes it after 5 minutes unless
                     you confirm from the browser that everything still works.</p>
             </section>
@@ -218,6 +219,9 @@ npm install &amp;&amp; npm run dev</code></pre>
                             image.</p>
                     </div>
                 </div>
+                <p class="lead after">Found a security problem? Report it privately through GitHub's
+                    <a href="https://github.com/MatejMa2ur/tikontrol/security/advisories/new">Report a vulnerability</a>
+                    instead of opening a public issue.</p>
             </div>
         </section>
 
@@ -272,8 +276,10 @@ npm install &amp;&amp; npm run dev</code></pre>
                         sponsored by MikroTik or Ubiquiti. MikroTik, RouterOS and WinBox are trademarks of Mikrotīkls
                         SIA. UniFi is a trademark of Ubiquiti Inc.</p>
                     <p>These names are used only to say which routers tikontrol works with and, in the docs, which
-                        features it is compared with. tikontrol contains no MikroTik or Ubiquiti code, logos, icons,
-                        artwork, product images or text.</p>
+                        features it is compared with. tikontrol is not offered as an alternative product, a replica or
+                        a substitute for either company's software. It is written from public documentation and its
+                        own testing, and it contains no MikroTik or Ubiquiti code, logos, icons, artwork, product
+                        images or text. The router drawings in the UI are its own simplified shapes.</p>
                 </div>
                 <div>
                     <h2>No warranty</h2>
@@ -287,10 +293,11 @@ npm install &amp;&amp; npm run dev</code></pre>
 
         <section class="join" aria-labelledby="help-title">
             <div class="join-card">
-                <p class="label">Feedback</p>
-                <h2 class="join-title" id="help-title">Tried it on your router?</h2>
-                <p class="join-text">Bug reports and results from other router models are welcome as issues on
-                    GitHub.</p>
+                                <h2 class="join-title" id="help-title">Reporting results and bugs</h2>
+                <p class="join-text">Bug reports and results from other router models go in GitHub issues. Report
+                    security problems privately through GitHub's
+                    <a href="https://github.com/MatejMa2ur/tikontrol/security/advisories/new">Report a vulnerability</a>,
+                    not in a public issue (<a href="https://github.com/MatejMa2ur/tikontrol/blob/master/SECURITY.md">SECURITY.md</a>).</p>
                 <a class="button button--dark" href="https://github.com/MatejMa2ur/tikontrol/issues">Open an issue
                     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
                 </a>
@@ -306,7 +313,7 @@ npm install &amp;&amp; npm run dev</code></pre>
     <footer class="footer">
         <div class="footer-top">
             <div>
-                <a class="brand" href="index.html">tik<span>ontrol</span></a>
+                <a class="brand" href="index.html">tikontrol</a>
                 <p class="footer-claim">A personal web UI for MikroTik RouterOS, read-only by default.</p>
             </div>
             <nav aria-labelledby="f-site">
@@ -322,6 +329,7 @@ npm install &amp;&amp; npm run dev</code></pre>
                 <a href="https://github.com/MatejMa2ur/tikontrol/tree/master/docs">Documentation</a>
                 <a href="https://github.com/MatejMa2ur/tikontrol/blob/master/docs/FEATURES.md">Progress</a>
                 <a href="https://github.com/MatejMa2ur/tikontrol/issues">Issues</a>
+                <a href="https://github.com/MatejMa2ur/tikontrol/security/advisories/new">Report a vulnerability</a>
             </nav>
         </div>
         <div class="footer-bottom">

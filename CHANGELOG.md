@@ -17,6 +17,8 @@ still waiting for a test on real hardware.
   outside requests) with a home page and a project page (features, install, security model, screenshots on fictional
   sample data, the non-affiliation notice and no warranty), published to GitHub Pages by `pages.yml`. Pages has to be
   enabled once with Source: GitHub Actions (docs/RELEASING.md).
+- **Security reports:** SECURITY.md asks for vulnerabilities to be reported privately through GitHub's "Report a
+  vulnerability"; the website points there too.
 - **Companion:** the release can sign and notarise the macOS app with a Developer ID, and sign the Windows app
   through SignPath Foundation's free open-source signing, each when its optional secrets are set
   (docs/RELEASING.md, docs/CODE_SIGNING.md); without them the builds stay unsigned as before.
