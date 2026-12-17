@@ -62,7 +62,7 @@ App data (settings, encryption key, history) lives in `<disk>/apps/tikontrol/` a
 
 ## Update
 
-`auto-update=yes` installs each new release (the `:stable` image) automatically. Installs from before v0.2.0 keep following `:latest` (every commit on the main branch), which still gets updates. Running the installer again doesn't change that: RouterOS deletes an app's data when its definition is replaced, so the installer never touches an existing app. To update now: `/app/update tikontrol`. Your data stays.
+`auto-update=yes` installs each new release (the `:stable` image) automatically. Installs from before v0.2.0 follow `:latest`, which moves with each release too, so they get the same updates. Running the installer again doesn't change that: RouterOS deletes an app's data when its definition is replaced, so the installer never touches an existing app. To update now: `/app/update tikontrol`. Your data stays.
 
 ## Uninstall
 

@@ -26,6 +26,7 @@ fn main() {
         println!("tikontrol {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    println!("tikontrol {} starting", env!("CARGO_PKG_VERSION")); // first container log line: which release runs
     // before any thread starts, so every thread inherits the mask and only the waiter below sees them
     let stop = signals::block();
     let data = PathBuf::from(env("TIK_DATA").unwrap_or_else(|| "./data".into()));

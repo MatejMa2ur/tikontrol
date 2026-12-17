@@ -126,7 +126,7 @@ Compose settings, in `.env` next to `compose.yaml` (plus `TIK_ROUTER`, `TIK_TLS_
 |---|---|---|
 | `TIK_BIND` | `127.0.0.1` | The host address the port is published on. Set this host's LAN address; `0.0.0.0` only on a host with no public interface. |
 | `TIK_PORT` | `8443` | The port on that address. |
-| `TIK_IMAGE` | `ghcr.io/matejma2ur/tikontrol:stable` | The image. `:stable` is the newest release, `:0.1` stays on 0.1.x, `:0.1.0` never changes. `:latest` follows the main branch, for testing. |
+| `TIK_IMAGE` | `ghcr.io/matejma2ur/tikontrol:stable` | The image. `:stable` is the newest release, `:0.1` stays on 0.1.x, `:0.1.0` never changes. `:latest` is the newest release as well (images are built only for releases). |
 
 Notes:
 - `install` rewrites `compose.yaml` each time, so keep your own settings in `.env`.

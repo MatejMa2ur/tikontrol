@@ -23,6 +23,12 @@ Every change that writes to the router goes through Safe apply and is still wait
 
 ### Changes
 
+- **Release images only:** container images are built only for release tags, no longer for every commit on the main
+  branch. Each release moves `:X.Y.Z`, `:X.Y`, `:stable` and `:latest` (which installs from before v0.2.0 follow), and
+  the image carries its version (`org.opencontainers.image.version`, shown in RouterOS under the container's
+  image-labels). tikontrol also logs `tikontrol X.Y.Z starting` as its first line.
+- **Clean stop:** tikontrol saves its history and exits on SIGTERM or SIGINT instead of being killed by the container
+  runtime (up to 5 minutes of history was lost on each stop).
 - **What's new card:** after an upgrade to a new major release (a new minor version before 1.0), the web UI shows a
   short card with the highlights once, and Settings → System → About shows tikontrol's version and opens the card
   again. The browser remembers the last version it showed (`tik.whatsNewSeen`); a browser that has none (0.1.0 or a fresh install) sees the current card once.

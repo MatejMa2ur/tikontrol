@@ -1,14 +1,14 @@
-# Publishes the container image to ghcr.io/<owner>/tikontrol: every push to master gives :latest and :<sha>;
-# a release tag vX.Y.Z gives :X.Y.Z, :X.Y and :stable, which are never pruned.
-# RouterOS containers with remote-image=ghcr.io/<owner>/tikontrol:latest pick it up on repull.
+# Publishes the container image to ghcr.io/<owner>/tikontrol, for release tags vX.Y.Z only (no image per commit):
+# :X.Y.Z, :X.Y, :stable and :latest, plus :<sha>. Releases are never pruned. :latest moves with releases too, because
+# installs from before v0.2.0 follow it and RouterOS can't switch an app's image without deleting its data.
+# The image carries org.opencontainers.image.version, which RouterOS shows in the container's image-labels.
 # Cross-compiles in the build stage (see Containerfile), so no QEMU. Plain docker CLI: no third-party actions.
 name: image
 
 on:
   push:
-    branches: [master]
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
-  workflow_dispatch:
+  workflow_dispatch: # run it on a release tag (Use workflow from: Tags), e.g. to rebuild a release
 
 permissions:
   contents: read
@@ -38,17 +38,15 @@ jobs:
           set -eu
           img="ghcr.io/$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')/tikontrol"
           echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
-          tags="-t $img:${SHA::12}"
-          if [ "$REF_TYPE" = tag ]; then
-            v=${REF_NAME#v}
-            echo "$v" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || { echo "not a release tag: $REF_NAME"; exit 1; }
-            tags="$tags -t $img:$v -t $img:${v%.*} -t $img:stable"
-          else
-            tags="$tags -t $img:latest"
+          v=${REF_NAME#v}
+          if [ "$REF_TYPE" != tag ] || ! echo "$v" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; then
+            echo "::error::images are built for release tags vX.Y.Z only, not for $REF_TYPE $REF_NAME"; exit 1
           fi
+          tags="-t $img:${SHA::12} -t $img:$v -t $img:${v%.*} -t $img:stable -t $img:latest"
           docker buildx create --name tik --driver docker-container --use
           docker buildx build --platform linux/arm/v7,linux/arm64,linux/amd64 -f Containerfile \
             --label org.opencontainers.image.source="https://github.com/$GITHUB_REPOSITORY" \
+            --label org.opencontainers.image.version="$v" --label org.opencontainers.image.revision="$SHA" \
             --cache-from "type=registry,ref=$img:buildcache" --cache-to "type=registry,ref=$img:buildcache,mode=max" \
             $tags --push .
       # Keep every release and the newest 10 other builds. Each build is one tagged multi-arch index plus untagged

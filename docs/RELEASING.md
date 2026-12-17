@@ -1,7 +1,8 @@
 # Releasing tikontrol
 
 Versions follow [Semantic Versioning](https://semver.org/). Releases are tags `vX.Y.Z` on `master`. A tag starts two
-workflows: `image.yml` publishes the image as `:X.Y.Z`, `:X.Y` and `:stable` (never pruned), and `release.yml` checks
+workflows: `image.yml` publishes the image as `:X.Y.Z`, `:X.Y`, `:stable` and `:latest` (releases are never pruned;
+commits on `master` get no image), labelled with `org.opencontainers.image.version`, and `release.yml` checks
 the versions and makes a GitHub Release with the install files and `SHA256SUMS`.
 
 Who follows what:
@@ -10,7 +11,7 @@ Who follows what:
 |---|---|
 | `:stable` | New RouterOS App installs (`auto-update=yes`) and `selfhost.sh` / `compose.yaml`: every release, automatically on routers. |
 | `:X.Y`, `:X.Y.Z` | Anyone who pins a version with `TIK_IMAGE`. |
-| `:latest` | Every commit on `master`, for testing. RouterOS installs from before v0.1.0 still follow it. |
+| `:latest` | The newest release, like `:stable`. RouterOS installs from before v0.2.0 follow it, and RouterOS can't switch an app's image without deleting its data. |
 
 ## Steps
 
