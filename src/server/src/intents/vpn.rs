@@ -110,6 +110,9 @@ enum V {
         #[serde(default = "ten_years")]
         days_valid: u16,
     },
+    /// After the bundle was downloaded: removes the exported key file `cert_export_tik-ovpn-site-<name>.key` from the
+    /// router's files. The key stays in /certificate (with the certificate) until that is removed.
+    RemoveOvpnSiteKey { name: String },
     /// Step 2 (same router): the other site's login (`/ppp/secret`, service ovpn) with fixed tunnel addresses and
     /// routes to its subnets while it is connected.
     OvpnSite {
@@ -153,7 +156,7 @@ fn default_profile() -> String {
     "default-encryption".into()
 }
 
-const KINDS: &[&str] = &["wireguard-server", "remove-wireguard-peer", "wireguard-peer-enabled", "wireguard-peer-access", "back-to-home", "vpn-server", "wireguard-client", "site-to-site", "vpn-user", "remove-vpn-user", "ovpn-certificates", "ovpn-server-certificate", "export-ovpn-ca", "vpn-kill-switch", "ovpn-client-certificate", "ovpn-site", "ovpn-client"];
+const KINDS: &[&str] = &["wireguard-server", "remove-wireguard-peer", "wireguard-peer-enabled", "wireguard-peer-access", "back-to-home", "vpn-server", "wireguard-client", "site-to-site", "vpn-user", "remove-vpn-user", "ovpn-certificates", "ovpn-server-certificate", "export-ovpn-ca", "vpn-kill-switch", "ovpn-client-certificate", "remove-ovpn-site-key", "ovpn-site", "ovpn-client"];
 
 pub fn compile(v: &Value, r: &mut dyn Router) -> Option<Result<Plan, String>> {
     let kind = v.get("kind")?.as_str()?;
@@ -308,6 +311,13 @@ fn vpn_user(s: &str) -> Result<String, String> {
 fn vpn_secret(s: &str, what: &str) -> Result<String, String> {
     let ok = (12..=64).contains(&s.len()) && s.bytes().all(|b| (0x21..0x7f).contains(&b));
     ok.then(|| s.to_string()).ok_or_else(|| format!("{what} must be 12-64 printable ASCII characters without spaces"))
+}
+
+/// Bundle passphrases guard a private key that leaves the router: longer than login secrets. The page generates a
+/// 20-character one (about 116 bits) by default.
+fn passphrase(s: &str) -> Result<String, String> {
+    let ok = (20..=64).contains(&s.len()) && s.bytes().all(|b| (0x21..0x7f).contains(&b));
+    ok.then(|| s.to_string()).ok_or_else(|| "the passphrase must be 20-64 printable ASCII characters without spaces (use Generate)".into())
 }
 
 fn is_true(v: &str) -> bool {
@@ -702,7 +712,7 @@ fn build(x: V, r: &mut dyn Router) -> Result<Plan, String> {
         }
         V::OvpnClientCertificate { name, passphrase, days_valid } => {
             let n = site_name(&name)?;
-            let pass = vpn_secret(&passphrase, "the passphrase")?;
+            let pass = self::passphrase(&passphrase)?;
             if !(30..=3650).contains(&days_valid) {
                 return Err("days valid must be 30-3650".into());
             }
@@ -728,6 +738,20 @@ fn build(x: V, r: &mut dyn Router) -> Result<Plan, String> {
             p.warnings.push(format!("Creates {cert}, signed by {OVPN_CA}, and writes it with its private key to {crt} and {key}. The key is encrypted with the passphrase; tikontrol never stores the passphrase and can't show it again."));
             p.warnings.push("Download the bundle (VPN, OpenVPN site-to-site) and import it on the other site's router with that passphrase. Anyone with the bundle and the passphrase can connect as this site.".into());
             p.warnings.push("If the change isn't kept, the automatic revert deletes the certificate, its key and both files.".into());
+            p.warnings.push(format!("Once the bundle is downloaded, remove {key} from the router's files (the page offers it)."));
+            Ok(p)
+        }
+        V::RemoveOvpnSiteKey { name } => {
+            let n = site_name(&name)?;
+            let key = format!("{}.key", site_export(&n));
+            let files = r.run(&Cmd::new("/file/print").proplist(&["name"]).query("name", &key))?;
+            if !files.iter().any(|x| x.get("name") == Some(&key)) {
+                return Err(format!("there is no {key} on this router (removed already?)"));
+            }
+            // a deleted file can't be written back without the passphrase, which tikontrol never keeps: nothing to undo
+            let mut p = Plan { revertible: false, ..plan(format!("Remove the exported key of site {n} from the router's files"), Risk::Low, vec![Op::on("/file", "remove", "name", &key, vec![])], vec![]) };
+            p.warnings.push(format!("Deletes {key}. This can't be reverted: to download the bundle again, create the site's client certificate again."));
+            p.warnings.push(format!("The key also stays in /certificate with {}: remove that certificate there once the site is gone.", site_cert(&n)));
             Ok(p)
         }
         V::OvpnSite { name, password, local_address, remote_address, remote_subnets } => {
@@ -783,7 +807,7 @@ fn build(x: V, r: &mut dyn Router) -> Result<Plan, String> {
             }
             let mut ops = vec![Op::add("/interface/ovpn-client", vec![
                 ("name", n.clone()), ("connect-to", host.clone()), ("port", pt.clone()), ("user", u), ("password", pw), ("certificate", cert),
-                ("verify-server-certificate", "yes".into()), ("cipher", "aes256-cbc".into()), ("auth", "sha256".into()), ("add-default-route", "no".into()), ("comment", c.clone()),
+                ("verify-server-certificate", "yes".into()), ("cipher", "aes256-gcm".into()), ("auth", "sha256".into()), ("add-default-route", "no".into()), ("comment", c.clone()),
             ])];
             for s in &remote {
                 ops.push(Op::add("/ip/route", vec![("dst-address", s.clone()), ("gateway", n.clone()), ("comment", c.clone())]));
@@ -792,6 +816,7 @@ fn build(x: V, r: &mut dyn Router) -> Result<Plan, String> {
             let mut p = plan(format!("OpenVPN client {n} to {host}:{pt}"), Risk::Medium, ops, undo);
             p.warnings.push(format!("Routes {} through the tunnel. A subnet that overlaps your LAN makes that part of it unreachable until the change reverts.", remote.join(", ")));
             p.warnings.push("The server's certificate is checked against the CA imported with the bundle: a connection to anything else is refused.".into());
+            p.warnings.push("Uses AES-256-GCM: the server's OpenVPN cipher list must include aes256-gcm.".into());
             p.warnings.push("The password is sent to the router once; tikontrol doesn't store it.".into());
             Ok(p)
         }
@@ -1078,7 +1103,7 @@ mod tests {
     fn ovpn_site_to_site_certificate_login_and_client() {
         // step 1: a client certificate, its key exported encrypted, the passphrase masked and never in the undo
         let mut f = Fake::default();
-        let cert = json!({"kind": "ovpn-client-certificate", "name": "branch", "passphrase": "a-long-passphrase-1"});
+        let cert = json!({"kind": "ovpn-client-certificate", "name": "branch", "passphrase": "a-longer-passphrase-12"});
         assert!(compile_value(&cert, &mut f).unwrap_err().contains("tik-ovpn-ca"), "needs tikontrol's CA");
         f.answers.insert("/certificate/print".into(), Ok(vec![row(&[("name", OVPN_CA)])]));
         let p = compile_value(&cert, &mut f).unwrap();
@@ -1090,12 +1115,23 @@ mod tests {
             r#"/certificate/export-certificate [find name="tik-ovpn-site-branch"] type=pem export-passphrase="********" file-name=cert_export_tik-ovpn-site-branch"#,
         ]);
         assert_eq!(p.undo_cli(), [r#"/file/remove [find name="cert_export_tik-ovpn-site-branch.key"]"#, r#"/file/remove [find name="cert_export_tik-ovpn-site-branch.crt"]"#, r#"/certificate/remove [find name="tik-ovpn-site-branch"]"#]);
-        assert!(!revert_script("c", &p).unwrap().contains("a-long-passphrase-1"));
+        assert!(!revert_script("c", &p).unwrap().contains("a-longer-passphrase-12"));
         f.answers.insert("/certificate/print".into(), Ok(vec![row(&[("name", OVPN_CA)]), row(&[("name", "tik-ovpn-site-branch")])]));
         assert!(compile_value(&cert, &mut f).unwrap_err().contains("exists already"));
-        for bad in [json!({"kind": "ovpn-client-certificate", "name": "branch", "passphrase": "short"}), json!({"kind": "ovpn-client-certificate", "name": "a/b", "passphrase": "a-long-passphrase-1"}), json!({"kind": "ovpn-client-certificate", "name": "x", "passphrase": "a-long-passphrase-1", "days_valid": 5})] {
+        for bad in [json!({"kind": "ovpn-client-certificate", "name": "branch", "passphrase": "short"}), json!({"kind": "ovpn-client-certificate", "name": "branch", "passphrase": "nineteen-chars-pw-1"}), json!({"kind": "ovpn-client-certificate", "name": "a/b", "passphrase": "a-longer-passphrase-12"}), json!({"kind": "ovpn-client-certificate", "name": "x", "passphrase": "a-longer-passphrase-12", "days_valid": 5})] {
             assert!(compile_value(&bad, &mut Fake::default()).is_err(), "{bad}");
         }
+
+        // after the download: the key file goes, not revertible (the passphrase isn't kept), the certificate stays
+        let mut f = Fake::default();
+        let gone = json!({"kind": "remove-ovpn-site-key", "name": "branch"});
+        assert!(compile_value(&gone, &mut f).unwrap_err().contains("no cert_export_tik-ovpn-site-branch.key"));
+        f.answers.insert("/file/print".into(), Ok(vec![row(&[("name", "cert_export_tik-ovpn-site-branch.key")])]));
+        let p = compile_value(&gone, &mut f).unwrap();
+        assert_eq!(p.cli(), [r#"/file/remove [find name="cert_export_tik-ovpn-site-branch.key"]"#]);
+        assert!(!p.revertible && p.undo.is_empty());
+        assert!(p.warnings.iter().any(|w| w.contains("stays in /certificate")));
+        assert!(compile_value(&json!({"kind": "remove-ovpn-site-key", "name": "../x"}), &mut f).is_err());
 
         // step 2: the site's login with fixed addresses and routes to its subnets
         let mut f = Fake::default();
@@ -1125,7 +1161,7 @@ mod tests {
         assert!(compile_value(&client, &mut f).unwrap_err().contains("no private key"));
         f.answers.insert("/certificate/print".into(), Ok(vec![row(&[("name", "tik-ovpn-site-branch"), ("private-key", "true")])]));
         let p = compile_value(&client, &mut f).unwrap();
-        assert_eq!(p.cli()[0], r#"/interface/ovpn-client/add name=ovpn-hq connect-to=vpn.example.net port=1194 user=branch password="********" certificate=tik-ovpn-site-branch verify-server-certificate=yes cipher=aes256-cbc auth=sha256 add-default-route=no comment=tik:ovpnc:ovpn-hq"#);
+        assert_eq!(p.cli()[0], r#"/interface/ovpn-client/add name=ovpn-hq connect-to=vpn.example.net port=1194 user=branch password="********" certificate=tik-ovpn-site-branch verify-server-certificate=yes cipher=aes256-gcm auth=sha256 add-default-route=no comment=tik:ovpnc:ovpn-hq"#);
         assert_eq!(p.cli()[1], "/ip/route/add dst-address=192.168.88.0/24 gateway=ovpn-hq comment=tik:ovpnc:ovpn-hq");
         assert_eq!(p.undo_cli(), [r#"/ip/route/remove [find comment="tik:ovpnc:ovpn-hq"]"#, r#"/interface/ovpn-client/remove [find comment="tik:ovpnc:ovpn-hq"]"#]);
         f.answers.insert("/interface/print".into(), Ok(vec![row(&[("name", "ovpn-hq")])]));

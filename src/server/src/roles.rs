@@ -101,6 +101,8 @@ pub const ROUTES: &[(&str, &str, Cap)] = &[
     ("PUT", "/api/v1/wifi/rogue", Admin),
     ("POST", "/api/v1/tools/cable-test", Apply),
     ("GET", "/api/v1/tools/export", Admin),
+    // an OpenVPN site's certificate and encrypted private key
+    ("GET", "/api/v1/tools/ovpn-bundle", Admin),
     // speed test and discovery
     ("GET", "/api/v1/speedtest", Read),
     ("PUT", "/api/v1/speedtest", Apply),
@@ -132,6 +134,16 @@ pub const ROUTES: &[(&str, &str, Cap)] = &[
     ("GET", "/api/v1/siem", Admin),
     ("PUT", "/api/v1/siem", Admin),
     ("POST", "/api/v1/siem/test", Admin),
+    // one-time VPN invite links (invites.rs): each hands out a VPN profile. Opening one (POST
+    // /api/v1/invites/redeem) is public like sign-in (api.rs PUBLIC), so it isn't listed here
+    ("GET", "/api/v1/invites", Admin),
+    ("POST", "/api/v1/invites", Admin),
+    ("DELETE", "/api/v1/invites", Admin),
+    // third-party Dynamic DNS (ddns.rs): an outbound call with a stored token
+    ("GET", "/api/v1/ddns", Admin),
+    ("PUT", "/api/v1/ddns", Admin),
+    ("DELETE", "/api/v1/ddns", Admin),
+    ("POST", "/api/v1/ddns/update", Admin),
     // MCP: the token is a secret; proposals are changes to review
     ("GET", "/api/v1/mcp", Read),
     ("POST", "/api/v1/mcp/enable", Admin),

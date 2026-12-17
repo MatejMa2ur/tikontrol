@@ -46,6 +46,8 @@ pub struct DdnsCfg {
     pub token: String,
     pub last_ip: String,
     pub last_ok: u64,
+    /// when an update was last sent, whatever the answer (rate-limits "Update now")
+    pub last_try: u64,
     pub last_error: String,
     pub fails: u32,
     pub next_try: u64,
@@ -243,6 +245,7 @@ pub fn tick(app: &App, t: u64, force: bool, send: &dyn Fn(&Request) -> Answer) -
         set(&|d| d.last_error = "the stored token cannot be decrypted (wrong key file?): enter it again".into());
         return false;
     };
+    set(&|d| d.last_try = t);
     let res = build(&cfg, &token, ip).and_then(|r| send(&r)).map_err(|e| (e, true)).and_then(|(s, b)| outcome(&cfg.provider, s, &b));
     match res {
         Ok(()) => {
@@ -360,8 +363,8 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
             if !lock(&app.store).state.ddns.enabled {
                 return Some(Resp::error(409, "Dynamic DNS is off"));
             }
-            if lock(&app.store).state.ddns.last_ok + 30 > now() {
-                return Some(Resp::error(429, "updated a moment ago: wait 30 seconds"));
+            if lock(&app.store).state.ddns.last_try + 30 > now() {
+                return Some(Resp::error(429, "tried a moment ago: wait 30 seconds"));
             }
             tick(app, now(), true, &real_send);
             Resp::json(200, &view(&lock(&app.store).state.ddns))
@@ -540,6 +543,7 @@ mod tests {
         let refuse = |_: &Request| { *calls.lock().unwrap() += 1; Ok((200, "KO".to_string())) };
         assert!(tick(&a, 9000, true, &refuse));
         assert_eq!(lock(&a.store).state.ddns.next_try, 9000 + MAX_BACKOFF);
+        assert_eq!(lock(&a.store).state.ddns.last_try, 9000, "a failed try counts too");
         // a private address is never sent
         *a.snap.write().unwrap() = Snap { data: Some(Arc::new(json!({"cloud": {"public-address": "100.64.0.9"}}))), ..Default::default() };
         assert!(!tick(&a, 99_999, true, &refuse));
@@ -577,6 +581,9 @@ mod tests {
         assert_eq!(put(json!({ "enabled": true, "provider": "duckdns", "hostname": "home.duckdns.org" })).status, 400, "the Cloudflare token isn't reused");
         assert_eq!(put(json!({ "enabled": true, "provider": "cloudflare", "hostname": "home.example.net", "zone_id": ZONE, "record_id": ZONE, "extra": 1 })).status, 400);
         assert_eq!(handle(&a, req("GET", "/api/v1/ddns", "")).status, 401);
+        // Update now waits 30 s after the last try, failed or not
+        lock(&a.store).state.ddns.last_try = now();
+        assert_eq!(handle(&a, with_session(req("POST", "/api/v1/ddns/update", ""), &c, &csrf)).status, 429);
         assert_eq!(handle(&a, with_session(req("DELETE", "/api/v1/ddns", ""), &c, &csrf)).status, 200);
         assert_eq!(get()["hasToken"], false);
     }

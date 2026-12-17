@@ -4,7 +4,9 @@
 //! 1. one `/ip/dns/static type=FWD match-subdomain=yes address-list=<list>` entry per domain: every answer the
 //!    router's resolver gives for those names lands in the address list (RouterOS 7.x);
 //! 2. new LAN connections to that list get a connection mark, and marked connections a routing mark (mangle), so a
-//!    connection keeps its path even after the address list entry times out;
+//!    connection keeps its path even after the address list entry times out. Private, CGNAT and the router's own
+//!    networks (list `tik-droute-<name>-lan`, like multiwan.rs `tik-pcc-local`) and the router's own addresses are
+//!    never marked, so a DNS answer with a private address can't send LAN traffic out the WAN or the tunnel;
 //! 3. the mark is a routing table of its own with one default route: the chosen WAN's gateway, or the VPN client's
 //!    interface; marked connections are kept out of FastTrack (FastTracked packets skip mangle).
 //!
@@ -18,7 +20,7 @@
 //! vpn.rs refuses the kill switch the other way round.
 
 use super::internet::{parse, rm, with};
-use super::multiwan::{addresses, back, gateway, off, tagged, wan_members, wan_name, MANGLE_KEYS};
+use super::multiwan::{addresses, back, gateway, local_nets, off, tagged, wan_members, wan_name, MANGLE_KEYS};
 use crate::apply::{dns_name, ipv4, plan, Op, Plan, Risk};
 use crate::ros::cmd::Cmd;
 use crate::ros::conn::{Router, Row};
@@ -66,7 +68,17 @@ fn route_name(s: &str) -> Result<String, String> {
     ok.then(|| s.to_string()).ok_or_else(|| "invalid name (1-20 letters, digits, - and _)".into())
 }
 
-/// Domains: valid DNS names with at least two labels, so a whole top-level domain can't be captured; no duplicates.
+/// Public suffixes under which anyone can register a name: capturing one would send strangers' sites too. A short
+/// list of common ones, not the whole Public Suffix List.
+const SUFFIXES: &[&str] = &[
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au", "co.nz", "co.jp", "ne.jp", "or.jp", "co.kr", "com.br", "com.cn", "com.mx",
+    "com.tr", "co.in", "co.za", "com.sg", "com.hk", "com.tw", "github.io", "gitlab.io", "pages.dev", "workers.dev", "netlify.app", "vercel.app",
+    "herokuapp.com", "azurewebsites.net", "cloudfront.net", "appspot.com", "blogspot.com", "duckdns.org", "no-ip.org", "ddns.net", "dynu.net",
+    "sn.mynetname.net", "eu.org",
+];
+
+/// Domains: valid DNS names with at least two labels and not a public suffix, so a whole top-level domain or a shared
+/// hosting suffix can't be captured; no duplicates.
 pub fn domains(v: &[String]) -> Result<Vec<String>, String> {
     if v.is_empty() || v.len() > MAX_DOMAINS {
         return Err(format!("give 1-{MAX_DOMAINS} domains"));
@@ -76,6 +88,9 @@ pub fn domains(v: &[String]) -> Result<Vec<String>, String> {
         let d = dns_name(d.trim().trim_start_matches("*.")).map_err(|_| "invalid domain (e.g. example.com)".to_string())?;
         if !d.contains('.') {
             return Err(format!("{d}: name a domain such as example.com, not a whole top-level domain"));
+        }
+        if SUFFIXES.contains(&d.as_str()) {
+            return Err(format!("{d}: anyone can have a name under it, so it would send other people's sites too. Name the domain itself (e.g. example.{d})"));
         }
         if !out.contains(&d) {
             out.push(d);
@@ -122,8 +137,10 @@ fn fights(x: &Row) -> bool {
 
 fn removal(c: &str, list: &str) -> Vec<Op> {
     // marking stops first; the table goes last, once nothing points at it
-    vec![rm(MANGLE, "comment", c), rm(FILTER, "comment", c), rm(STATIC, "comment", c), rm(ADDR_LIST, "list", list), rm(ROUTE, "comment", c), rm(TABLE, "comment", c)]
+    vec![rm(MANGLE, "comment", c), rm(FILTER, "comment", c), rm(STATIC, "comment", c), rm(ADDR_LIST, "list", list), rm(ADDR_LIST, "comment", c), rm(ROUTE, "comment", c), rm(TABLE, "comment", c)]
 }
+
+const LIST_KEYS: &[&str] = &["list", "address", "disabled"];
 
 const STATIC_KEYS: &[&str] = &["name", "type", "forward-to", "match-subdomain", "address-list", "disabled"];
 const ROUTE_KEYS: &[&str] = &["dst-address", "gateway", "distance", "routing-table", "check-gateway", "disabled"];
@@ -134,6 +151,16 @@ fn fasttrack(r: &mut dyn Router) -> Result<Option<String>, String> {
 }
 
 const DNS_ONLY: &str = "Only devices that ask the router for DNS follow this route: a device with its own DNS server or DNS over HTTPS (many browsers) resolves the names itself and keeps the normal path.";
+
+/// RouterOS fills an address list from DNS only where `/ip/dns/static add` knows `address-list`: ask the router's
+/// own command tree, so the preview fails rather than the apply. An empty answer (no inspect) can't tell: carry on.
+fn dns_address_lists(r: &mut dyn Router) -> Result<(), String> {
+    let found = r.run(&Cmd::new("/console/inspect").arg("request", "child").arg("path", "ip,dns,static,add")).unwrap_or_default();
+    if !found.is_empty() && !found.iter().any(|x| x.get("name").is_some_and(|n| n == "address-list")) {
+        return Err("this RouterOS can't fill an address list from DNS (/ip/dns/static has no address-list): update RouterOS first".into());
+    }
+    Ok(())
+}
 
 fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
     match i {
@@ -162,6 +189,7 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
                 }
                 _ => return Err("via must be wan or vpn".into()),
             };
+            dns_address_lists(r)?;
             // the router has to be the resolver, and know whom to ask
             let dns = rows(r, "/ip/dns", &["allow-remote-requests", "servers", "dynamic-servers"])?.into_iter().next().unwrap_or_default();
             if !dns.get("allow-remote-requests").is_some_and(|v| v == "true" || v == "yes") {
@@ -189,8 +217,9 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
             if rows(r, TABLE, &["name"])?.iter().any(|x| x.get("name") == Some(&t)) {
                 return Err(format!("a routing table {t} exists already: remove it first"));
             }
-            if rows(r, ADDR_LIST, &["list"])?.iter().any(|x| x.get("list") == Some(&t)) {
-                return Err(format!("an address list {t} exists already: remove it first"));
+            let lan = format!("{t}-lan");
+            if let Some(l) = rows(r, ADDR_LIST, &["list"])?.iter().filter_map(|x| x.get("list")).find(|l| **l == t || **l == lan) {
+                return Err(format!("an address list {l} exists already: remove it first"));
             }
             let have = rows(r, STATIC, &["name", "type", "comment"])?;
             if let Some(d) = ds.iter().find(|d| have.iter().any(|x| x.get("name") == Some(*d) && x.get("comment").is_none_or(|c| !c.starts_with("tik:dnsguard")))) {
@@ -223,11 +252,17 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
             for d in &ds {
                 ops.push(Op::add(STATIC, vec![("name", d.clone()), ("type", "FWD".into()), ("forward-to", fwd.to_string()), ("match-subdomain", "yes".into()), ("address-list", t.clone()), ("comment", c.clone())]));
             }
+            // never marked: private, CGNAT and the router's own LAN networks, whatever DNS answers
+            for d in local_nets(&addresses(r)?, &wan_members(r)?) {
+                ops.push(Op::add(ADDR_LIST, vec![("list", lan.clone()), ("address", d), ("comment", c.clone())]));
+            }
             let ft = fasttrack(r)?;
             if let Some(id) = &ft {
                 ops.push(Op::add(FILTER, vec![("chain", "forward".into()), ("connection-state", "established,related".into()), ("connection-mark", t.clone()), ("action", "accept".into()), ("place-before", id.clone()), ("comment", c.clone())]));
             }
-            ops.push(Op::add(MANGLE, vec![("chain", "prerouting".into()), ("in-interface-list", "!WAN".into()), ("connection-state", "new".into()), ("connection-mark", "no-mark".into()), ("dst-address-list", t.clone()), ("action", "mark-connection".into()), ("new-connection-mark", t.clone()), ("passthrough", "yes".into()), ("comment", c.clone())]));
+            // a mark of its own that nothing routes on: later domain-route rules only mark connections without a mark
+            ops.push(Op::add(MANGLE, vec![("chain", "prerouting".into()), ("in-interface-list", "!WAN".into()), ("connection-state", "new".into()), ("connection-mark", "no-mark".into()), ("dst-address-list", lan.clone()), ("action", "mark-connection".into()), ("new-connection-mark", lan.clone()), ("passthrough", "yes".into()), ("comment", c.clone())]));
+            ops.push(Op::add(MANGLE, vec![("chain", "prerouting".into()), ("in-interface-list", "!WAN".into()), ("connection-state", "new".into()), ("connection-mark", "no-mark".into()), ("dst-address-type", "!local".into()), ("dst-address-list", t.clone()), ("action", "mark-connection".into()), ("new-connection-mark", t.clone()), ("passthrough", "yes".into()), ("comment", c.clone())]));
             ops.push(Op::add(MANGLE, vec![("chain", "prerouting".into()), ("in-interface-list", "!WAN".into()), ("connection-mark", t.clone()), ("action", "mark-routing".into()), ("new-routing-mark", t.clone()), ("passthrough", "no".into()), ("comment", c.clone())]));
             let target = if via == "vpn" { format!("VPN client {ifn}") } else { ifn.clone() };
             let mut p = with(plan(format!("Send {} over {target}", ds.join(", ")), Risk::Medium, ops, removal(&c, &t)), &[
@@ -243,6 +278,9 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
             }
             if via == "vpn" && !rows(r, ROUTE, &["comment"])?.iter().any(|x| x.get("comment") == Some(&format!("tik:killsw:{ifn}"))) {
                 p.warnings.push(format!("If {ifn} stops answering, these connections still try the tunnel; they don't fall back to your normal connection."));
+            }
+            if via == "wan" {
+                p.warnings.push(format!("If {ifn} is down, these connections don't fall back to your other connection: the domains are unreachable until it is back."));
             }
             if via == "wan" && rows(r, "/routing/rule", &["comment"])?.iter().any(|x| x.get("comment").is_some_and(|c| c.starts_with("tik:vpnc:"))) {
                 p.warnings.push("Devices that a VPN client routes keep going through it: its routing rules decide before this route.".into());
@@ -260,6 +298,7 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
             let mut undo: Vec<Op> = tables.iter().filter_map(|x| x.get("name")).map(|name| Op::add(TABLE, vec![("name", name.clone()), ("fib", String::new()), ("comment", c.clone())])).collect();
             undo.extend(back(r, ROUTE, ROUTE_KEYS, &c)?);
             undo.extend(back(r, STATIC, STATIC_KEYS, &c)?);
+            undo.extend(back(r, ADDR_LIST, LIST_KEYS, &c)?);
             let ft = fasttrack(r)?;
             for mut op in back(r, FILTER, FILTER_KEYS, &c)? {
                 if let Some(id) = &ft {
@@ -309,8 +348,13 @@ mod tests {
             "/ip/route/add dst-address=0.0.0.0/0 gateway=\"203.0.113.1%ether2\" routing-table=tik-droute-stream check-gateway=ping comment=tik:droute:stream",
             "/ip/dns/static/add name=example.com type=FWD forward-to=192.0.2.53 match-subdomain=yes address-list=tik-droute-stream comment=tik:droute:stream",
             "/ip/dns/static/add name=example.net type=FWD forward-to=192.0.2.53 match-subdomain=yes address-list=tik-droute-stream comment=tik:droute:stream",
+            "/ip/firewall/address-list/add list=tik-droute-stream-lan address=10.0.0.0/8 comment=tik:droute:stream",
+            "/ip/firewall/address-list/add list=tik-droute-stream-lan address=172.16.0.0/12 comment=tik:droute:stream",
+            "/ip/firewall/address-list/add list=tik-droute-stream-lan address=192.168.0.0/16 comment=tik:droute:stream",
+            "/ip/firewall/address-list/add list=tik-droute-stream-lan address=100.64.0.0/10 comment=tik:droute:stream",
             "/ip/firewall/filter/add chain=forward connection-state=established,related connection-mark=tik-droute-stream action=accept place-before=*4 comment=tik:droute:stream",
-            "/ip/firewall/mangle/add chain=prerouting in-interface-list=\"!WAN\" connection-state=new connection-mark=no-mark dst-address-list=tik-droute-stream action=mark-connection new-connection-mark=tik-droute-stream passthrough=yes comment=tik:droute:stream",
+            "/ip/firewall/mangle/add chain=prerouting in-interface-list=\"!WAN\" connection-state=new connection-mark=no-mark dst-address-list=tik-droute-stream-lan action=mark-connection new-connection-mark=tik-droute-stream-lan passthrough=yes comment=tik:droute:stream",
+            "/ip/firewall/mangle/add chain=prerouting in-interface-list=\"!WAN\" connection-state=new connection-mark=no-mark dst-address-type=\"!local\" dst-address-list=tik-droute-stream action=mark-connection new-connection-mark=tik-droute-stream passthrough=yes comment=tik:droute:stream",
             "/ip/firewall/mangle/add chain=prerouting in-interface-list=\"!WAN\" connection-mark=tik-droute-stream action=mark-routing new-routing-mark=tik-droute-stream passthrough=no comment=tik:droute:stream",
         ]);
         assert_eq!(p.undo_cli(), [
@@ -318,12 +362,30 @@ mod tests {
             r#"/ip/firewall/filter/remove [find comment="tik:droute:stream"]"#,
             r#"/ip/dns/static/remove [find comment="tik:droute:stream"]"#,
             r#"/ip/firewall/address-list/remove [find list="tik-droute-stream"]"#,
+            r#"/ip/firewall/address-list/remove [find comment="tik:droute:stream"]"#,
             r#"/ip/route/remove [find comment="tik:droute:stream"]"#,
             r#"/routing/table/remove [find comment="tik:droute:stream"]"#,
         ]);
         assert!(p.warnings.iter().any(|w| w.contains("ask the router for DNS")));
         assert!(p.warnings.iter().any(|w| w.contains("Stop DNS bypass (Settings, Security)")), "points at force-local-dns when it is off");
+        assert!(p.warnings.iter().any(|w| w.contains("If ether2 is down")), "no fallback to the other WAN");
         assert!(revert_script("ab12", &p).unwrap().contains("tik:droute:stream"));
+    }
+
+    #[test]
+    fn lan_and_private_destinations_are_never_marked() {
+        // a LAN with public addresses: its network joins the exclusion list; a private one is covered by its range
+        let mut f = router();
+        f.answers.insert("/ip/address/print".into(), Ok(vec![row(&[("address", "203.0.113.20/24"), ("interface", "ether2")]), row(&[("address", "198.51.100.129/25"), ("interface", "bridge")]), row(&[("address", "10.9.0.1/24"), ("interface", "vlan20")])]));
+        let cli = compile_value(&wan2(), &mut f).unwrap().cli();
+        let lan: Vec<&str> = cli.iter().filter_map(|c| c.strip_prefix("/ip/firewall/address-list/add list=tik-droute-stream-lan address=")).map(|c| c.trim_end_matches(" comment=tik:droute:stream")).collect();
+        assert_eq!(lan, ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "198.51.100.128/25"]);
+        let mangle: Vec<&String> = cli.iter().filter(|c| c.starts_with("/ip/firewall/mangle/add")).collect();
+        assert!(mangle[0].contains("dst-address-list=tik-droute-stream-lan action=mark-connection new-connection-mark=tik-droute-stream-lan"), "the exclusion comes first");
+        assert!(mangle[1].contains("connection-mark=no-mark dst-address-type=\"!local\" dst-address-list=tik-droute-stream "), "never the router's own addresses");
+        let mut f = router();
+        f.answers.insert("/ip/firewall/address-list/print".into(), Ok(vec![row(&[("list", "tik-droute-stream-lan")])]));
+        assert!(compile_value(&wan2(), &mut f).unwrap_err().contains("tik-droute-stream-lan exists already"));
     }
 
     #[test]
@@ -355,6 +417,16 @@ mod tests {
         for b in bad {
             assert!(compile_value(&b, &mut router()).is_err(), "{b}");
         }
+        for d in ["co.uk", "*.github.io", "DuckDNS.org"] {
+            assert!(compile_value(&json!({"kind": "domain-route", "name": "x", "domains": [d], "via": "vpn", "interface": "vpn1"}), &mut router()).unwrap_err().contains("anyone can have a name"), "{d}");
+        }
+        assert!(compile_value(&json!({"kind": "domain-route", "name": "x", "domains": ["example.co.uk", "me.github.io"], "via": "vpn", "interface": "vpn1"}), &mut router()).is_ok());
+        let mut f = router();
+        f.answers.insert("/console/inspect".into(), Ok(vec![row(&[("type", "child"), ("name", "name")]), row(&[("type", "child"), ("name", "forward-to")])]));
+        assert!(compile_value(&wan2(), &mut f).unwrap_err().contains("no address-list"), "feature-detected in the preview");
+        let mut f = router();
+        f.answers.insert("/console/inspect".into(), Ok(vec![row(&[("type", "child"), ("name", "address-list")])]));
+        assert!(compile_value(&wan2(), &mut f).is_ok());
         let too_many: Vec<String> = (0..17).map(|i| format!("d{i}.example.com")).collect();
         assert!(compile_value(&json!({"kind": "domain-route", "name": "x", "domains": too_many, "via": "vpn", "interface": "vpn1"}), &mut router()).is_err());
 
@@ -399,6 +471,7 @@ mod tests {
             row(&[(".id", "*9"), ("chain", "forward"), ("connection-state", "established,related"), ("connection-mark", "tik-droute-stream"), ("action", "accept"), ("disabled", "false"), ("comment", c)]),
         ]));
         f.answers.insert("/ip/firewall/mangle/print".into(), Ok(vec![row(&[("chain", "prerouting"), ("in-interface-list", "!WAN"), ("connection-mark", "tik-droute-stream"), ("action", "mark-routing"), ("new-routing-mark", "tik-droute-stream"), ("passthrough", "false"), ("comment", c)])]));
+        f.answers.insert("/ip/firewall/address-list/print".into(), Ok(vec![row(&[("list", "tik-droute-stream"), ("address", "192.0.2.80"), ("dynamic", "true")]), row(&[("list", "tik-droute-stream-lan"), ("address", "10.0.0.0/8"), ("disabled", "false"), ("comment", c)])]));
         let p = compile_value(&json!({"kind": "remove-domain-route", "name": "stream"}), &mut f).unwrap();
         assert_eq!(p.title, "Stop the domain route for example.com");
         assert_eq!(p.cli()[0], r#"/ip/firewall/mangle/remove [find comment="tik:droute:stream"]"#);
@@ -406,6 +479,7 @@ mod tests {
             "/routing/table/add name=tik-droute-stream fib=\"\" comment=tik:droute:stream",
             "/ip/route/add dst-address=0.0.0.0/0 gateway=\"203.0.113.1%ether2\" routing-table=tik-droute-stream check-gateway=ping disabled=no comment=tik:droute:stream",
             "/ip/dns/static/add name=example.com type=FWD forward-to=192.0.2.53 match-subdomain=yes address-list=tik-droute-stream disabled=no comment=tik:droute:stream",
+            "/ip/firewall/address-list/add list=tik-droute-stream-lan address=10.0.0.0/8 disabled=no comment=tik:droute:stream",
             "/ip/firewall/filter/add chain=forward connection-state=established,related connection-mark=tik-droute-stream action=accept disabled=no place-before=*4 comment=tik:droute:stream",
             "/ip/firewall/mangle/add chain=prerouting in-interface-list=\"!WAN\" connection-mark=tik-droute-stream action=mark-routing new-routing-mark=tik-droute-stream passthrough=no comment=tik:droute:stream",
         ]);
