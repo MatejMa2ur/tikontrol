@@ -54,7 +54,7 @@ const QUERIES: &[Q] = &[
     q("wan", "/ip/dhcp-client/print", &["interface", "address", "gateway", "status", "dhcp-options"]).arrays(&["dhcp-options"]),
     q("dhcpClientOptions", "/ip/dhcp-client/option/print", &["name", "code", "value", "comment"]),
     q("pppoe", "/interface/pppoe-client/print", &["name", "interface", "max-mtu", "max-mru", "running", "disabled"]),
-    q("mangle", "/ip/firewall/mangle/print", &["chain", "action", "protocol", "out-interface", "new-mss", "disabled", "comment"]),
+    q("mangle", "/ip/firewall/mangle/print", &["chain", "action", "protocol", "out-interface", "new-mss", "disabled", "dynamic", "comment"]),
     q("igmpProxy", "/routing/igmp-proxy/interface/print", &["interface", "upstream", "comment"]),
     // never without a proplist: /ip/cloud also holds the Back To Home private key
     one("cloud", "/ip/cloud/print", &["public-address", "dns-name", "back-to-home-vpn", "ddns-enabled"]),

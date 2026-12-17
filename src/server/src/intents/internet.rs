@@ -151,17 +151,24 @@ const KINDS: &[&str] = &[
 const ETHER: &str = "/interface/ethernet";
 const PPPOE: &str = "/interface/pppoe-client";
 const MANGLE: &str = "/ip/firewall/mangle";
+const MANGLE6: &str = "/ipv6/firewall/mangle";
 const DHCP_OPT: &str = "/ip/dhcp-client/option";
 const IGMP: &str = "/routing/igmp-proxy/interface";
 const FILTER: &str = "/ip/firewall/filter";
 const IGMP_IN: &str = "tik:igmp:in";
 const IGMP_FWD: &str = "tik:igmp:fwd";
 
-/// A DHCP option text value: printable ASCII without quotes or backslashes (it goes between single quotes).
-fn opt_text(s: &str, what: &str) -> Result<String, String> {
+/// A DHCP option value as RouterOS writes it: plain text goes between single quotes (printable ASCII without quotes,
+/// backslashes or `$`, which RouterOS would expand), raw bytes as `0x` and hex digits (an ISP's client ID often starts
+/// with a type byte, e.g. `0x01` and a MAC).
+fn opt_value(s: &str, what: &str) -> Result<String, String> {
     let s = s.trim();
+    if let Some(hex) = s.strip_prefix("0x") {
+        let ok = !hex.is_empty() && hex.len() % 2 == 0 && hex.len() <= 128 && hex.bytes().all(|b| b.is_ascii_hexdigit());
+        return ok.then(|| format!("0x{}", hex.to_ascii_lowercase())).ok_or_else(|| format!("{what}: 0x and 1-64 bytes of hex"));
+    }
     let ok = !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| (0x20..0x7f).contains(&b) && !matches!(b, b'\'' | b'"' | b'\\' | b'$'));
-    ok.then(|| s.to_string()).ok_or_else(|| format!("{what}: 1-64 plain characters, no quotes"))
+    ok.then(|| format!("'{s}'")).ok_or_else(|| format!("{what}: 1-64 plain characters (no quotes, backslashes or $), or 0x and hex"))
 }
 
 pub fn compile(v: &Value, r: &mut dyn Router) -> Option<Result<Plan, String>> {
@@ -202,70 +209,107 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
             if !(1280..=1500).contains(&mtu) {
                 return Err("MTU must be 1280-1500 (1492 is usual for PPPoE)".into());
             }
-            let row = rows(r, PPPOE, &["name", "max-mtu", "max-mru"], "name", &ifn)?.into_iter().find(|x| x.get("name") == Some(&ifn)).ok_or("no such PPPoE client")?;
+            let row = rows(r, PPPOE, &["name", "interface", "max-mtu", "max-mru"], "name", &ifn).map_err(|_| "no such PPPoE client".to_string())?.into_iter().find(|x| x.get("name") == Some(&ifn)).ok_or("no such PPPoE client")?;
             let get = |k: &str| row.get(k).cloned().filter(|v| !v.is_empty()).unwrap_or_else(|| "auto".into());
+            if get("max-mtu") == mtu.to_string() && get("max-mru") == mtu.to_string() {
+                return Err(format!("{ifn} already uses MTU {mtu}"));
+            }
+            if mtu > 1492 {
+                // RFC 4638: the port under PPPoE must carry the 8-byte PPPoE header on top
+                let parent = row.get("interface").cloned().unwrap_or_default();
+                let pmtu = rows(r, "/interface", &["name", "mtu"], "name", &parent)?.into_iter().find(|x| x.get("name") == Some(&parent)).and_then(|x| x.get("mtu").and_then(|m| m.parse::<u32>().ok()));
+                if pmtu.is_none_or(|m| m < u32::from(mtu) + 8) {
+                    return Err(format!("MTU {mtu} needs an MTU of at least {} on {parent} (the port under PPPoE, and its physical port for a VLAN); raise that first", mtu + 8));
+                }
+            }
             let p = plan(format!("PPPoE MTU {mtu} on {ifn}"), Risk::High, vec![Op::on(PPPOE, "set", "name", &ifn, vec![("max-mtu", mtu.to_string()), ("max-mru", mtu.to_string())])], vec![Op::on(PPPOE, "set", "name", &ifn, vec![("max-mtu", get("max-mtu")), ("max-mru", get("max-mru"))])]);
             let mut p = with(p, &[HIGH_WAN, "The PPPoE session reconnects with the new size."]);
             if mtu > 1492 {
-                p.warnings.push("Above 1492 needs an ISP that supports RFC 4638 (baby jumbo frames) and a WAN port MTU of at least MTU + 8.".into());
+                p.warnings.push("Above 1492 needs an ISP that supports RFC 4638 (baby jumbo frames).".into());
             }
             p
         }
         MssClamp { interface, enabled } => {
             let ifn = ros_name(&interface)?;
             let c = format!("tik:mss:{ifn}");
-            let ours = rows(r, MANGLE, &["comment"], "comment", &c)?.iter().any(|x| x.get("comment") == Some(&c));
+            let mut ours = false;
+            for path in [MANGLE, MANGLE6] {
+                ours |= rows(r, path, &["comment"], "comment", &c)?.iter().any(|x| x.get("comment") == Some(&c));
+            }
+            let fields = &["chain", "protocol", "tcp-flags", "out-interface", "action", "new-mss", "passthrough", "disabled"];
             if enabled {
                 if ours {
                     return Err(format!("MSS clamping is already on for {ifn}"));
                 }
-                let args = vec![("chain", "forward".to_string()), ("protocol", "tcp".into()), ("tcp-flags", "syn".into()), ("out-interface", ifn.clone()), ("action", "change-mss".into()), ("new-mss", "clamp-to-pmtu".into()), ("passthrough", "yes".into()), ("comment", c.clone())];
-                plan(format!("Clamp TCP MSS on {ifn}"), Risk::Low, vec![Op::add(MANGLE, args)], vec![rm(MANGLE, "comment", &c)])
+                let args = || vec![("chain", "forward".to_string()), ("protocol", "tcp".into()), ("tcp-flags", "syn".into()), ("out-interface", ifn.clone()), ("action", "change-mss".into()), ("new-mss", "clamp-to-pmtu".into()), ("passthrough", "yes".into()), ("comment", c.clone())];
+                let p = plan(format!("Clamp TCP MSS on {ifn}"), Risk::Low, vec![Op::add(MANGLE, args()), Op::add(MANGLE6, args())], vec![rm(MANGLE6, "comment", &c), rm(MANGLE, "comment", &c)]);
+                with(p, &["For IPv4 and IPv6. A PPPoE client's PPP profile often clamps already (change-tcp-mss=yes); this one also covers tunnels and other paths."])
             } else {
-                let undo = readd(r, MANGLE, "comment", &c, &["chain", "protocol", "tcp-flags", "out-interface", "action", "new-mss", "passthrough"])?;
+                let mut undo = readd(r, MANGLE, "comment", &c, fields)?;
+                undo.extend(readd(r, MANGLE6, "comment", &c, fields)?);
                 if undo.is_empty() {
                     return Err(format!("MSS clamping on {ifn} was not set up by tikontrol"));
                 }
-                plan(format!("Stop clamping TCP MSS on {ifn}"), Risk::Low, vec![rm(MANGLE, "comment", &c)], undo)
+                plan(format!("Stop clamping TCP MSS on {ifn}"), Risk::Low, vec![rm(MANGLE, "comment", &c), rm(MANGLE6, "comment", &c)], undo)
             }
         }
         WanDhcpOptions { interface, vendor_class, client_id, user_class } => {
             let ifn = ros_name(&interface)?;
+            let c = format!("tik:dhcpc:{ifn}");
             let client = rows(r, DHCP, &["interface", "dhcp-options"], "interface", &ifn)?.into_iter().find(|x| x.get("interface") == Some(&ifn)).ok_or("no DHCP client on this interface: set the WAN to DHCP first")?;
             let was = client.get("dhcp-options").cloned().unwrap_or_default();
+            // every option the router knows, with its code (built-in ones such as clientid and clientid_duid too)
+            let known = r.run(&Cmd::new(&format!("{DHCP_OPT}/print")).proplist(&["name", "code", "value", "comment"]))?;
+            let code_of = |name: &str| known.iter().find(|x| x.get("name").map(String::as_str) == Some(name)).and_then(|x| x.get("code").cloned()).or_else(|| match name {
+                "clientid" | "clientid_duid" => Some("61".into()),
+                "hostname" => Some("12".into()),
+                _ => None,
+            });
             let mut ops = vec![];
-            let mut names = vec![];
+            let (mut names, mut codes) = (vec![], vec![]);
+            let mut wanted = vec![];
             for (code, v, what) in [(60u8, &vendor_class, "Vendor class (60)"), (61, &client_id, "Client ID (61)"), (77, &user_class, "User class (77)")] {
                 if v.trim().is_empty() {
                     continue;
                 }
                 let name = format!("tik-{ifn}-{code}");
-                fresh(r, DHCP_OPT, "name", &name, &format!("DHCP client option {name}"))?;
-                ops.push(Op::add(DHCP_OPT, vec![("name", name.clone()), ("code", code.to_string()), ("value", format!("'{}'", opt_text(v, what)?)), ("comment", format!("tik:dhcpc:{ifn}"))]));
+                if known.iter().any(|x| x.get("name") == Some(&name) && x.get("comment") != Some(&c)) {
+                    return Err(format!("a DHCP client option {name} exists that tikontrol didn't make: rename or remove it first"));
+                }
+                let value = opt_value(v, what)?;
+                wanted.push((name.clone(), code.to_string(), value.clone()));
+                ops.push(Op::add(DHCP_OPT, vec![("name", name.clone()), ("code", code.to_string()), ("value", value), ("comment", c.clone())]));
                 names.push(name);
+                codes.push(code.to_string());
             }
-            let keep: Vec<String> = was.split(',').map(str::trim).filter(|o| !o.is_empty() && !o.starts_with(&format!("tik-{ifn}-"))).map(String::from).collect();
-            let theirs = rows(r, DHCP_OPT, &["comment"], "comment", &format!("tik:dhcpc:{ifn}"))?.len();
-            if names.is_empty() && theirs == 0 {
+            let ours: Vec<&crate::ros::conn::Row> = known.iter().filter(|x| x.get("comment") == Some(&c)).collect();
+            if names.is_empty() && ours.is_empty() {
                 return Err("give at least one option".into());
             }
-            let mut list = keep.clone();
-            list.extend(names.iter().cloned());
-            if list.is_empty() {
-                list = vec!["hostname".into(), "clientid".into()];
+            let now: Vec<(String, String, String)> = ours.iter().map(|x| (x.get("name").cloned().unwrap_or_default(), x.get("code").cloned().unwrap_or_default(), x.get("value").cloned().unwrap_or_default())).collect();
+            if now.len() == wanted.len() && wanted.iter().all(|w| now.contains(w)) {
+                return Err(format!("{ifn} already sends these options"));
             }
-            let c = format!("tik:dhcpc:{ifn}");
-            let plain = if keep.is_empty() { "hostname,clientid".to_string() } else { keep.join(",") };
+            // the user's own options stay; one with a code we now send (a built-in client ID for our 61) steps aside,
+            // so the ISP never gets the same option twice. No list is invented: the client's own one is the base.
+            let keep: Vec<String> = was.split(',').map(str::trim).filter(|o| !o.is_empty() && !o.starts_with(&format!("tik-{ifn}-"))).map(String::from).collect();
+            let plain: Vec<String> = keep.iter().filter(|o| code_of(o).is_none_or(|k| !codes.contains(&k))).cloned().collect();
+            let mut list = plain.clone();
+            list.extend(names.iter().cloned());
+            let base = keep.join(",");
             // the client stops naming our options before they go, and names the old ones only once they are back
-            let mut undo = vec![Op::on(DHCP, "set", "interface", &ifn, vec![("dhcp-options", plain.clone())]), rm(DHCP_OPT, "comment", &c)];
+            let mut undo = vec![Op::on(DHCP, "set", "interface", &ifn, vec![("dhcp-options", base.clone())]), rm(DHCP_OPT, "comment", &c)];
             undo.extend(readd(r, DHCP_OPT, "comment", &c, &["name", "code", "value"])?);
             undo.push(Op::on(DHCP, "set", "interface", &ifn, vec![("dhcp-options", was.clone())]));
-            // old options out (the client stops naming them first), new ones in, then the client names them
-            let mut all = vec![Op::on(DHCP, "set", "interface", &ifn, vec![("dhcp-options", plain)]), rm(DHCP_OPT, "comment", &c)];
+            let mut all = vec![Op::on(DHCP, "set", "interface", &ifn, vec![("dhcp-options", base)]), rm(DHCP_OPT, "comment", &c)];
             all.extend(ops);
             all.push(Op::on(DHCP, "set", "interface", &ifn, vec![("dhcp-options", list.join(","))]));
             let title = if names.is_empty() { format!("Remove ISP DHCP options on {ifn}") } else { format!("ISP DHCP options on {ifn}") };
-            with(plan(title, Risk::High, all, undo), &[HIGH_WAN, "The DHCP client asks again with the new options; with wrong values the ISP may give no address."])
+            let mut p = with(plan(title, Risk::High, all, undo), &[HIGH_WAN, "The DHCP client asks again with the new options; with wrong values the ISP may give no address."]);
+            if plain.len() < keep.len() {
+                p.warnings.push("The router's own client ID is left out while tikontrol's client ID (61) is sent.".into());
+            }
+            p
         }
         IgmpProxy { upstream, downstream } => {
             let (up, down) = (ros_name(&upstream)?, ros_name(&downstream)?);
@@ -273,12 +317,21 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
                 return Err("upstream and downstream must differ".into());
             }
             let c = "tik:igmp";
-            let present = r.run(&Cmd::new(&format!("{IGMP}/print")).proplist(&["interface", "comment"])).map_err(|_| "this RouterOS has no IGMP proxy (/routing/igmp-proxy)".to_string())?;
+            let present = r.run(&Cmd::new(&format!("{IGMP}/print")).proplist(&["interface", "upstream", "comment"])).map_err(|_| "this RouterOS has no IGMP proxy (/routing/igmp-proxy)".to_string())?;
             if present.iter().any(|x| x.get("comment").is_some_and(|v| v == c)) {
                 return Err("the IGMP proxy is already set up by tikontrol: remove it first".into());
             }
+            if present.iter().any(|x| x.get("upstream").is_some_and(|v| truthy(v))) {
+                return Err("the IGMP proxy already has an upstream interface (it can have only one)".into());
+            }
             if present.iter().any(|x| x.get("interface").is_some_and(|i| *i == up || *i == down)) {
                 return Err("the IGMP proxy already uses one of these interfaces".into());
+            }
+            // rules left from an earlier proxy would be removed by this one's undo too
+            for tag in [IGMP_IN, IGMP_FWD] {
+                if rows(r, FILTER, &["comment"], "comment", tag)?.iter().any(|x| x.get("comment").is_some_and(|v| v == tag)) {
+                    return Err(format!("a firewall rule tagged {tag} is left from an earlier IGMP proxy: remove it first"));
+                }
             }
             let first_fw = r.run(&Cmd::new(&format!("{FILTER}/print")).proplist(&[".id"]).query("chain", "forward"))?.first().and_then(|x| x.get(".id")).cloned();
             let first_in = r.run(&Cmd::new(&format!("{FILTER}/print")).proplist(&[".id"]).query("chain", "input"))?.first().and_then(|x| x.get(".id")).cloned();
@@ -294,11 +347,12 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
                 Op::add(IGMP, vec![("interface", down.clone()), ("comment", c.into())]),
                 // the router must hear the ISP's IGMP queries, and the default firewall drops new traffic from WAN
                 Op::add(FILTER, place(vec![("chain", "input".into()), ("in-interface", up.clone()), ("protocol", "igmp".into()), ("action", "accept".into())], &first_in, IGMP_IN)),
-                Op::add(FILTER, place(vec![("chain", "forward".into()), ("in-interface", up.clone()), ("dst-address", "224.0.0.0/4".into()), ("protocol", "udp".into()), ("action", "accept".into())], &first_fw, IGMP_FWD)),
+                // only toward the TV side, and never other customers' SSDP (UPnP discovery)
+                Op::add(FILTER, place(vec![("chain", "forward".into()), ("in-interface", up.clone()), ("out-interface", down.clone()), ("dst-address", "224.0.0.0/4".into()), ("protocol", "udp".into()), ("dst-port", "!1900".into()), ("action", "accept".into())], &first_fw, IGMP_FWD)),
             ];
             let undo = vec![rm(FILTER, "comment", IGMP_FWD), rm(FILTER, "comment", IGMP_IN), rm(IGMP, "comment", c)];
             let p = plan(format!("IPTV: IGMP proxy {up} → {down}"), Risk::Medium, ops, undo);
-            with(p, &["Lets multicast (IPTV) from the ISP through the firewall to the LAN, and IGMP to the router from that interface only.", "Turn on IGMP snooping on the bridge (Networks) so IPTV doesn't flood every port and Wi-Fi."])
+            with(p, &["Lets multicast (IPTV) from the ISP through the firewall to the TV side only, and IGMP to the router from that interface only.", "Turn on IGMP snooping on the bridge (Networks) so IPTV doesn't flood every port and Wi-Fi."])
         }
         RemoveIgmpProxy {} => {
             let c = "tik:igmp";
@@ -307,7 +361,7 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
                 return Err("only an IGMP proxy set up by tikontrol can be removed here".into());
             }
             // the firewall rules go back where they were: an accept after the default drop would never match
-            let fields = &["chain", "in-interface", "dst-address", "protocol", "action"];
+            let fields = &["chain", "in-interface", "out-interface", "dst-address", "protocol", "dst-port", "action", "disabled"];
             undo.extend(super::security::anchored(r, FILTER, Some(("chain", "input")), fields, IGMP_IN)?);
             undo.extend(super::security::anchored(r, FILTER, Some(("chain", "forward")), fields, IGMP_FWD)?);
             plan("Remove the IGMP proxy".into(), Risk::Medium, vec![rm(FILTER, "comment", IGMP_FWD), rm(FILTER, "comment", IGMP_IN), rm(IGMP, "comment", c)], undo)
@@ -560,38 +614,60 @@ mod tests {
     #[test]
     fn pppoe_mtu_and_mss_clamp() {
         let mut f = Fake::default();
-        f.answers.insert("/interface/pppoe-client/print".into(), Ok(vec![row(&[("name", "pppoe-wan"), ("max-mtu", "auto"), ("max-mru", "auto")])]));
-        let p = ok(json!({"kind":"pppoe-mtu","interface":"pppoe-wan","mtu":1500}), &mut f);
-        assert_eq!(p.cli(), [r#"/interface/pppoe-client/set [find name="pppoe-wan"] max-mtu=1500 max-mru=1500"#]);
+        f.answers.insert("/interface/pppoe-client/print".into(), Ok(vec![row(&[("name", "pppoe-wan"), ("interface", "ether1"), ("max-mtu", "auto"), ("max-mru", "auto")])]));
+        f.answers.insert("/interface/print".into(), Ok(vec![row(&[("name", "ether1"), ("mtu", "1500")])]));
+        assert!(err(json!({"kind":"pppoe-mtu","interface":"pppoe-wan","mtu":1500}), &mut f).contains("at least 1508 on ether1"));
+        let p = ok(json!({"kind":"pppoe-mtu","interface":"pppoe-wan","mtu":1480}), &mut f);
+        assert_eq!(p.cli(), [r#"/interface/pppoe-client/set [find name="pppoe-wan"] max-mtu=1480 max-mru=1480"#]);
         assert_eq!(p.undo_cli(), [r#"/interface/pppoe-client/set [find name="pppoe-wan"] max-mtu=auto max-mru=auto"#]);
-        assert!(p.warnings.iter().any(|w| w.contains("RFC 4638")));
+        f.answers.insert("/interface/print".into(), Ok(vec![row(&[("name", "ether1"), ("mtu", "1508")])]));
+        assert!(ok(json!({"kind":"pppoe-mtu","interface":"pppoe-wan","mtu":1500}), &mut f).warnings.iter().any(|w| w.contains("RFC 4638")));
         assert!(err(json!({"kind":"pppoe-mtu","interface":"pppoe-wan","mtu":9000}), &mut f).contains("1280-1500"));
+        f.answers.insert("/interface/pppoe-client/print".into(), Ok(vec![row(&[("name", "pppoe-wan"), ("interface", "ether1"), ("max-mtu", "1480"), ("max-mru", "1480")])]));
+        assert!(err(json!({"kind":"pppoe-mtu","interface":"pppoe-wan","mtu":1480}), &mut f).contains("already"));
+        let add = "chain=forward protocol=tcp tcp-flags=syn out-interface=pppoe-wan action=change-mss new-mss=clamp-to-pmtu passthrough=yes comment=tik:mss:pppoe-wan";
         let m = ok(json!({"kind":"mss-clamp","interface":"pppoe-wan","enabled":true}), &mut f);
-        assert_eq!(m.cli(), ["/ip/firewall/mangle/add chain=forward protocol=tcp tcp-flags=syn out-interface=pppoe-wan action=change-mss new-mss=clamp-to-pmtu passthrough=yes comment=tik:mss:pppoe-wan"]);
+        assert_eq!(m.cli(), [format!("/ip/firewall/mangle/add {add}"), format!("/ipv6/firewall/mangle/add {add}")]);
+        assert_eq!(m.undo_cli().len(), 2);
         assert!(err(json!({"kind":"mss-clamp","interface":"pppoe-wan","enabled":false}), &mut f).contains("not set up"));
-        f.answers.insert("/ip/firewall/mangle/print".into(), Ok(vec![row(&[("chain", "forward"), ("protocol", "tcp"), ("tcp-flags", "syn"), ("out-interface", "pppoe-wan"), ("action", "change-mss"), ("new-mss", "clamp-to-pmtu"), ("passthrough", "true"), ("comment", "tik:mss:pppoe-wan")])]));
+        let rule = row(&[("chain", "forward"), ("protocol", "tcp"), ("tcp-flags", "syn"), ("out-interface", "pppoe-wan"), ("action", "change-mss"), ("new-mss", "clamp-to-pmtu"), ("passthrough", "true"), ("disabled", "false"), ("comment", "tik:mss:pppoe-wan")]);
+        f.answers.insert("/ip/firewall/mangle/print".into(), Ok(vec![rule]));
         let off = ok(json!({"kind":"mss-clamp","interface":"pppoe-wan","enabled":false}), &mut f);
-        assert_eq!(off.undo_cli(), ["/ip/firewall/mangle/add chain=forward protocol=tcp tcp-flags=syn out-interface=pppoe-wan action=change-mss new-mss=clamp-to-pmtu passthrough=yes comment=tik:mss:pppoe-wan"]);
+        assert_eq!(off.undo_cli(), ["/ip/firewall/mangle/add chain=forward protocol=tcp tcp-flags=syn out-interface=pppoe-wan action=change-mss new-mss=clamp-to-pmtu passthrough=yes disabled=no comment=tik:mss:pppoe-wan"]);
         assert!(err(json!({"kind":"mss-clamp","interface":"pppoe-wan","enabled":true}), &mut f).contains("already"));
     }
 
     #[test]
     fn isp_dhcp_options() {
         let mut f = Fake::default();
-        f.answers.insert("/ip/dhcp-client/print".into(), Ok(vec![row(&[("interface", "ether1"), ("dhcp-options", "hostname,clientid")])]));
-        let p = ok(json!({"kind":"wan-dhcp-options","interface":"ether1","vendor_class":"ISP-Box 1.0","user_class":"iptv"}), &mut f);
+        f.answers.insert("/ip/dhcp-client/print".into(), Ok(vec![row(&[("interface", "ether1"), ("dhcp-options", "clientid_duid,hostname")])]));
+        f.answers.insert("/ip/dhcp-client/option/print".into(), Ok(vec![row(&[("name", "clientid_duid"), ("code", "61")]), row(&[("name", "hostname"), ("code", "12")])]));
+        let p = ok(json!({"kind":"wan-dhcp-options","interface":"ether1","vendor_class":"ISP-Box 1.0","client_id":"0x01020000000001"}), &mut f);
         assert_eq!(p.cli(), [
-            r#"/ip/dhcp-client/set [find interface="ether1"] dhcp-options=hostname,clientid"#,
+            r#"/ip/dhcp-client/set [find interface="ether1"] dhcp-options=clientid_duid,hostname"#,
             r#"/ip/dhcp-client/option/remove [find comment="tik:dhcpc:ether1"]"#,
             r#"/ip/dhcp-client/option/add name=tik-ether1-60 code=60 value="'ISP-Box 1.0'" comment=tik:dhcpc:ether1"#,
-            r#"/ip/dhcp-client/option/add name=tik-ether1-77 code=77 value="'iptv'" comment=tik:dhcpc:ether1"#,
-            r#"/ip/dhcp-client/set [find interface="ether1"] dhcp-options=hostname,clientid,tik-ether1-60,tik-ether1-77"#,
-        ]);
-        assert_eq!(p.undo_cli().last().unwrap(), r#"/ip/dhcp-client/set [find interface="ether1"] dhcp-options=hostname,clientid"#);
-        for bad in [json!({"kind":"wan-dhcp-options","interface":"ether1","vendor_class":"a'b"}), json!({"kind":"wan-dhcp-options","interface":"ether1","client_id":"x".repeat(65)}), json!({"kind":"wan-dhcp-options","interface":"ether1"})] {
+            r#"/ip/dhcp-client/option/add name=tik-ether1-61 code=61 value=0x01020000000001 comment=tik:dhcpc:ether1"#,
+            r#"/ip/dhcp-client/set [find interface="ether1"] dhcp-options=hostname,tik-ether1-60,tik-ether1-61"#,
+        ], "the built-in client ID steps aside for ours");
+        assert!(p.warnings.iter().any(|w| w.contains("client ID")));
+        assert_eq!(p.undo_cli().last().unwrap(), r#"/ip/dhcp-client/set [find interface="ether1"] dhcp-options=clientid_duid,hostname"#);
+        for bad in [json!({"kind":"wan-dhcp-options","interface":"ether1","vendor_class":"a'b"}), json!({"kind":"wan-dhcp-options","interface":"ether1","vendor_class":"$(x)"}), json!({"kind":"wan-dhcp-options","interface":"ether1","client_id":"0x0"}), json!({"kind":"wan-dhcp-options","interface":"ether1","client_id":"x".repeat(65)}), json!({"kind":"wan-dhcp-options","interface":"ether1"})] {
             assert!(compile(&bad, &mut f).unwrap().is_err(), "{bad}");
         }
         assert!(err(json!({"kind":"wan-dhcp-options","interface":"ether9","vendor_class":"x"}), &mut f).contains("no DHCP client"));
+        // editing what tikontrol set earlier
+        f.answers.insert("/ip/dhcp-client/print".into(), Ok(vec![row(&[("interface", "ether1"), ("dhcp-options", "clientid_duid,hostname,tik-ether1-77")])]));
+        f.answers.insert("/ip/dhcp-client/option/print".into(), Ok(vec![row(&[("name", "hostname"), ("code", "12")]), row(&[("name", "tik-ether1-77"), ("code", "77"), ("value", "'iptv'"), ("comment", "tik:dhcpc:ether1")])]));
+        assert!(err(json!({"kind":"wan-dhcp-options","interface":"ether1","user_class":"iptv"}), &mut f).contains("already"));
+        let e = ok(json!({"kind":"wan-dhcp-options","interface":"ether1","user_class":"tv2"}), &mut f);
+        assert_eq!(e.cli().last().unwrap(), r#"/ip/dhcp-client/set [find interface="ether1"] dhcp-options=clientid_duid,hostname,tik-ether1-77"#);
+        assert!(e.undo_cli().iter().any(|c| c.contains("value=\"'iptv'\"")), "{:?}", e.undo_cli());
+        let gone = ok(json!({"kind":"wan-dhcp-options","interface":"ether1"}), &mut f);
+        assert_eq!(gone.cli().last().unwrap(), r#"/ip/dhcp-client/set [find interface="ether1"] dhcp-options=clientid_duid,hostname"#);
+        // someone else's option with our name is never replaced
+        f.answers.insert("/ip/dhcp-client/option/print".into(), Ok(vec![row(&[("name", "tik-ether1-60"), ("code", "60")])]));
+        assert!(err(json!({"kind":"wan-dhcp-options","interface":"ether1","vendor_class":"x"}), &mut f).contains("didn't make"));
     }
 
     #[test]
@@ -601,13 +677,20 @@ mod tests {
         let p = ok(json!({"kind":"igmp-proxy","upstream":"ether1","downstream":"bridge"}), &mut f);
         assert_eq!(p.cli()[0], "/routing/igmp-proxy/interface/add interface=ether1 upstream=yes alternative-subnets=0.0.0.0/0 comment=tik:igmp");
         assert!(p.cli()[2].contains("chain=input in-interface=ether1 protocol=igmp action=accept place-before=*1"));
+        assert!(p.cli()[3].contains("in-interface=ether1 out-interface=bridge dst-address=224.0.0.0/4 protocol=udp dst-port=\"!1900\""), "{}", p.cli()[3]);
         assert_eq!(p.undo_cli().len(), 3);
         assert!(err(json!({"kind":"igmp-proxy","upstream":"bridge","downstream":"bridge"}), &mut f).contains("differ"));
+        let mut g = Fake::default();
+        g.answers.insert("/routing/igmp-proxy/interface/print".into(), Ok(vec![row(&[("interface", "vlan7"), ("upstream", "true")])]));
+        assert!(err(json!({"kind":"igmp-proxy","upstream":"ether1","downstream":"bridge"}), &mut g).contains("only one"));
+        let mut h = Fake::default();
+        h.answers.insert("/ip/firewall/filter/print".into(), Ok(vec![row(&[(".id", "*4"), ("comment", "tik:igmp:fwd")])]));
+        assert!(err(json!({"kind":"igmp-proxy","upstream":"ether1","downstream":"bridge"}), &mut h).contains("left from"));
         f.answers.insert("/routing/igmp-proxy/interface/print".into(), Ok(vec![row(&[("interface", "ether1"), ("upstream", "true"), ("alternative-subnets", "0.0.0.0/0"), ("comment", "tik:igmp")])]));
         assert!(err(json!({"kind":"igmp-proxy","upstream":"ether1","downstream":"bridge"}), &mut f).contains("already"));
         let rmv = ok(json!({"kind":"remove-igmp-proxy"}), &mut f);
         assert_eq!(rmv.cli().len(), 3);
-        assert!(rmv.undo_cli()[0].starts_with("/routing/igmp-proxy/interface/add interface=ether1 upstream=yes"));
+        assert!(rmv.undo_cli()[0].starts_with("/routing/igmp-proxy/interface/add interface=ether1 upstream=yes"), "the proxy comes back before its rules");
         assert!(err(json!({"kind":"remove-igmp-proxy"}), &mut Fake::default()).contains("only"));
     }
 
