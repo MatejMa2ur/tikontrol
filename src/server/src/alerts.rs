@@ -30,7 +30,7 @@ const MAX_VPN_EVENTS: usize = 10;
 /// sign-in addresses remembered per user, and users remembered, for "admin sign-in from a new address"
 const MAX_ADDRS_PER_USER: usize = 20;
 const MAX_LOGIN_USERS: usize = 100;
-const NO_THRESHOLD: &[&str] = &["wanDown", "unreachable", "newClient", "updateAvailable", "insecureService", "rogueDhcp", "ipConflict", "loopDetected", "poeFault", "vpnSession", "adminNewAddress"];
+const NO_THRESHOLD: &[&str] = &["wanDown", "unreachable", "newClient", "updateAvailable", "insecureService", "rogueDhcp", "ipConflict", "loopDetected", "poeFault", "vpnSession", "adminNewAddress", "stpChange"];
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
@@ -71,6 +71,7 @@ pub struct Rules {
     pub poe_fault: Rule,
     pub vpn_session: Rule,
     pub admin_new_address: Rule,
+    pub stp_change: Rule,
 }
 
 impl Default for Rules {
@@ -90,6 +91,7 @@ impl Default for Rules {
             poe_fault: rule(true, Warning, None),
             vpn_session: rule(true, Info, None),
             admin_new_address: rule(true, Warning, None),
+            stp_change: rule(true, Warning, None),
         }
     }
 }
@@ -110,6 +112,7 @@ impl Rules {
             "poeFault" => &self.poe_fault,
             "vpnSession" => &self.vpn_session,
             "adminNewAddress" => &self.admin_new_address,
+            "stpChange" => &self.stp_change,
             _ => return None,
         })
     }
@@ -284,6 +287,9 @@ pub struct Alerts {
     /// last time a held condition (HOLD) was true, so it clears only after it stayed away a while
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub last_true: BTreeMap<String, u64>,
+    /// STP port roles at the last poll (detect::stp_roles), the baseline for the topology change alarm
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub stp: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -297,7 +303,9 @@ pub struct Logins {
 
 /// Conditions that clear only after staying false this long: loop protection re-enables a port after
 /// its disable time, and a loop that is still there trips it again, which would fire on every cycle.
-const HOLD: &[(&str, u64)] = &[("loopDetected", 900)];
+/// An STP topology change is true for one poll; held, a flapping link or a root that keeps moving stays one alert
+/// until the topology has been quiet for 10 minutes (hysteresis).
+const HOLD: &[(&str, u64)] = &[("loopDetected", 900), ("stpChange", 600)];
 
 fn hold(key: &str) -> Option<u64> {
     let rule = key.split(':').next().unwrap_or("");
@@ -527,6 +535,18 @@ impl Alerts {
         (fired, changed)
     }
 
+    /// STP topology changes since the last poll, one condition per bridge. `roles` is None when the router didn't
+    /// report them (the rule is then not evaluated); the first reading is the baseline. Returns the conditions and
+    /// whether the baseline changed (to save).
+    pub fn stp_step(&mut self, roles: Option<BTreeMap<String, String>>) -> Option<(Vec<Cond>, bool)> {
+        let roles: BTreeMap<String, String> = roles?.into_iter().map(|(k, v)| (clean(&k, 140), clean(&v, 32))).collect();
+        let bridges = if self.stp.is_empty() { BTreeSet::new() } else { detect::stp_changes(&self.stp, &roles) };
+        let changed = self.stp != roles;
+        self.stp = roles;
+        let conds = bridges.into_iter().filter(|_| self.rules.stp_change.enabled).map(|b| Cond { key: format!("stpChange:{b}"), rule: "stpChange", text: format!("STP topology changed on {b}: a port took another role (root port moved or a backup path took over)"), detail: None });
+        Some((conds.collect(), changed))
+    }
+
     /// A successful tikontrol sign-in (password, MFA or a restored "keep me signed in" session).
     /// Alerts when a user who has signed in before comes from an address not seen for them; a user's
     /// first sign-in only remembers the address.
@@ -722,8 +742,15 @@ pub fn tick(app: &App) {
     };
     let inputs = Inputs { snap: data.as_deref(), error: error.as_deref(), wan_up, cpu_avg, new_clients };
     let mut st = lock(&app.store);
-    let (conds, evaluated) = conditions(&st.state.alerts.rules, &inputs);
+    let (mut conds, mut evaluated) = conditions(&st.state.alerts.rules, &inputs);
+    let stp = st.state.alerts.stp_step(inputs.snap.filter(|_| inputs.error.is_none()).and_then(detect::stp_roles));
+    let stp_moved = stp.as_ref().is_some_and(|s| s.1);
+    if let Some((c, _)) = stp {
+        evaluated.insert("stpChange");
+        conds.extend(c);
+    }
     let (mut fired, mut changed) = st.state.alerts.step(t, conds, &evaluated, &inputs.new_clients);
+    changed |= stp_moved;
     if let Some(snap) = inputs.snap.filter(|_| inputs.error.is_none()) {
         let (f, c) = st.state.alerts.vpn_step(t, detect::vpn_read(snap));
         fired.extend(f);
@@ -1212,6 +1239,27 @@ mod tests {
         a.step(1300, vec![], &ev, &[]);
         assert!(!a.active.contains_key("loopDetected:ether2") && a.last_true.is_empty());
         assert_eq!(a.history[0].cleared, Some(1300));
+    }
+
+    #[test]
+    fn stp_topology_changes_fire_once_and_clear_after_a_quiet_spell() {
+        let mut a = Alerts { seen_until: 1, ..Default::default() };
+        let roles = |root: &str, alt: &str| Some(BTreeMap::from([("bridge/ether1".to_string(), root.to_string()), ("bridge/ether2".to_string(), alt.to_string())]));
+        let tick = |a: &mut Alerts, t: u64, r| {
+            let (c, _) = a.stp_step(r).expect("roles read");
+            a.step(t, c, &BTreeSet::from(["stpChange"]), &[]).0.len()
+        };
+        assert_eq!(tick(&mut a, 100, roles("root-port", "alternate-port")), 0, "baseline");
+        assert_eq!(tick(&mut a, 130, roles("alternate-port", "root-port")), 1, "the root port moved");
+        assert_eq!(tick(&mut a, 160, roles("root-port", "alternate-port")), 0, "flapping back: still the same alert");
+        assert_eq!(tick(&mut a, 700, roles("root-port", "alternate-port")), 0);
+        assert!(a.active.contains_key("stpChange:bridge"), "held for 10 minutes after the last change");
+        tick(&mut a, 761, roles("root-port", "alternate-port"));
+        assert!(!a.active.contains_key("stpChange:bridge"), "quiet for 10 minutes: cleared");
+        assert_eq!(a.stp_step(None), None, "no roles reported: not evaluated, baseline kept");
+        assert_eq!(a.stp.len(), 2);
+        a.rules.stp_change.enabled = false;
+        assert!(a.stp_step(roles("alternate-port", "root-port")).unwrap().0.is_empty(), "rule off: baseline still tracked");
     }
 
     #[test]

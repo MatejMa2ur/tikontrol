@@ -210,6 +210,27 @@ pub fn loops(snap: &Value) -> Option<Vec<String>> {
     Some(rows.iter().filter(|r| matches!(s(&r["loop-protect-status"]), "disable" | "disabled" | "loop-detected")).map(|r| s(&r["name"]).to_string()).collect())
 }
 
+/// STP port roles as read this poll, `"<bridge>/<port>"` -> role (`root-port`, `designated-port`, `alternate-port`,
+/// `backup-port`, `disabled-port`). None when the router reported no roles (older RouterOS, no bridge, query failed).
+pub fn stp_roles(snap: &Value) -> Option<BTreeMap<String, String>> {
+    let rows = snap["stp"].as_array()?;
+    if !rows.iter().any(|r| r.get("role").is_some()) {
+        return None;
+    }
+    Some(rows.iter().filter(|r| !s(&r["interface"]).is_empty()).map(|r| (format!("{}/{}", s(&r["bridge"]), s(&r["interface"])), s(&r["role"]).to_string())).take(512).collect())
+}
+
+/// Bridges whose STP topology changed between two readings: a port that is in both readings took another role
+/// (root port moved, an alternate path took over). A link going down or coming up alone is not counted
+/// (its role goes to or from `disabled`), nor are ports added or removed: that is configuration, not the topology.
+pub fn stp_changes(before: &BTreeMap<String, String>, now: &BTreeMap<String, String>) -> BTreeSet<String> {
+    let off = |r: &str| r.is_empty() || r.starts_with("disabled");
+    now.iter()
+        .filter(|(k, r)| before.get(*k).is_some_and(|b| b != *r && !off(b) && !off(r)))
+        .map(|(k, _)| k.rsplit_once('/').map_or(k.as_str(), |(b, _)| b).to_string())
+        .collect()
+}
+
 /// PoE ports reporting a fault: (port, status). None when there is no PoE monitor data.
 pub fn poe_faults(snap: &Value) -> Option<Vec<(String, String)>> {
     let rows = snap["poeMon"].as_array()?;
@@ -315,6 +336,25 @@ pub fn updates(snap: &Value) -> Vec<(String, String)> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn stp_role_changes_but_not_link_flaps() {
+        assert_eq!(stp_roles(&json!({ "stp": [{ "interface": "ether1", "bridge": "bridge" }] })), None, "no roles reported: not evaluated");
+        let a = stp_roles(&json!({ "stp": [
+            { "interface": "ether1", "bridge": "bridge", "role": "root-port" },
+            { "interface": "ether2", "bridge": "bridge", "role": "alternate-port" },
+            { "interface": "ether3", "bridge": "bridge", "role": "designated-port" },
+            { "interface": "ether5", "bridge": "lab", "role": "designated-port" }
+        ] }))
+        .unwrap();
+        let mut b = a.clone();
+        b.insert("bridge/ether3".into(), "disabled-port".into());
+        b.insert("bridge/ether4".into(), "designated-port".into());
+        assert!(stp_changes(&a, &b).is_empty(), "a link down or a new port is no topology change");
+        b.insert("bridge/ether1".into(), "alternate-port".into());
+        b.insert("bridge/ether2".into(), "root-port".into());
+        assert_eq!(stp_changes(&a, &b), BTreeSet::from(["bridge".to_string()]));
+    }
 
     #[test]
     fn durations() {

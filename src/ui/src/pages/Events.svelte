@@ -111,6 +111,7 @@
       </table>
       <!-- the server sends the newest 500 (routes.rs events); say so instead of looking complete -->
       {#if stored.length >= 500}<p class="muted small cap">Showing the newest 500 stored events; older ones are not listed here.</p>{/if}
+      {#if Array.isArray(raw.fwLog) && raw.fwLog.length}<p class="muted small cap">"Firewall log" rows come from rules set to log (Settings → Security → Firewall rules), newest 100. Remote syslog with the firewall topic sends them to your SIEM.</p>{/if}
     </section>
     <Ros cmd="/log/print follow" />
   {:else if isBackend && (tab === 'alarms' || tab === 'channels')}

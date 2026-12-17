@@ -13,6 +13,7 @@
   import Toggle from '../../lib/ui/Toggle.svelte'
   import Icon from '../../lib/Icon.svelte'
   import TrustCa from '../../lib/ui/TrustCa.svelte'
+  import AdminLogSiem from '../../lib/AdminLogSiem.svelte'
   import { prefs } from '../../lib/live.svelte'
   import { disc, loadDiscovery } from '../../lib/discovery.svelte'
   import { designs, looks, palettes, tweaks, type Tweaks } from '../../lib/themes'
@@ -235,10 +236,11 @@
   {#if ourSyslog}
     <Field label="Remote syslog" help="Set up by tikontrol"><button class="btn" onclick={() => review('Stop remote syslog', ['/system/logging/remove [find action=tikremote]', '/system/logging/action/remove [find name=tikremote]'], { kind: 'remove-remote-syslog' })}>Remove</button></Field>
   {:else}
-    <Field label="Remote syslog" help="Server address, optional :port"><input type="text" bind:value={mon.syslog} placeholder="192.0.2.50:514" aria-label="Syslog server" /></Field>
+    <Field label="Remote syslog" help="Server address, optional :port. Firewall rules set to log (Security → Firewall rules) go along with the firewall or info topic."><input type="text" bind:value={mon.syslog} placeholder="192.0.2.50:514" aria-label="Syslog server" /></Field>
     <Field label="Topics" help="Comma separated"><input type="text" bind:value={mon.topics} aria-label="Syslog topics" /></Field>
     <div class="r"><button class="btn primary" disabled={!mon.syslog} title={mon.syslog ? '' : 'Enter a syslog server first'} onclick={syslogReview}>Review & apply</button></div>
   {/if}
+  {#if isBackend && session.me?.role === 'admin'}<AdminLogSiem />{/if}
   <Field label="NetFlow / IPFIX" help={flow.enabled ? 'Traffic-flow is on' : 'Collector address, optional :port'}><input type="text" bind:value={mon.flow} placeholder="192.0.2.60:2055" aria-label="Flow collector" /><select bind:value={mon.flowVersion} aria-label="Flow version"><option value="9">v9</option><option value="ipfix">IPFIX</option><option value="5">v5</option></select></Field>
   <div class="r">{#if flow.enabled}<button class="btn" onclick={() => review('Disable traffic-flow', ['/ip/traffic-flow/set enabled=no'], { kind: 'set-traffic-flow', enabled: false })}>Turn off</button> {/if}<button class="btn primary" disabled={!mon.flow.trim()} title={mon.flow.trim() ? '' : 'Enter a collector address first'} onclick={flowReview}>Review & apply</button></div>
 </Section>

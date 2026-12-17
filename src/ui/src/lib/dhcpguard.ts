@@ -1,0 +1,58 @@
+// DHCP Guarding (bridge dhcp-snooping, intent `dhcp-snooping` in src/server/src/intents/guard.rs): what the
+// bridge does now and which ports should be trusted. Trusted = the ports DHCP offers may come in on: the port
+// toward the DHCP server (when this router isn't it) and the internet / uplink ports. Pure, so it is tested.
+import { wanPorts } from './portmap.ts'
+
+const list = (v: unknown): any[] => (Array.isArray(v) ? v : [])
+const yes = (v: unknown) => v === true || v === 'true' || v === 'yes'
+
+export type Guard = {
+  bridge: string
+  /** the router reports dhcp-snooping on the bridge (RouterOS feature-detected) */
+  supported: boolean
+  on: boolean
+  /** the bridge's ports, in order */
+  ports: string[]
+  /** trusted now */
+  trusted: string[]
+  /** auto-picked trusted ports, with why */
+  suggested: { port: string; why: string }[]
+  /** this router serves DHCP on the bridge (or on a VLAN on it) */
+  localServer: boolean
+}
+
+/** The bridge's state and the suggested trusted ports. `bridge` defaults to the first bridge with ports. */
+export function dhcpGuard(raw: any, bridge?: string): Guard | null {
+  const bports = list(raw?.bridgePorts).filter((p) => p && typeof p.interface === 'string')
+  const b = list(raw?.bridges).find((x) => x?.name === bridge) ?? list(raw?.bridges).find((x) => bports.some((p) => p.bridge === x?.name))
+  if (!b || typeof b.name !== 'string') return null
+  const name: string = b.name
+  const mine = bports.filter((p) => p.bridge === name)
+  const ports = mine.map((p) => String(p.interface))
+  const vlansOn = list(raw?.vlans).filter((v) => v?.interface === name).map((v) => String(v.name))
+  const localServer = list(raw?.dhcpServers).some((s) => !yes(s?.disabled) && (s?.interface === name || vlansOn.includes(s?.interface)))
+
+  const suggested: { port: string; why: string }[] = []
+  const add = (port: string, why: string) => { if (ports.includes(port) && !suggested.some((s) => s.port === port)) suggested.push({ port, why }) }
+  // a DHCP client on the bridge (an AP or switch behind another router): follow its gateway's MAC to the port it was learned on
+  for (const c of list(raw?.wan).filter((w) => w?.interface === name || vlansOn.includes(w?.interface))) {
+    const gw = String(c?.gateway ?? '')
+    const mac = String(list(raw?.arp).find((a) => a?.address === gw)?.['mac-address'] ?? '').toUpperCase()
+    const host = mac && list(raw?.bridgeHosts).find((h) => String(h?.['mac-address'] ?? '').toUpperCase() === mac && !yes(h?.local))
+    if (host?.['on-interface']) add(String(host['on-interface']), `toward the DHCP server (gateway ${gw})`)
+  }
+  for (const p of wanPorts(raw)) add(p, 'internet (WAN) port')
+  for (const m of list(raw?.listMembers).filter((m) => m?.list === 'WAN')) add(String(m.interface ?? ''), 'in the WAN interface list')
+  // a port another switch or router is heard on (neighbour discovery) is an uplink candidate only when this router isn't the server
+  if (!localServer) for (const n of list(raw?.neighbors)) add(String(n?.interface ?? '').split(',')[0], 'a switch or router is heard there')
+
+  return { bridge: name, supported: 'dhcp-snooping' in b, on: yes(b['dhcp-snooping']), ports, trusted: mine.filter((p) => yes(p.trusted)).map((p) => String(p.interface)), suggested, localServer }
+}
+
+/** Why a selection is risky, or '' when it is fine. */
+export function guardProblem(g: Guard, trusted: string[]): string {
+  if (!trusted.length && !g.localServer) return `This router serves no DHCP on ${g.bridge}: with no trusted port every device would lose DHCP. Mark the port toward your DHCP server.`
+  const odd = trusted.filter((t) => !g.ports.includes(t))
+  if (odd.length) return `${odd.join(', ')} ${odd.length === 1 ? 'is' : 'are'} not a port of ${g.bridge}.`
+  return ''
+}

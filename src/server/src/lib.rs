@@ -21,6 +21,7 @@ pub mod outbound;
 pub mod policy;
 pub mod ros;
 pub mod routes;
+pub mod siem;
 pub mod sites;
 pub mod smtp;
 pub mod speedtest;

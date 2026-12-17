@@ -7,6 +7,7 @@
   import { review, type Intent } from '../lib/apply.svelte'
   import Icon from '../lib/Icon.svelte'
   import PortMap from '../lib/PortMap.svelte'
+  import DhcpGuard from '../lib/DhcpGuard.svelte'
   import Ros from '../lib/Ros.svelte'
   import Modal from '../lib/ui/Modal.svelte'
   import Field from '../lib/ui/Field.svelte'
@@ -143,7 +144,8 @@
     </table>
   </section>
   {#if !compact}
-    <section class="card small muted">Bridge <b>{bridge.name}</b> · STP mode <b>{bridge['protocol-mode']}</b> · VLAN filtering <b>{bridge['vlan-filtering'] ? 'on' : 'off'}</b> · IGMP snooping <b>{bridge['igmp-snooping'] ? 'on' : 'off'}</b> · PoE out: <b>{poeRows.length ? `${poeRows.length} port${poeRows.length === 1 ? '' : 's'}` : 'not reported by this router'}</b></section>
+    <section class="card small muted">Bridge <b>{bridge.name}</b> · STP mode <b>{bridge['protocol-mode']}</b> · VLAN filtering <b>{bridge['vlan-filtering'] ? 'on' : 'off'}</b> · IGMP snooping <b>{bridge['igmp-snooping'] ? 'on' : 'off'}</b>{#if 'dhcp-snooping' in bridge} · DHCP Guarding <b>{bridge['dhcp-snooping'] ? 'on' : 'off'}</b>{/if} · PoE out: <b>{poeRows.length ? `${poeRows.length} port${poeRows.length === 1 ? '' : 's'}` : 'not reported by this router'}</b></section>
+    <DhcpGuard />
     <Ros cmd="/interface/ethernet/monitor [find] once; /interface/print stats where type=ether; /interface/bridge/port/print; /interface/bridge/host/print where !local; /interface/bridge/filter/print where comment~&quot;tik:portlock:&quot;" />
   {/if}
 </div>
