@@ -6,11 +6,16 @@
 //! - RFC 5424 messages; TCP and TLS use octet counting (RFC 6587 / 5425), so a line break can't start a new
 //!   message, and control characters are replaced in every field anyway (event texts carry user names and
 //!   router-supplied names).
-//! - Only the event text that the local Admin log already shows is sent: never passwords, keys or tokens.
-//! - Plain UDP and TCP go only to a local or private address (they are unencrypted); TLS verifies the
-//!   certificate against the bundled public roots (outbound.rs).
-//! - Rate-limited (a burst of BURST, then one message per REFILL_SECS); what doesn't fit is counted and dropped.
+//! - The text sent is the local Admin log's event text, never passwords, keys or tokens, with one exception that
+//!   sends less: a failed sign-in names the account only when it exists (a tikontrol account or a RouterOS user
+//!   on the router), else "unknown user", so a password typed into the name field doesn't leave tikontrol
+//!   (live.rs `History::event_as`). Every change to these settings is itself an Admin event.
+//! - Plain UDP and TCP go only to a local, private or CGNAT address (never the cloud metadata address); they are
+//!   unencrypted. TLS verifies the certificate against the bundled public roots (outbound.rs).
+//! - Rate-limited (a burst of BURST, then one message per REFILL_SECS); what doesn't fit is counted and dropped,
+//!   and a "N messages dropped" line goes out once there is room again. Messages are at most MAX_BYTES bytes.
 //!   Sending runs on its own thread behind a bounded queue, so a slow or dead collector never holds up a sign-in.
+//!   Errors shown in the status are coarse ("cannot connect", "TLS failed"), never the collector's own words.
 
 use crate::api::body;
 use crate::app::{lock, now, App};
@@ -32,7 +37,8 @@ use std::time::Instant;
 const BURST: f64 = 30.0;
 const REFILL_SECS: f64 = 1.0;
 const QUEUE: usize = 256;
-const MAX_MSG: usize = 1024;
+/// whole message, header included: fits a UDP datagram everywhere (RFC 5426 asks receivers for 2048)
+const MAX_BYTES: usize = 2048;
 /// syslog facility 13: log audit
 const FACILITY: u8 = 13;
 const TRANSPORTS: &[&str] = &["udp", "tcp", "tls"];
@@ -69,7 +75,7 @@ impl SiemCfg {
         }
         match self.host.parse::<IpAddr>() {
             Ok(ip) => {
-                if self.transport != "tls" && !is_local(ip) {
+                if self.transport != "tls" && !plain_ok(ip) {
                     return Err("UDP and TCP are unencrypted: use them only for a collector on a local or private address, or choose TLS".into());
                 }
             }
@@ -79,6 +85,24 @@ impl SiemCfg {
         }
         Ok(self)
     }
+}
+
+/// Where unencrypted syslog may go: loopback, private, link-local (but not the cloud metadata address
+/// 169.254.169.254), IPv6 unique-local, and CGNAT 100.64.0.0/10 (Tailscale and similar overlays).
+pub fn plain_ok(ip: IpAddr) -> bool {
+    let v4 = match ip {
+        IpAddr::V4(v) => Some(v),
+        IpAddr::V6(v) => v.to_ipv4_mapped(),
+    };
+    if let Some(v) = v4 {
+        if v.octets() == [169, 254, 169, 254] {
+            return false;
+        }
+        if v.octets()[0] == 100 && v.octets()[1] & 0xc0 == 64 {
+            return true;
+        }
+    }
+    is_local(ip)
 }
 
 /// RFC 3339 UTC time for unix seconds (civil-from-days, no time zone database needed).
@@ -97,9 +121,16 @@ pub fn rfc3339(t: u64) -> String {
 }
 
 /// Message text with every control character (line breaks included) and Unicode line separator replaced
-/// by a space, cut to MAX_MSG characters.
-pub fn clean_msg(s: &str) -> String {
-    s.chars().map(|c| if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { ' ' } else { c }).take(MAX_MSG).collect()
+/// by a space, cut to at most `max` bytes on a character boundary.
+pub fn clean_msg(s: &str, max: usize) -> String {
+    let mut out = String::new();
+    for c in s.chars().map(|c| if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { ' ' } else { c }) {
+        if out.len() + c.len_utf8() > max {
+            break;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// One RFC 5424 message: `<PRI>1 TIMESTAMP HOSTNAME APP-NAME PROCID MSGID STRUCTURED-DATA MSG`.
@@ -110,7 +141,9 @@ pub fn message(t: u64, level: &str, text: &str) -> String {
         _ => 6,
     };
     let pri = u16::from(FACILITY) * 8 + severity;
-    format!("<{pri}>1 {} tikontrol tikontrol - audit - {}", rfc3339(t), clean_msg(text))
+    let head = format!("<{pri}>1 {} tikontrol tikontrol - audit - ", rfc3339(t));
+    let room = MAX_BYTES - head.len();
+    head + &clean_msg(text, room)
 }
 
 /// TCP and TLS framing (octet counting): `<length> <message>`.
@@ -152,6 +185,8 @@ pub struct Stats {
 pub struct Outbox {
     tx: SyncSender<String>,
     bucket: Bucket,
+    /// dropped since the last message that went out: reported in a line of its own once there is room
+    pending: u64,
     start: Instant,
     pub stats: Arc<Stats>,
 }
@@ -162,14 +197,23 @@ impl Outbox {
         let stats = Arc::new(Stats::default());
         let s = stats.clone();
         std::thread::spawn(move || run(cfg, rx, &s));
-        Outbox { tx, bucket: Bucket::new(0.0), start: Instant::now(), stats }
+        Outbox { tx, bucket: Bucket::new(0.0), pending: 0, start: Instant::now(), stats }
     }
 
     /// Queues one message, or counts it as dropped (rate limit, or the queue is full).
     pub fn push(&mut self, msg: String) -> bool {
+        let at = self.start.elapsed().as_secs_f64();
+        if self.pending > 0 && self.bucket.take(at) {
+            let n = self.pending;
+            let note = message(now(), "warning", &format!("{n} tikontrol admin log message{} dropped (rate limit or collector unreachable)", if n == 1 { "" } else { "s" }));
+            if self.tx.try_send(note).is_ok() {
+                self.pending = 0;
+            }
+        }
         // a full queue (collector down or slow) drops too: sign-ins never wait for the collector
-        let ok = self.bucket.take(self.start.elapsed().as_secs_f64()) && self.tx.try_send(msg).is_ok();
+        let ok = self.bucket.take(at) && self.tx.try_send(msg).is_ok();
         if !ok {
+            self.pending += 1;
             self.stats.dropped.fetch_add(1, Ordering::Relaxed);
         }
         ok
@@ -182,35 +226,39 @@ enum Conn {
     Tls(Box<StreamOwned<ClientConnection, TcpStream>>),
 }
 
-fn connect(cfg: &SiemCfg) -> Result<Conn, String> {
-    let addr = (cfg.host.as_str(), cfg.port).to_socket_addrs().map_err(|_| format!("cannot resolve {}", cfg.host))?.next().ok_or_else(|| format!("cannot resolve {}", cfg.host))?;
+// coarse on purpose: shown in the UI, and the collector's or resolver's own words stay out of it
+const E_RESOLVE: &str = "cannot resolve the host name";
+const E_PLAIN: &str = "not a local address: unencrypted syslog refused";
+const E_CONNECT: &str = "cannot connect";
+const E_TLS: &str = "TLS failed";
+const E_SEND: &str = "send failed";
+
+fn connect(cfg: &SiemCfg) -> Result<Conn, &'static str> {
+    let addr = (cfg.host.as_str(), cfg.port).to_socket_addrs().map_err(|_| E_RESOLVE)?.next().ok_or(E_RESOLVE)?;
     // checked on the resolved address too: a name could point anywhere
-    if cfg.transport != "tls" && !is_local(addr.ip()) {
-        return Err(format!("{} is not a local address; unencrypted syslog refused", cfg.host));
+    if cfg.transport != "tls" && !plain_ok(addr.ip()) {
+        return Err(E_PLAIN);
     }
     if cfg.transport == "udp" {
-        let sock = UdpSocket::bind(if addr.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }).map_err(|e| format!("udp: {}", e.kind()))?;
+        let sock = UdpSocket::bind(if addr.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }).map_err(|_| E_SEND)?;
         return Ok(Conn::Udp(sock, addr));
     }
-    let tcp = TcpStream::connect_timeout(&addr, TIMEOUT).map_err(|e| format!("cannot connect to {}: {}", cfg.host, e.kind()))?;
+    let tcp = TcpStream::connect_timeout(&addr, TIMEOUT).map_err(|_| E_CONNECT)?;
     tcp.set_write_timeout(Some(TIMEOUT)).ok();
     tcp.set_read_timeout(Some(TIMEOUT)).ok();
     if cfg.transport == "tcp" {
         return Ok(Conn::Tcp(tcp));
     }
-    let name = ServerName::try_from(cfg.host.clone()).map_err(|_| "invalid host".to_string())?;
-    let conn = ClientConnection::new(tls_config(), name).map_err(|e| e.to_string())?;
+    let name = ServerName::try_from(cfg.host.clone()).map_err(|_| E_TLS)?;
+    let conn = ClientConnection::new(tls_config(), name).map_err(|_| E_TLS)?;
     Ok(Conn::Tls(Box::new(StreamOwned::new(conn, tcp))))
 }
 
-fn send(c: &mut Conn, msg: &str) -> Result<(), String> {
+fn send(c: &mut Conn, msg: &str) -> Result<(), &'static str> {
     match c {
-        Conn::Udp(s, a) => s.send_to(msg.as_bytes(), *a).map(|_| ()).map_err(|e| e.kind().to_string()),
-        Conn::Tcp(s) => s.write_all(&frame(msg)).and_then(|_| s.flush()).map_err(|e| e.kind().to_string()),
-        Conn::Tls(s) => s.write_all(&frame(msg)).and_then(|_| s.flush()).map_err(|e| match e.get_ref().and_then(|i| i.downcast_ref::<rustls::Error>()) {
-            Some(t) => format!("TLS error: {t}"),
-            None => e.kind().to_string(),
-        }),
+        Conn::Udp(s, a) => s.send_to(msg.as_bytes(), *a).map(|_| ()).map_err(|_| E_SEND),
+        Conn::Tcp(s) => s.write_all(&frame(msg)).and_then(|_| s.flush()).map_err(|_| E_SEND),
+        Conn::Tls(s) => s.write_all(&frame(msg)).and_then(|_| s.flush()).map_err(|e| if e.get_ref().is_some_and(|i| i.is::<rustls::Error>()) { E_TLS } else { E_SEND }),
     }
 }
 
@@ -218,7 +266,7 @@ fn run(cfg: SiemCfg, rx: Receiver<String>, stats: &Stats) {
     let mut conn: Option<Conn> = None;
     for msg in rx {
         // one reconnect per message: a collector that restarted gets the message on the second try
-        let mut res = Err(String::new());
+        let mut res = Err(E_SEND);
         for _ in 0..2 {
             if conn.is_none() {
                 match connect(&cfg) {
@@ -241,7 +289,7 @@ fn run(cfg: SiemCfg, rx: Receiver<String>, stats: &Stats) {
             }
             Err(e) => {
                 stats.dropped.fetch_add(1, Ordering::Relaxed);
-                *lock(&stats.last_error) = clean_msg(&e).chars().take(200).collect();
+                *lock(&stats.last_error) = e.to_string();
             }
         }
     }
@@ -260,11 +308,16 @@ pub fn configure(cfg: &SiemCfg) {
 
 /// Forwards an event if it is admin activity and forwarding is on (live.rs `History::event`).
 pub fn emit(e: &crate::live::Ev) {
+    emit_text(e, &e.text)
+}
+
+/// Like `emit`, with another text for the collector than the local log keeps (live.rs `History::event_as`).
+pub fn emit_text(e: &crate::live::Ev, text: &str) {
     if e.cat != "Admin" {
         return;
     }
     if let Some((_, o)) = lock(&OUT).as_mut() {
-        o.push(message(e.t, &e.level, &e.text));
+        o.push(message(e.t, &e.level, text));
     }
 }
 
@@ -276,6 +329,7 @@ fn status() -> serde_json::Value {
 }
 
 static LAST_TEST: AtomicU64 = AtomicU64::new(0);
+static LAST_PUT: AtomicU64 = AtomicU64::new(0);
 
 pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
     if !req.path.starts_with("/api/v1/siem") {
@@ -296,6 +350,11 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
                 Ok(c) => c,
                 Err(e) => return Some(Resp::error(400, &e)),
             };
+            // each save restarts the sender and is audited: one every few seconds, like the test
+            let t = now();
+            if LAST_PUT.swap(t, Ordering::SeqCst) + 3 > t {
+                return Some(Resp::error(429, "wait a few seconds between changes"));
+            }
             let was = {
                 let mut st = lock(&app.store);
                 let was = std::mem::replace(&mut st.state.siem, cfg.clone());
@@ -305,13 +364,22 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
                 }
                 was
             };
+            let dest = |c: &SiemCfg| format!("{}:{} over {}", c.host, c.port, c.transport);
+            let moved = was.enabled && cfg.enabled && (was.host != cfg.host || was.port != cfg.port || was.transport != cfg.transport);
+            // the old collector's last messages say who turned it off or where it went
             if was.enabled && !cfg.enabled {
-                // the last message the collector gets says who turned it off
-                audit(app, s, format!("turned off sending tikontrol's admin log to {}", was.host));
+                audit(app, s, format!("turned off sending tikontrol's admin log to {}", dest(&was)));
+            } else if moved {
+                audit(app, s, format!("redirecting tikontrol's admin log from {} to {}", dest(&was), dest(&cfg)));
             }
             configure(&cfg);
-            if cfg.enabled && cfg != was {
-                audit(app, s, format!("sends tikontrol's admin log to {}:{} over {}", cfg.host, cfg.port, cfg.transport));
+            if moved {
+                audit(app, s, format!("redirected tikontrol's admin log here from {}", dest(&was)));
+            } else if cfg.enabled && !was.enabled {
+                audit(app, s, format!("turned on sending tikontrol's admin log to {}", dest(&cfg)));
+            } else if !(was.enabled && !cfg.enabled) {
+                // every save is recorded locally, also while sending is off
+                audit(app, s, format!("saved admin log forwarding settings ({}, {})", if cfg.enabled { "on" } else { "off" }, if cfg.host.is_empty() { "no server".to_string() } else { dest(&cfg) }));
             }
             Resp::json(200, &view(&cfg))
         }
@@ -353,7 +421,8 @@ mod tests {
         assert!(!m.contains(['\n', '\r']));
         assert!(message(0, "info", "x").starts_with("<110>1 "));
         assert!(message(0, "error", "x").starts_with("<107>1 "));
-        assert_eq!(message(0, "info", &"é".repeat(5000)).chars().count(), "<110>1 1970-01-01T00:00:00Z tikontrol tikontrol - audit - ".len() + MAX_MSG);
+        let long = message(0, "info", &"é".repeat(5000));
+        assert!(long.len() <= MAX_BYTES && long.len() > MAX_BYTES - 2, "capped in bytes on a character boundary");
         // octet counting counts bytes, not characters
         assert_eq!(frame("é"), "2 é".as_bytes());
     }
@@ -365,6 +434,10 @@ mod tests {
         assert!(c("192.0.2.10", "tls").is_ok());
         assert!(c("10.0.0.5", "udp").is_ok());
         assert!(c("192.0.2.10", "udp").is_err(), "plain syslog to a public address");
+        assert!(c("169.254.169.254", "udp").is_err(), "cloud metadata address");
+        assert!(c("169.254.10.1", "udp").is_ok());
+        assert!(c("100.100.1.2", "tcp").is_ok(), "CGNAT overlay");
+        assert!(c("100.128.0.1", "tcp").is_err());
         assert!(c("siem.example.net\nx", "tls").is_err());
         assert!(c("a b", "tcp").is_err());
         assert!(c("", "tls").is_err());
@@ -391,6 +464,8 @@ mod tests {
         let r = handle(&app, with_session(req("PUT", "/api/v1/siem", r#"{"enabled":false,"host":"siem.example.net","port":6514,"transport":"tls"}"#), &c, &csrf));
         assert_eq!(r.status, 200);
         assert_eq!(lock(&app.store).state.siem.host, "siem.example.net");
+        assert_eq!(handle(&app, with_session(req("PUT", "/api/v1/siem", r#"{"enabled":false,"host":"siem.example.net","port":6514,"transport":"tls"}"#), &c, &csrf)).status, 429);
+        assert!(lock(&app.live.history).events.iter().any(|e| e.cat == "Admin" && e.text.contains("saved admin log forwarding settings (off")), "audited locally while off");
         assert_eq!(handle(&app, with_session(req("POST", "/api/v1/siem/test", "{}"), &c, &csrf)).status, 409);
     }
 
@@ -413,6 +488,16 @@ mod tests {
         let mut buf = [0u8; 2048];
         let n = udp.recv(&mut buf).unwrap();
         assert_eq!(&buf[..n], message(0, "info", "admin signed in").as_bytes());
+        // past the burst: dropped, then reported once there is room again
+        let ok = (0..40).filter(|_| o.push(message(0, "info", "x"))).count();
+        assert_eq!(ok, BURST as usize - 1);
+        for _ in 0..ok {
+            udp.recv(&mut buf).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(1200));
+        o.push(message(0, "info", "after"));
+        let n = udp.recv(&mut buf).unwrap();
+        assert!(std::str::from_utf8(&buf[..n]).unwrap().ends_with("11 tikontrol admin log messages dropped (rate limit or collector unreachable)"));
 
         let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut o = Outbox::start(SiemCfg { enabled: true, host: "127.0.0.1".into(), port: tcp.local_addr().unwrap().port(), transport: "tcp".into() });

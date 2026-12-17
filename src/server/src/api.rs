@@ -481,7 +481,11 @@ fn login(app: &Arc<App>, req: &Req) -> Resp {
         l.fail(ip);
         l.check(ip).err()
     };
-    admin_event(app, "warning", format!("Failed sign-in as {} from {ip}", who(&b.name)));
+    // the name goes off the box (siem.rs) only when it is an account: a password typed into the name field stays here
+    let known = admins.iter().any(|a| a.name == b.name) || app.snap.read().unwrap_or_else(|e| e.into_inner()).data.as_deref().and_then(|d| d["users"].as_array()).is_some_and(|u| u.iter().any(|x| x["name"].as_str() == Some(b.name.as_str())));
+    let text = format!("Failed sign-in as {} from {ip}", who(&b.name));
+    let forward = if known { text.clone() } else { format!("Failed sign-in as unknown user from {ip}") };
+    lock(&app.live.history).event_as(crate::live::Ev { t: crate::app::now(), cat: "Admin".into(), level: "warning".into(), text, mac: None, port: None }, &forward);
     if let Some(wait) = locked {
         admin_event(app, "error", format!("Sign-ins from {ip} are blocked for {wait} s after repeated failures"));
     }

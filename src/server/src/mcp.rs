@@ -826,6 +826,11 @@ fn propose(app: &App, args: Value) -> Result<Value, String> {
             propose_limit()?;
             // compiled with the reader: reads current state only, never writes. A refusal is a
             // normal answer (Ok(Err)), not a dropped connection, so it doesn't make the reader reconnect.
+            // logging a busy rule (accept, fasttrack) floods the router's log and pushes security lines out of it
+            if app.with_reader(|r| Ok(crate::intents::fwlog::logs_busy_rule(&i, r))).and_then(|b| b).unwrap_or(true) {
+                // fails closed: if the rule can't be read, the proposal is refused rather than allowed
+                return Err("turning on traffic logging for an accept or fasttrack rule can't be proposed by an assistant: it floods the log and pushes security events out. Let the person do it in the web UI".into());
+            }
             let plan = app.with_reader(|r| Ok(crate::apply::compile_value(&i, r))).and_then(|p| p).map_err(|e| {
                 // router data in the reason (names, interfaces) would get around privacy mode
                 if lock(&app.store).state.mcp.privacy { "intent refused: it does not fit this router (details hidden in privacy mode)".to_string() } else { format!("intent refused: {}", clean_n(&e, 300)) }

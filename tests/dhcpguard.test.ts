@@ -20,7 +20,7 @@ const ap = {
   arp: [{ address: '192.0.2.1', 'mac-address': '02:00:00:00:00:01' }],
   bridgeHosts: [{ 'mac-address': '02:00:00:00:00:01', 'on-interface': 'ether5' }, { 'mac-address': '02:00:00:00:00:99', 'on-interface': 'ether6', local: true }],
   bridges: [{ name: 'bridge', 'dhcp-snooping': 'true' }],
-  bridgePorts: [{ interface: 'ether5', bridge: 'bridge', trusted: 'true' }, { interface: 'ether6', bridge: 'bridge', trusted: 'false' }, { interface: 'wlan1', bridge: 'bridge' }],
+  bridgePorts: [{ interface: 'ether5', bridge: 'bridge', trusted: 'true' }, { interface: 'ether6', bridge: 'bridge', trusted: 'false' }, { interface: 'wlan1', bridge: 'bridge' }, { interface: 'cap1', bridge: 'bridge', dynamic: true }],
 }
 
 test('a gateway that serves DHCP itself needs no trusted port', () => {
@@ -28,7 +28,7 @@ test('a gateway that serves DHCP itself needs no trusted port', () => {
   assert.deepEqual([g.bridge, g.supported, g.on, g.localServer], ['bridge', true, false, true])
   assert.deepEqual(g.ports, ['ether2', 'ether3', 'ether4'])
   assert.deepEqual(g.trusted, ['ether3'])
-  assert.deepEqual(g.suggested, [], 'the WAN is outside the bridge and a downstream switch is no DHCP source')
+  assert.deepEqual(g.suggested, [], 'the WAN is outside the bridge and a neighbour switch is never suggested')
   assert.equal(guardProblem(g, []), '')
   assert.match(guardProblem(g, ['ether9']), /not a port of bridge/)
 })
@@ -38,8 +38,9 @@ test('an access point trusts the port its gateway is learned on', () => {
   assert.equal(g.on, true)
   assert.equal(g.localServer, false)
   assert.deepEqual(g.trusted, ['ether5'])
+  assert.ok(!g.ports.includes('cap1'), 'dynamic ports are left out')
   assert.deepEqual(g.suggested, [{ port: 'ether5', why: 'toward the DHCP server (gateway 192.0.2.1)' }])
-  assert.match(guardProblem(g, []), /lose DHCP/)
+  assert.match(guardProblem(g, []), /own address by DHCP on bridge: trust the port toward its DHCP server \(ether5\)/)
   assert.equal(guardProblem(g, ['ether5']), '')
 })
 
