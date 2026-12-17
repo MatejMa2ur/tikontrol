@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { DEVICES, deviceOf, parsePorts, portsOf } from '../src/ui/src/lib/devices.ts'
+import { DEVICES, deviceOf, normModel, parsePorts, portsOf, unplacedLabel } from '../src/ui/src/lib/devices.ts'
 import { faceOf } from '../src/ui/src/lib/hardware.ts'
 
 const names = (model: string, ethernet: { name: string; 'default-name'?: string }[] = []) =>
@@ -89,4 +89,41 @@ test('portsOf keeps ports the catalogue misses and draws unknown models from the
   const unknown = names('XYZ-FUTURE-1', [{ name: 'ether1' }, { name: 'sfp-sfpplus1' }])
   assert.deepEqual(unknown.map((x) => [x.name, x.kind, x.label]), [['ether1', 'ether', '1'], ['sfp-sfpplus1', 'sfp+', 'S+1']])
   assert.equal(portsOf({ ports: 3 }).length, 3) // nothing reported: a generic box with the port count
+})
+
+test('model strings are normalised; the board-name is the fallback', () => {
+  assert.equal(normModel('  RouterBOARD 951G-2HnD '), 'RB951G-2HnD')
+  assert.equal(deviceOf('RouterBOARD 951G-2HnD')?.name, 'RB951G-2HnD')
+  assert.equal(deviceOf(' rbd52g-5hacd2hnd ')?.name, 'hAP ac²')
+  assert.equal(deviceOf('RBD52G 5HacD2HnD'), undefined) // a space inside is removed, not a hyphen
+  assert.equal(deviceOf('UNKNOWN-1', 'hAP ac^2')?.name, 'hAP ac²')
+  assert.equal(deviceOf('UNKNOWN-1', 'L009'), deviceOf('L009UiGS'))
+  assert.equal(deviceOf('UNKNOWN-1', 'nothing like it'), undefined)
+  assert.equal(faceOf({ model: 'CHR', board: 'hAP ac^2', ports: 5 }).name, 'hAP ac²')
+})
+
+test('ports the catalogue does not place get their kind prefix off before the number', () => {
+  assert.equal(unplacedLabel('sfp28-1'), 'S28-1')
+  assert.equal(unplacedLabel('sfp-sfpplus12'), 'S+12')
+  assert.equal(unplacedLabel('qsfp28-2-3'), 'Q2')
+  assert.equal(unplacedLabel('ether7'), '7')
+  assert.equal(unplacedLabel('wlan1'), 'wlan1')
+  const s = names('XYZ-FUTURE-1', [{ name: 'sfp28-1' }, { name: 'sfp28-2' }])
+  assert.deepEqual(s.map((x) => x.label), ['S28-1', 'S28-2'])
+})
+
+test('interfaces without a default-name are never lost', () => {
+  // "ether1" has no default-name and its name is another port's default-name: drawn on its own
+  const s = names('RBD52G-5HacD2HnD', [{ name: 'wan', 'default-name': 'ether1' }, { name: 'ether1' }, { name: 'ether2', 'default-name': 'ether2' }])
+  assert.equal(s[0].iface, 'wan')
+  assert.equal(s.filter((x) => x.iface === 'ether1').length, 1)
+  assert.equal(s.at(-1)?.iface, 'ether1')
+})
+
+test('case colours and console kinds checked against product photos', () => {
+  for (const code of ['L009UiGS', 'L009UiGS-2HaxD', 'RB2011UiAS', 'RB2011UiAS-2HnD', 'RB2011iLS', 'RB2011iL']) assert.equal(deviceOf(code)?.body, 'red', code)
+  assert.equal(deviceOf('RB3011UiAS')?.body, 'black')
+  assert.equal(faceOf({ model: 'L009UiGS', ports: 9 }).dark, true) // light ink on red
+  assert.equal(deviceOf('CRS309-1G-8S+')?.consoleKind, 'db9')
+  assert.equal(deviceOf('RB4011iGS+')?.consoleKind, undefined)
 })

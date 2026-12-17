@@ -15,7 +15,7 @@
   import { hw, ports as livePorts, raw } from './data'
   import { faceOf } from './hardware'
   import { portsOf, type Ether, type Slot } from './devices'
-  import { speedClass } from './portmap'
+  import { PLUG, NEUTRAL, speedClass } from './portmap'
 
   let { onselect, onpick, ports: given, model, ethernet, label }: {
     onselect?: (port: string) => void // called with the interface's current name (kept for older pages)
@@ -28,23 +28,38 @@
 
   const own = $derived(!model || model === hw.model)
   const eth = $derived<Ether[]>(ethernet ?? (own ? raw.ethernet ?? [] : []))
-  const f = $derived(faceOf({ model: model ?? hw.model, ports: own ? hw.ports : eth.length }))
+  const f = $derived(faceOf({ model: model ?? hw.model, board: own ? hw.board : undefined, ports: own ? hw.ports : eth.length }))
   const slots = $derived(portsOf(f, eth))
   const interactive = $derived(!!(onselect || onpick))
 
   const rate = (n?: string) => (n ? (raw.etherMon ?? []).find((m: any) => m.name === n)?.rate : undefined)
-  function stateOf(s: Slot): PortState | undefined {
-    const g = given?.[s.name] ?? (s.iface ? given?.[s.iface] : undefined)
-    if (g || !own || !s.iface) return g
-    const e = (raw.ethernet ?? []).find((x: any) => x.name === s.iface)
-    const p = livePorts.find((x) => x.name === s.iface)
-    return { state: e?.disabled ? 'disabled' : p?.up ? 'up' : 'down', speed: rate(s.iface), wan: p?.wan }
+  const ifaceOf = $derived(new Map(eth.filter((e) => e?.name).map((e) => [e['default-name'] || e.name!, e.name!])))
+  function laneState(lane: string): PortState | undefined {
+    const iface = ifaceOf.get(lane)
+    const g = given?.[lane] ?? (iface ? given?.[iface] : undefined)
+    if (g || !own || !iface) return g
+    const e = (raw.ethernet ?? []).find((x: any) => x.name === iface)
+    const p = livePorts.find((x) => x.name === iface)
+    if (!e || !p) return undefined // not in the live data: unknown, not down
+    return { state: e.disabled ? 'disabled' : p.up ? 'up' : 'down', speed: rate(iface), wan: p.wan }
   }
-  // plug colour by link speed: slow links stand out, multi-gig gets the accent (CHR's virtual NICs report no rate)
-  // a page's view colour wins (PortMap: VLAN, PoE); 'none' there = nothing to show, drawn neutral
+  // A QSFP slot carries up to four breakout lanes: up if any lane is up, disabled only if every known lane is
+  function stateOf(s: Slot): PortState | undefined {
+    const all = s.lanes.map(laneState).filter((x): x is PortState => !!x)
+    if (all.length <= 1) return all[0]
+    const up = all.find((x) => x.state === 'up')
+    return {
+      ...(up ?? all[0]),
+      state: up ? 'up' : all.every((x) => x.state === 'disabled') ? 'disabled' : 'down',
+      poe: all.some((x) => x.poe), wan: all.some((x) => x.wan), highlight: all.some((x) => x.highlight), selected: all.some((x) => x.selected),
+    }
+  }
+  // plug colour by link speed (CHR's virtual NICs report no rate). Fixed colours, not theme ones: each keeps 3:1
+  // against the dark socket in both themes (tests/portmap.test.ts). A page's view colour wins (PortMap: VLAN, PoE);
+  // 'none' there = nothing to show, drawn neutral.
+  const THEMED: Record<string, string> = { 'var(--ok)': PLUG.gig, 'var(--warn)': PLUG.slow, 'var(--accent)': PLUG.multi }
   const plug = (st?: PortState) =>
-    st?.colour ? (st.colour === 'none' ? '#737880' : st.colour)
-    : { slow: 'var(--warn)', multi: 'var(--accent)', gig: 'var(--ok)' }[speedClass(st?.speed) ?? 'gig']
+    st?.colour ? (st.colour === 'none' ? NEUTRAL : THEMED[st.colour] ?? st.colour) : PLUG[speedClass(st?.speed) ?? 'gig']
   const KIND = { ether: '', sfp: 'SFP', 'sfp+': 'SFP+', sfp28: 'SFP28', 'qsfp+': 'QSFP+', qsfp28: 'QSFP28', combo: 'combo RJ45/SFP' }
   const POE = { in: 'PoE in', out: 'PoE out', io: 'PoE in/out' }
   function aria(s: Slot, st?: PortState) {
@@ -64,7 +79,9 @@
   const board = $derived(f.form === 'board' || f.form === 'card')
   const body = $derived(board ? '#3d6b55' : f.body)
   const dark = $derived(board || f.dark)
-  const ink = $derived(dark ? '#d5d8dc' : f.body === '#c9ccd1' ? '#3f4246' : '#5f6267') // ≥ 4.5:1 on each case colour
+  // printed text, ≥ 4.5:1 on its case: #eef0f2 on PCB green 5.4:1, #d5d8dc on black 9.7:1 and red 5.1:1,
+  // #3f4246 on silver, #5f6267 on white
+  const ink = $derived(board ? '#eef0f2' : dark ? '#d5d8dc' : f.body === '#c9ccd1' ? '#3f4246' : '#5f6267')
   const two = $derived(slots.some((s) => s.row === 1))
   const H = $derived(two ? 88 : 66)
   const TOP = $derived(two ? [28, 52] : [19, 19]) // jack top per row
@@ -79,9 +96,9 @@
     let x = (rack ? EAR : 0) + 16
     const kinds = [
       ...f.power.filter((p) => p !== 'psu' && p !== '2psu').flatMap((p) => (p === 'dc2' ? ['dc', 'dc'] : [p])),
-      'reset', ...f.usb, ...(f.sd ? ['sd'] : []), ...(f.sim ? ['sim'] : []), ...(f.console ? ['con'] : []), ...(f.lcd ? ['lcd'] : []),
+      'reset', ...f.usb, ...(f.sd ? ['sd'] : []), ...(f.sim ? ['sim'] : []), ...(f.console ? [f.consoleKind === 'db9' ? 'db9' : 'con'] : []), ...(f.lcd ? ['lcd'] : []),
     ]
-    const WIDTH: Record<string, number> = { dc: 14, terminal: 18, usbc: 16, usbm: 14, reset: 10, A: 20, C: 16, micro: 14, sd: 16, sim: 18, con: 26, lcd: 40 }
+    const WIDTH: Record<string, number> = { dc: 14, terminal: 18, usbc: 16, usbm: 14, reset: 10, A: 20, C: 16, micro: 14, sd: 16, sim: 18, con: 26, db9: 30, lcd: 40 }
     for (const kind of kinds) { parts.push({ kind, x, w: WIDTH[kind] }); x += WIDTH[kind] + 11 }
     const xs = new Map<Slot, number>()
     let gx = x + 6, group = -1, cols = 0
@@ -101,14 +118,17 @@
 </script>
 
 <!-- capped at 2.4 px per unit, so a one-port AP isn't drawn as large as a 48-port switch -->
-<svg class="face" class:dark viewBox="0 0 {W} {H}" style="max-width: {Math.round(W * 2.4)}px" role={interactive ? 'group' : 'img'}
+<!-- an interactive drawing keeps ≥ 1.1 px per unit (port targets ≥ 24 px) and scrolls sideways on dense units;
+     PortMap's text strip below lists the same ports -->
+<div class="scroll" class:fit={!interactive}>
+<svg class="face" class:dark viewBox="0 0 {W} {H}" style="max-width: {Math.round(W * 2.4)}px{interactive ? `; min-width: ${Math.round(W * 1.1)}px` : ''}" role={interactive ? 'group' : 'img'}
   aria-label={label ?? `${(own ? hw.board : undefined) ?? f.name ?? model ?? 'Router'}, port side${f.known ? '' : ' (generic drawing)'}`}>
   <!-- snippets are declared inside <svg> so their elements get the SVG namespace -->
   {#snippet rj45(px: number, t: number, flip: boolean, st: PortState | undefined)}
     {@const up = st?.state === 'up'}
     <!-- socket: dark opening with the clip notch (bottom row of a two-row block is mounted upside down) -->
     <path class="jack" d={flip ? `M${px} ${t + 3}h8v-3h10v3h8v14h-26z` : `M${px} ${t}h26v14h-8v3h-10v-3h-8z`} fill="#1f2124" />
-    <rect x={px + 2} y={flip ? t + 13 : t + 1.5} width="5" height="2.5" rx="0.5" fill={up ? 'var(--ok)' : '#4a4d52'} />
+    <rect x={px + 2} y={flip ? t + 13 : t + 1.5} width="5" height="2.5" rx="0.5" fill={up ? PLUG.gig : '#4a4d52'} />
     <rect x={px + 19} y={flip ? t + 13 : t + 1.5} width="5" height="2.5" rx="0.5" fill="#4a4d52" />
     {#if up}
       <!-- plugged in: the plug's boot fills the opening -->
@@ -131,13 +151,13 @@
     <!-- PoE mark: outlined = takes power, filled = gives power -->
     <path d="M{x + 2} {y - 6}l-2 3.5h2l-1 3.5 3-4.5h-2l1.2-2.5z" fill={kind === 'in' ? 'none' : on ? 'var(--accent)' : ink} stroke={on ? 'var(--accent)' : ink} stroke-width="0.6" />
   {/snippet}
-  {#snippet slot(s: Slot)}
+  {#snippet slot(s: Slot, titled: boolean)}
     {@const st = stateOf(s)}
     {@const px = layout.xs.get(s) ?? 0}
     {@const t = TOP[s.row]}
     {@const w = W_SLOT[s.kind]}
-    <title>{aria(s, st)}</title>
-    <rect class="ring" class:lit={st?.highlight} class:sel={st?.selected} x={px - 3} y={t - 3} width={w + 6} height="23" rx="3" />
+    {#if titled}<title>{aria(s, st)}</title>{/if}
+    <rect class="ring" fill="transparent" class:lit={st?.highlight} class:sel={st?.selected} x={px - 3} y={t - 3} width={w + 6} height="23" rx="3" />
     <g opacity={st?.state === 'disabled' ? 0.45 : 1}>
       {#if s.kind === 'ether'}{@render rj45(px, t, s.row === 1, st)}
       {:else if s.kind === 'combo'}{@render rj45(px, t, s.row === 1, st)}{@render cage(px + 28, t, 28, st)}
@@ -159,7 +179,8 @@
     {/each}
   {/if}
   <rect x={bodyX} y="6" width={bodyW} height={H - 10} rx={rack || board ? 3 : f.form === 'outdoor' ? 8 : 12} fill={body} stroke="var(--line)" />
-  <rect x={bodyX + 6} y={H - 11} width={bodyW - 12} height="4" rx="2" fill={dark ? '#ffffff12' : '#0000000d'} />
+  <!-- shading along the bottom edge, kept below the lowest row of labels -->
+  <rect x={bodyX + 6} y={two ? H - 7 : H - 11} width={bodyW - 12} height={two ? 2 : 4} rx="1" fill={dark ? '#ffffff12' : '#0000000d'} />
 
   {#each layout.parts as p}
     {@const m = MID}
@@ -174,29 +195,37 @@
     {:else if p.kind === 'sd'}<rect x={p.x} y={m - 1.5} width="16" height="3" rx="1" class="hole" fill="#2a2c30" /><text x={p.x + 8} y={m + 19} fill={ink}>SD</text>
     {:else if p.kind === 'sim'}<rect x={p.x} y={m - 2} width="18" height="4" rx="1" class="hole" fill="#2a2c30" /><text x={p.x + 9} y={m + 19} fill={ink}>SIM</text>
     {:else if p.kind === 'con'}<path class="hole" d="M{p.x} {m - 8}h26v14h-8v3h-10v-3h-8z" fill="#2c4766" /><text x={p.x + 13} y={m + 19} fill={ink}>CON</text>
+    {:else if p.kind === 'db9'}<path class="hole" d="M{p.x} {m - 6}h30l-3 12h-24z" fill="#2a2c30" /><text x={p.x + 15} y={m + 19} fill={ink}>RS232</text>
     {:else if p.kind === 'lcd'}<rect class="hole" x={p.x} y={m - 11} width="40" height="22" rx="2" fill="#1b1d20" /><rect x={p.x + 3} y={m - 8} width="34" height="16" rx="1" fill="#2c3a44" />{/if}
   {/each}
 
-  {#each slots as s (s.name)}
-    {#if interactive}
-      <g class="port" role="button" tabindex="0" data-port={s.name} aria-label={aria(s, stateOf(s))} aria-current={stateOf(s)?.selected ? 'true' : undefined} onclick={() => pick(s)} onkeydown={(e) => key(e, s)}>{@render slot(s)}</g>
+  {#each slots as s (`${s.name}@${s.iface ?? ''}`)}
+    {#if interactive && s.iface}
+      <g class="port" role="button" tabindex="0" data-port={s.name} aria-label={aria(s, stateOf(s))} aria-current={stateOf(s)?.selected ? 'true' : undefined} onclick={() => pick(s)} onkeydown={(e) => key(e, s)}>{@render slot(s, false)}</g>
+    {:else if interactive}
+      <!-- a slot the router lists no interface for (an unfitted lane, a port the model has but this unit lacks) -->
+      <g class="port" role="button" aria-disabled="true" aria-label="Port {s.label}: no interface on this router">{@render slot(s, false)}</g>
     {:else}
-      <g class="port">{@render slot(s)}</g>
+      <g class="port">{@render slot(s, true)}</g>
     {/if}
   {/each}
   <circle cx={W - (rack ? EAR : 0) - 20} cy={MID} r="2.5" fill="var(--ok)" /><text x={W - (rack ? EAR : 0) - 20} y={MID + 19} fill={ink}>PWR</text>
 </svg>
+</div>
 
 <style>
+  .scroll { overflow-x: auto; max-width: 100%; }
+  .scroll.fit { overflow: visible; }
   .face { width: 100%; height: auto; display: block; }
   text { font: 500 6.5px system-ui, sans-serif; text-anchor: middle; }
   /* on a black or PCB-green case, outline the dark sockets so they stay visible */
   .dark :is(.jack, .hole) { stroke: #80848a; stroke-width: 0.8; }
   .port { outline: none; }
-  .port[role='button'] { cursor: pointer; }
+  .port[role='button']:not([aria-disabled]) { cursor: pointer; }
+  .port[aria-disabled='true'] { cursor: default; }
   /* focus ring: accent line over a light halo, so it stays visible on white, silver and black cases in both themes */
   .ring { fill: none; stroke: transparent; stroke-width: 2; }
-  .port[role='button']:hover .ring { stroke: var(--accent); stroke-width: 1.5; }
+  .port[role='button']:not([aria-disabled]):hover .ring { stroke: var(--accent); stroke-width: 1.5; }
   .ring.lit { stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 3 2; }
   .ring.sel { stroke: var(--accent); stroke-width: 2.5; stroke-dasharray: none; }
   .port:focus-visible .ring { stroke: var(--accent); stroke-width: 2.5; filter: drop-shadow(0 0 1px #fff) drop-shadow(0 0 1px #000); }

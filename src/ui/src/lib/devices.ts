@@ -6,7 +6,7 @@
 
 export type PortKind = 'ether' | 'sfp' | 'sfp+' | 'sfp28' | 'qsfp+' | 'qsfp28' | 'combo'
 export type Form = 'desk' | 'rack' | 'rack10' | 'wall' | 'ceiling' | 'outdoor' | 'board' | 'card'
-export type Body = 'white' | 'black' | 'silver'
+export type Body = 'white' | 'black' | 'silver' | 'red'
 /** in = powered by this port, out = powers a device, io = either (RB5009 PoE, hAP ax² ether1) */
 export type Poe = 'in' | 'out' | 'io'
 /**
@@ -25,7 +25,8 @@ export type DeviceModel = {
   usb: ('A' | 'C' | 'micro')[] // data USB; power-only USB is in `power`
   sd: boolean
   m2: boolean
-  console: boolean // serial console (RJ45 or DB9)
+  console: boolean // serial console
+  consoleKind?: 'rj45' | 'db9' // DB9 = RS232 (CRS309); RJ45 otherwise
   lcd: boolean
   sim: boolean
   power: Power[]
@@ -39,7 +40,9 @@ export type DeviceModel = {
 // kinds: e = copper RJ45 (speed 100M, 1G, 2.5G, 10G), sfp, s+ (SFP+), s28 (SFP28), q+ (QSFP+), q28 (QSFP28),
 // combo (RJ45/SFP; add 10G for SFP+). #n = first default-name number when it doesn't start at 1 (CRS112: sfp9).
 // Extras: dc, dc2 (two DC jacks), psu (one PSU), 2psu (two PSU slots), terminal (2-pin DC), usbc / usbm (power
-// over USB-C / micro-USB), usbA, usbC, usbM (data USB), sd (microSD), m2, con (serial), lcd, sim, swos.
+// over USB-C / micro-USB), usbA, usbC, usbM (data USB), sd (microSD), m2, con (serial, RJ45), db9 (serial, RS232 DB9),
+// lcd, sim, swos. Case colours checked against mikrotik.com product photos (Dec 2026): L009 (both), RB2011 desk
+// models, RB3011, RB4011, RB5009, hAP ax³, CCR2004-16G-2S+, CRS309.
 type Row = [codes: string, name: string, form: Form, body: Body, ports: string, extras: string, wifi: string, unsure?: string]
 
 // prettier-ignore
@@ -55,7 +58,7 @@ const ROWS: Row[] = [
   ['RBD52G-5HacD2HnD', 'hAP ac²', 'desk', 'white', '5e1G:in@1', 'dc usbA', '2.4 5'],
   ['RBD53iG-5HacD2HnD', 'hAP ac³', 'desk', 'white', '5e1G:in@1:out@5', 'dc usbA', '2.4 5'],
   ['C52iG-5HaxD2HaxD', 'hAP ax²', 'desk', 'white', '5e1G:io@1', 'dc', '2.4 5'],
-  ['C53UiG+5HPaxD2HPaxD', 'hAP ax³', 'desk', 'white', '1e2.5G:io 4e1G', 'dc usbA', '2.4 5'],
+  ['C53UiG+5HPaxD2HPaxD', 'hAP ax³', 'desk', 'black', '1e2.5G:io 4e1G', 'dc usbA', '2.4 5'],
   ['L41G-2axD', 'hAP ax lite', 'desk', 'white', '4e1G', 'usbc', '2.4'],
   ['E62iUGS-2axD5axT', 'hAP ax S', 'desk', 'white', '5e1G:in@1:out@5 1sfp2.5G', 'dc usbA', '2.4 5'],
   ['A42G-HbeP', 'hAP be lite', 'desk', 'white', '1e2.5G 3e1G', 'usbc', '2.4 5', 'which port is 2.5G'],
@@ -80,19 +83,19 @@ const ROWS: Row[] = [
   ['RBD25GR-5HPacQD2HPnD', 'Audience LTE6 kit', 'desk', 'white', '2e1G:in@1', 'dc sim', '2.4 5', 'no spec table: PoE, USB'],
 
   // routers
-  ['RB2011UiAS-2HnD', 'RB2011UiAS (Wi-Fi)', 'desk', 'white', '5e1G:in@1 5e100M:out@5 1sfp', 'dc usbA con lcd', '2.4', 'LCD'],
-  ['RB2011UiAS', 'RB2011UiAS', 'rack', 'silver', '5e1G:in@1 5e100M:out@5 1sfp', 'dc usbA con lcd', '', 'LCD'],
-  ['RB2011iLS', 'RB2011iLS', 'desk', 'white', '5e1G:in@1 5e100M:out@5 1sfp', 'dc', ''],
-  ['RB2011iL', 'RB2011iL', 'desk', 'white', '5e1G:in@1 5e100M:out@5', 'dc', ''],
-  ['RB3011UiAS', 'RB3011', 'rack', 'silver', '10e1G:in@1:out@10 1sfp', 'dc usbA con lcd', '', 'LCD'],
+  ['RB2011UiAS-2HnD', 'RB2011UiAS (Wi-Fi)', 'desk', 'red', '5e1G:in@1 5e100M:out@5 1sfp', 'dc usbA con lcd', '2.4', 'LCD'],
+  ['RB2011UiAS', 'RB2011UiAS', 'desk', 'red', '5e1G:in@1 5e100M:out@5 1sfp', 'dc usbA con lcd', '', 'LCD; the -RM kit is a black 1U rack case with the same board code'],
+  ['RB2011iLS', 'RB2011iLS', 'desk', 'red', '5e1G:in@1 5e100M:out@5 1sfp', 'dc', ''],
+  ['RB2011iL', 'RB2011iL', 'desk', 'red', '5e1G:in@1 5e100M:out@5', 'dc', ''],
+  ['RB3011UiAS', 'RB3011', 'rack', 'black', '10e1G:in@1:out@10 1sfp', 'dc usbA con lcd', '', 'LCD'],
   ['RB4011iGS+', 'RB4011', 'rack', 'black', '10e1G:in@1:out@10 1s+', 'dc con', ''],
   ['RB4011iGS+5HacQ2HnD', 'RB4011 Wi-Fi', 'desk', 'black', '10e1G:in@1:out@10 1s+', 'dc con', '2.4 5'],
-  ['RB5009UG+S+', 'RB5009', 'desk', 'silver', '1e2.5G:in 7e1G 1s+', 'dc terminal usbA', ''],
-  ['RB5009UPr+S+', 'RB5009 PoE', 'desk', 'silver', '1e2.5G:io 7e1G:io 1s+', 'dc terminal usbA', ''],
+  ['RB5009UG+S+', 'RB5009', 'desk', 'black', '1e2.5G:in 7e1G 1s+', 'dc terminal usbA', ''],
+  ['RB5009UPr+S+', 'RB5009 PoE', 'desk', 'black', '1e2.5G:io 7e1G:io 1s+', 'dc terminal usbA', ''],
   ['RB5009UPr+S+OUT', 'RB5009 PoE outdoor', 'outdoor', 'white', '1e2.5G:io 7e1G:io 1s+', 'terminal usbA', ''],
   ['RB6011UiG+S+', 'RB6011', 'rack', 'silver', '1e1G:in 4e2.5G 5e1G:out@5 1s+', 'dc usbA con m2', '', 'which four ports are 2.5G'],
-  ['L009UiGS', 'L009', 'rack', 'black', '8e1G:in@1:out@8 1sfp2.5G', 'dc usbA con', ''],
-  ['L009UiGS-2HaxD', 'L009 Wi-Fi', 'desk', 'white', '8e1G:in@1:out@8 1sfp2.5G', 'dc usbA con', '2.4'],
+  ['L009UiGS', 'L009', 'rack', 'red', '8e1G:in@1:out@8 1sfp2.5G', 'dc usbA con', ''],
+  ['L009UiGS-2HaxD', 'L009 Wi-Fi', 'desk', 'red', '8e1G:in@1:out@8 1sfp2.5G', 'dc usbA con', '2.4'],
   ['RB1100x4', 'RB1100AHx4', 'rack', 'silver', '13e1G:in@1', 'psu terminal sd con', '', 'AC supply, row layout'],
   ['RB1100Dx4', 'RB1100AHx4 Dude Edition', 'rack', 'silver', '13e1G:in@1', 'psu terminal sd con m2', '', 'AC supply, row layout'],
   ['RB1100AHx2', 'RB1100AHx2', 'rack', 'silver', '13e1G:in@1', 'psu terminal sd con', '', 'AC supply, row layout'],
@@ -109,7 +112,7 @@ const ROWS: Row[] = [
   ['CCR1036-12G-4S', 'CCR1036-12G-4S', 'rack', 'silver', '12e1G/2 4sfp', 'psu usbA con lcd', '', 'no spec table: all of it'],
   ['CCR1036-8G-2S+', 'CCR1036-8G-2S+', 'rack', 'silver', '8e1G/2 2s+', '2psu usbA sd m2 con lcd', '', 'LCD, power'],
   ['CCR1072-1G-8S+', 'CCR1072-1G-8S+', 'rack', 'silver', '1e1G 8s+', '2psu usbA usbM sd m2 con lcd', '', 'LCD'],
-  ['CCR2004-16G-2S+', 'CCR2004-16G-2S+', 'rack', 'silver', '16e1G/2 2s+', '2psu usbA con', ''],
+  ['CCR2004-16G-2S+', 'CCR2004-16G-2S+', 'rack', 'white', '16e1G/2 2s+', '2psu usbA con', ''],
   ['CCR2004-16G-2S+PC', 'CCR2004-16G-2S+PC', 'desk', 'silver', '16e1G/2 2s+', 'dc terminal usbA con', ''],
   ['CCR2004-1G-12S+2XS', 'CCR2004-1G-12S+2XS', 'rack', 'silver', '1e1G 12s+/2 2s28', '2psu con', '', 'power, SFP+ rows'],
   ['CCR2004-1G-2XS-PCIe', 'CCR2004 PCIe card', 'card', 'silver', '1e1G 2s28', '', ''],
@@ -130,7 +133,7 @@ const ROWS: Row[] = [
   ['CRS305-1G-4S+', 'CRS305-1G-4S+', 'desk', 'silver', '1e1G:in 4s+', 'dc2', '', 'ether1 sits on the back'],
   ['CRS305-1G-4S+OUT', 'FiberBox Plus', 'outdoor', 'white', '1e1G:in 4s+', 'dc terminal con', ''],
   ['CRS306-6S', 'CRS306-6S', 'desk', 'silver', '1e1G:in 6sfp2.5G', 'dc con', ''],
-  ['CRS309-1G-8S+', 'CRS309-1G-8S+', 'desk', 'silver', '1e1G:in 8s+', 'dc con', ''],
+  ['CRS309-1G-8S+', 'CRS309-1G-8S+', 'desk', 'white', '1e1G:in 8s+', 'dc db9', ''],
   ['CRS310-1G-5S-4S+', 'CRS310-1G-5S-4S+', 'desk', 'silver', '1e1G:in 5sfp 4s+', 'dc con', ''],
   ['CRS310-1G-5S-4S+OUT', 'netFiber 9', 'outdoor', 'white', '1e1G:in 5sfp 4s+', 'dc con', ''],
   ['CRS310-8G+2S+', 'CRS310-8G+2S+', 'desk', 'silver', '8e2.5G 2s+', 'dc usbA', ''],
@@ -275,17 +278,28 @@ export const DEVICES: DeviceModel[] = ROWS.map(([codes, name, form, body, ports,
   return {
     codes: list, match: toMatch(list), name, form, body, groups: parsePorts(ports),
     usb: x.flatMap((t) => (t === 'usbA' ? ['A' as const] : t === 'usbC' ? ['C' as const] : t === 'usbM' ? ['micro' as const] : [])),
-    sd: x.includes('sd'), m2: x.includes('m2'), console: x.includes('con'), lcd: x.includes('lcd'), sim: x.includes('sim'),
+    sd: x.includes('sd'), m2: x.includes('m2'), console: x.includes('con') || x.includes('db9'), ...(x.includes('db9') ? { consoleKind: 'db9' as const } : {}), lcd: x.includes('lcd'), sim: x.includes('sim'),
     swos: x.includes('swos'), power: POWER.filter((p) => x.includes(p)), wifi: wifi.split(/\s+/).filter(Boolean),
     ...(unsure ? { unsure } : {}),
   }
 })
 
-export function deviceOf(model?: string): DeviceModel | undefined {
-  return model ? DEVICES.find((d) => d.match.test(model)) : undefined
+/** "RouterBOARD 951G-2HnD " → "RB951G-2HnD": trimmed, the long prefix shortened, spaces removed. */
+export const normModel = (s: string) => s.trim().replace(/^RouterBOARD\s*/i, 'RB').replace(/\s+/g, '')
+const normName = (s: string) => s.trim().toLowerCase().replace(/\^2/g, '²').replace(/\^3/g, '³').replace(/\s+/g, '')
+const ci = new Map<DeviceModel, RegExp>()
+const icase = (d: DeviceModel) => ci.get(d) ?? (ci.set(d, new RegExp(d.match.source, 'i')), ci.get(d)!)
+
+/** The catalogue row for a board code (case-insensitive), else for the board-name RouterOS reports ("hAP ac^2"). */
+export function deviceOf(model?: string, board?: string): DeviceModel | undefined {
+  const m = model ? normModel(model) : ''
+  const byCode = m ? DEVICES.find((d) => d.match.test(m)) ?? DEVICES.find((d) => icase(d).test(m)) : undefined
+  if (byCode || !board?.trim()) return byCode
+  const b = normName(board)
+  return DEVICES.find((d) => normName(d.name) === b)
 }
 
-export const BODY: Record<Body, string> = { white: '#f2f2ef', black: '#2b2d31', silver: '#c9ccd1' }
+export const BODY: Record<Body, string> = { white: '#f2f2ef', black: '#2b2d31', silver: '#c9ccd1', red: '#a3262d' }
 
 /** One physical port on the drawing, in panel order. name = RouterOS default-name (QSFP: its first lane). */
 export type Slot = {
@@ -305,6 +319,13 @@ const nameOf = (kind: PortKind, n: number) =>
   ({ ether: `ether${n}`, sfp: `sfp${n}`, 'sfp+': `sfp-sfpplus${n}`, sfp28: `sfp28-${n}`, 'qsfp+': `qsfpplus${n}-1`, qsfp28: `qsfp28-${n}-1`, combo: `combo${n}` })[kind]
 const labelOf = (kind: PortKind, n: number) =>
   ({ ether: `${n}`, sfp: `SFP${n}`, 'sfp+': `S+${n}`, sfp28: `S28-${n}`, 'qsfp+': `Q+${n}`, qsfp28: `Q${n}`, combo: `C${n}` })[kind]
+const PREFIX: [PortKind, RegExp][] = [['sfp+', /^sfp-sfpplus/], ['sfp28', /^sfp28-/], ['sfp', /^sfp/], ['qsfp+', /^qsfpplus/], ['qsfp28', /^qsfp28-/], ['combo', /^combo/], ['ether', /^ether/]]
+/** The printed label for a port the catalogue doesn't place: kind prefix off, then its number ('sfp28-1' → 'S28-1'). */
+export function unplacedLabel(d: string): string {
+  const [kind, re] = PREFIX.find(([, r]) => r.test(d)) ?? []
+  const n = kind && re ? d.replace(re, '').match(/^(\d+)/)?.[1] : undefined
+  return kind && n ? labelOf(kind, +n) : d
+}
 export const kindOf = (defaultName: string): PortKind =>
   defaultName.startsWith('sfp-sfpplus') ? 'sfp+' : defaultName.startsWith('sfp28') ? 'sfp28' : defaultName.startsWith('sfp') ? 'sfp'
     : defaultName.startsWith('qsfpplus') ? 'qsfp+' : defaultName.startsWith('qsfp28') ? 'qsfp28' : defaultName.startsWith('combo') ? 'combo' : 'ether'
@@ -317,8 +338,12 @@ export type Ether = { name?: string; 'default-name'?: string }
  * (an unknown model, a port it misses) are appended as one more group, so nothing the router has goes missing.
  */
 export function portsOf(face: { groups?: PortGroup[]; ports?: number }, ethernet: Ether[] = []): Slot[] {
+  // explicit default-names first; an interface without one is keyed by its name, or kept aside when that name is
+  // another port's default-name, so no interface the router lists goes missing
   const byDefault = new Map<string, string>()
-  for (const e of ethernet) if (e?.name) byDefault.set(e['default-name'] || e.name, e.name)
+  const aside: string[] = []
+  for (const e of ethernet) if (e?.name && e['default-name']) byDefault.set(e['default-name'], e.name)
+  for (const e of ethernet) if (e?.name && !e['default-name']) { if (byDefault.has(e.name)) aside.push(e.name); else byDefault.set(e.name, e.name) }
   const groups = face.groups ?? (byDefault.size ? [] : parsePorts(`${Math.max(1, face.ports ?? 0)}e`))
   const slots: Slot[] = []
   groups.forEach((g, gi) => {
@@ -335,10 +360,8 @@ export function portsOf(face: { groups?: PortGroup[]; ports?: number }, ethernet
     }
   })
   const placed = new Set(slots.flatMap((s) => s.lanes))
-  ;[...byDefault].filter(([d]) => !placed.has(d)).forEach(([d, iface], i) => {
-    const kind = kindOf(d)
-    const n = d.match(/(\d+)(?:-\d+)?$/)?.[1]
-    slots.push({ name: d, lanes: [d], iface, kind, group: groups.length, row: 0, col: i, label: n ? labelOf(kind, +n) : d })
+  ;[...[...byDefault].filter(([d]) => !placed.has(d)), ...aside.map((n) => [n, n] as const)].forEach(([d, iface], i) => {
+    slots.push({ name: d, lanes: [d], iface, kind: kindOf(d), group: groups.length, row: 0, col: i, label: unplacedLabel(d) })
   })
   return slots
 }

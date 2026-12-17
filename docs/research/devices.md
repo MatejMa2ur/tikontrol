@@ -33,7 +33,7 @@ product images, logos or vendor text were copied.
 | hAP ac² | RBD52G-5HacD2HnD | desktop | white | 5 × 1G RJ45 [PoE ether1 in] | USB-A | DC jack | 2.4 / 5 |  |
 | hAP ac³ | RBD53iG-5HacD2HnD | desktop | white | 5 × 1G RJ45 [PoE ether1 in, ether5 out] | USB-A | DC jack | 2.4 / 5 |  |
 | hAP ax² | C52iG-5HaxD2HaxD | desktop | white | 5 × 1G RJ45 [PoE ether1 in/out] | – | DC jack | 2.4 / 5 |  |
-| hAP ax³ | C53UiG+5HPaxD2HPaxD | desktop | white | 1 × 2.5G RJ45 [PoE all in/out] · 4 × 1G RJ45 | USB-A | DC jack | 2.4 / 5 |  |
+| hAP ax³ | C53UiG+5HPaxD2HPaxD | desktop | black | 1 × 2.5G RJ45 [PoE all in/out] · 4 × 1G RJ45 | USB-A | DC jack | 2.4 / 5 |  |
 | hAP ax lite | L41G-2axD | desktop | white | 4 × 1G RJ45 | – | USB-C power | 2.4 |  |
 | hAP ax S | E62iUGS-2axD5axT | desktop | white | 5 × 1G RJ45 [PoE ether1 in, ether5 out] · 1 × 2.5G SFP | USB-A | DC jack | 2.4 / 5 |  |
 | hAP be lite | A42G-HbeP | desktop | white | 1 × 2.5G RJ45 · 3 × 1G RJ45 | – | USB-C power | 2.4 / 5 | ⚠ which port is 2.5G |
@@ -56,19 +56,19 @@ product images, logos or vendor text were copied.
 | Chateau PRO ax | H53UiG-5HaxQ2HaxQ | desktop | white | 5 × 1G RJ45 [PoE ether5 out] | USB-A | DC jack | 2.4 / 5 |  |
 | Audience | RBD25G-5HPacQD2HPnD | desktop | white | 2 × 1G RJ45 [PoE ether1 in] | – | DC jack | 2.4 / 5 | ⚠ no spec table: PoE, USB |
 | Audience LTE6 kit | RBD25GR-5HPacQD2HPnD | desktop | white | 2 × 1G RJ45 [PoE ether1 in] | SIM | DC jack | 2.4 / 5 | ⚠ no spec table: PoE, USB |
-| RB2011UiAS (Wi-Fi) | RB2011UiAS-2HnD | desktop | white | 5 × 1G RJ45 [PoE ether1 in] · 5 × 100M RJ45 [PoE ether10 out] · 1 × 1G SFP | USB-A, console, LCD | DC jack | 2.4 | ⚠ LCD |
-| RB2011UiAS | RB2011UiAS | 1U rack | silver | 5 × 1G RJ45 [PoE ether1 in] · 5 × 100M RJ45 [PoE ether10 out] · 1 × 1G SFP | USB-A, console, LCD | DC jack | – | ⚠ LCD |
-| RB2011iLS | RB2011iLS | desktop | white | 5 × 1G RJ45 [PoE ether1 in] · 5 × 100M RJ45 [PoE ether10 out] · 1 × 1G SFP | – | DC jack | – |  |
-| RB2011iL | RB2011iL | desktop | white | 5 × 1G RJ45 [PoE ether1 in] · 5 × 100M RJ45 [PoE ether10 out] | – | DC jack | – |  |
-| RB3011 | RB3011UiAS | 1U rack | silver | 10 × 1G RJ45 [PoE ether1 in, ether10 out] · 1 × 1G SFP | USB-A, console, LCD | DC jack | – | ⚠ LCD |
+| RB2011UiAS (Wi-Fi) | RB2011UiAS-2HnD | desktop | red | 5 × 1G RJ45 [PoE ether1 in] · 5 × 100M RJ45 [PoE ether10 out] · 1 × 1G SFP | USB-A, console, LCD | DC jack | 2.4 | ⚠ LCD |
+| RB2011UiAS | RB2011UiAS | desktop | red | 5 × 1G RJ45 [PoE ether1 in] · 5 × 100M RJ45 [PoE ether10 out] · 1 × 1G SFP | USB-A, console, LCD | DC jack | – | ⚠ LCD; the -RM kit is a black 1U rack case with the same board code |
+| RB2011iLS | RB2011iLS | desktop | red | 5 × 1G RJ45 [PoE ether1 in] · 5 × 100M RJ45 [PoE ether10 out] · 1 × 1G SFP | – | DC jack | – |  |
+| RB2011iL | RB2011iL | desktop | red | 5 × 1G RJ45 [PoE ether1 in] · 5 × 100M RJ45 [PoE ether10 out] | – | DC jack | – |  |
+| RB3011 | RB3011UiAS | 1U rack | black | 10 × 1G RJ45 [PoE ether1 in, ether10 out] · 1 × 1G SFP | USB-A, console, LCD | DC jack | – | ⚠ LCD |
 | RB4011 | RB4011iGS+ | 1U rack | black | 10 × 1G RJ45 [PoE ether1 in, ether10 out] · 1 × SFP+ | console | DC jack | – |  |
 | RB4011 Wi-Fi | RB4011iGS+5HacQ2HnD | desktop | black | 10 × 1G RJ45 [PoE ether1 in, ether10 out] · 1 × SFP+ | console | DC jack | 2.4 / 5 |  |
-| RB5009 | RB5009UG+S+ | desktop | silver | 1 × 2.5G RJ45 [PoE all in] · 7 × 1G RJ45 · 1 × SFP+ | USB-A | DC jack, 2-pin DC | – |  |
-| RB5009 PoE | RB5009UPr+S+ | desktop | silver | 1 × 2.5G RJ45 [PoE all in/out] · 7 × 1G RJ45 [PoE all in/out] · 1 × SFP+ | USB-A | DC jack, 2-pin DC | – |  |
+| RB5009 | RB5009UG+S+ | desktop | black | 1 × 2.5G RJ45 [PoE all in] · 7 × 1G RJ45 · 1 × SFP+ | USB-A | DC jack, 2-pin DC | – |  |
+| RB5009 PoE | RB5009UPr+S+ | desktop | black | 1 × 2.5G RJ45 [PoE all in/out] · 7 × 1G RJ45 [PoE all in/out] · 1 × SFP+ | USB-A | DC jack, 2-pin DC | – |  |
 | RB5009 PoE outdoor | RB5009UPr+S+OUT | outdoor | white | 1 × 2.5G RJ45 [PoE all in/out] · 7 × 1G RJ45 [PoE all in/out] · 1 × SFP+ | USB-A | 2-pin DC | – |  |
 | RB6011 | RB6011UiG+S+ | 1U rack | silver | 1 × 1G RJ45 [PoE all in] · 4 × 2.5G RJ45 · 5 × 1G RJ45 [PoE ether10 out] · 1 × SFP+ | USB-A, M.2, console | DC jack | – | ⚠ which four ports are 2.5G |
-| L009 | L009UiGS | 1U rack | black | 8 × 1G RJ45 [PoE ether1 in, ether8 out] · 1 × 2.5G SFP | USB-A, console | DC jack | – |  |
-| L009 Wi-Fi | L009UiGS-2HaxD | desktop | white | 8 × 1G RJ45 [PoE ether1 in, ether8 out] · 1 × 2.5G SFP | USB-A, console | DC jack | 2.4 |  |
+| L009 | L009UiGS | 1U rack | red | 8 × 1G RJ45 [PoE ether1 in, ether8 out] · 1 × 2.5G SFP | USB-A, console | DC jack | – |  |
+| L009 Wi-Fi | L009UiGS-2HaxD | desktop | red | 8 × 1G RJ45 [PoE ether1 in, ether8 out] · 1 × 2.5G SFP | USB-A, console | DC jack | 2.4 |  |
 | RB1100AHx4 | RB1100x4 | 1U rack | silver | 13 × 1G RJ45 [PoE ether1 in] | microSD, console | PSU, 2-pin DC | – | ⚠ AC supply, row layout |
 | RB1100AHx4 Dude Edition | RB1100Dx4 | 1U rack | silver | 13 × 1G RJ45 [PoE ether1 in] | microSD, M.2, console | PSU, 2-pin DC | – | ⚠ AC supply, row layout |
 | RB1100AHx2 | RB1100AHx2 | 1U rack | silver | 13 × 1G RJ45 [PoE ether1 in] | microSD, console | PSU, 2-pin DC | – | ⚠ AC supply, row layout |
@@ -83,7 +83,7 @@ product images, logos or vendor text were copied.
 | CCR1036-12G-4S | CCR1036-12G-4S | 1U rack | silver | 12 × 1G RJ45 (2 rows) · 4 × 1G SFP | USB-A, console, LCD | PSU | – | ⚠ no spec table: all of it |
 | CCR1036-8G-2S+ | CCR1036-8G-2S+ | 1U rack | silver | 8 × 1G RJ45 (2 rows) · 2 × SFP+ | USB-A, microSD, M.2, console, LCD | 2 PSU slots | – | ⚠ LCD, power |
 | CCR1072-1G-8S+ | CCR1072-1G-8S+ | 1U rack | silver | 1 × 1G RJ45 · 8 × SFP+ | USB-A, micro-USB, microSD, M.2, console, LCD | 2 PSU slots | – | ⚠ LCD |
-| CCR2004-16G-2S+ | CCR2004-16G-2S+ | 1U rack | silver | 16 × 1G RJ45 (2 rows) · 2 × SFP+ | USB-A, console | 2 PSU slots | – |  |
+| CCR2004-16G-2S+ | CCR2004-16G-2S+ | 1U rack | white | 16 × 1G RJ45 (2 rows) · 2 × SFP+ | USB-A, console | 2 PSU slots | – |  |
 | CCR2004-16G-2S+PC | CCR2004-16G-2S+PC | desktop | silver | 16 × 1G RJ45 (2 rows) · 2 × SFP+ | USB-A, console | DC jack, 2-pin DC | – |  |
 | CCR2004-1G-12S+2XS | CCR2004-1G-12S+2XS | 1U rack | silver | 1 × 1G RJ45 · 12 × SFP+ (2 rows) · 2 × SFP28 | console | 2 PSU slots | – | ⚠ power, SFP+ rows |
 | CCR2004 PCIe card | CCR2004-1G-2XS-PCIe | PCIe card | silver | 1 × 1G RJ45 · 2 × SFP28 | – | PoE only | – |  |
@@ -102,7 +102,7 @@ product images, logos or vendor text were copied.
 | CRS305-1G-4S+ | CRS305-1G-4S+ | desktop | silver | 1 × 1G RJ45 [PoE all in] · 4 × SFP+ | – | 2 × DC jack | – | ⚠ ether1 sits on the back |
 | FiberBox Plus | CRS305-1G-4S+OUT | outdoor | white | 1 × 1G RJ45 [PoE all in] · 4 × SFP+ | console | DC jack, 2-pin DC | – |  |
 | CRS306-6S | CRS306-6S | desktop | silver | 1 × 1G RJ45 [PoE all in] · 6 × 2.5G SFP | console | DC jack | – |  |
-| CRS309-1G-8S+ | CRS309-1G-8S+ | desktop | silver | 1 × 1G RJ45 [PoE all in] · 8 × SFP+ | console | DC jack | – |  |
+| CRS309-1G-8S+ | CRS309-1G-8S+ | desktop | white | 1 × 1G RJ45 [PoE all in] · 8 × SFP+ | console | DC jack | – |  |
 | CRS310-1G-5S-4S+ | CRS310-1G-5S-4S+ | desktop | silver | 1 × 1G RJ45 [PoE all in] · 5 × 1G SFP · 4 × SFP+ | console | DC jack | – |  |
 | netFiber 9 | CRS310-1G-5S-4S+OUT | outdoor | white | 1 × 1G RJ45 [PoE all in] · 5 × 1G SFP · 4 × SFP+ | console | DC jack | – |  |
 | CRS310-8G+2S+ | CRS310-8G+2S+ | desktop | silver | 8 × 2.5G RJ45 · 2 × SFP+ | USB-A | DC jack | – |  |

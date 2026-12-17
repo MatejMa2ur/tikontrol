@@ -98,8 +98,9 @@ export function detectHardware(raw: any) {
 // What the port side of the box looks like, for our own drawing (DeviceFace.svelte). Known models come from the
 // catalogue in devices.ts (docs/research/devices.md); anything else is a neutral grey box with the ports the router
 // reports. Only ever add fields here: pages read the older ones (known, body, usb, sd, poeIn, speed, ports).
-export function faceOf(hw: { model?: string; ports: number }) {
-  const d = deviceOf(hw.model)
+// `board` (the board-name RouterOS reports) is the fallback when the model code isn't in the catalogue.
+export function faceOf(hw: { model?: string; board?: string; ports: number }) {
+  const d = deviceOf(hw.model, hw.board)
   const ether = d?.groups.find((g) => g.kind === 'ether')
   return {
     known: !!d,
@@ -112,9 +113,10 @@ export function faceOf(hw: { model?: string; ports: number }) {
     device: d,
     name: d?.name,
     form: d?.form ?? ('desk' as const),
-    dark: d?.body === 'black',
+    dark: d?.body === 'black' || d?.body === 'red', // light ink and outlined sockets on these cases
     groups: d?.groups,
     console: d?.console ?? false,
+    consoleKind: d?.consoleKind ?? ('rj45' as const),
     lcd: d?.lcd ?? false,
     m2: d?.m2 ?? false,
     sim: d?.sim ?? false,

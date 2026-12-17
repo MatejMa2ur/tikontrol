@@ -1,7 +1,7 @@
 // Run from the repo root: node --test tests/portmap.test.ts
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { badge, caseLabel, colourOf, facePorts, layout, NEUTRAL, PALETTE, portInfo, portLabel, portOfMac, shortSpeed, speedClass, vlanColour, vlanIds, vlansShown, wanPorts } from '../src/ui/src/lib/portmap.ts'
+import { PLUG, SOCKET, badge, caseLabel, colourOf, facePorts, layout, NEUTRAL, PALETTE, portInfo, portLabel, portOfMac, shortSpeed, speedClass, vlanColour, vlanIds, vlansShown, wanPorts } from '../src/ui/src/lib/portmap.ts'
 
 // fictional router: ether1 WAN, ether2 access VLAN 20, ether3 trunk, ether4 disabled, ether5 no link with PoE out
 const raw = {
@@ -109,10 +109,10 @@ test('speeds and colours', () => {
   assert.equal(vlanColour(10), vlanColour(22)) // palette wraps after 12; the ID is always printed too
   const [wan, desk, , off] = portInfo(raw)
   assert.equal(colourOf(off, 'link'), 'none')
-  assert.equal(colourOf(desk, 'link'), 'var(--warn)')
+  assert.equal(colourOf(desk, 'link'), PLUG.slow)
   assert.equal(colourOf(desk, 'vlan'), vlanColour(20))
-  assert.equal(colourOf(wan, 'vlan'), 'var(--accent)')
-  assert.equal(colourOf(desk, 'poe'), 'var(--warn)')
+  assert.equal(colourOf(wan, 'vlan'), PLUG.wan)
+  assert.equal(colourOf(desk, 'poe'), PLUG.poe)
 })
 
 test('facePorts keys by default-name and marks highlights', () => {
@@ -145,6 +145,10 @@ test('labels and legend', () => {
 // WCAG 1.4.11: fills need 3:1 against the light panel (#ffffff) and the darkest dark panels
 const lum = (h: string) => { const c = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] }
 const ratio = (a: string, b: string) => { const [x, y] = [lum(a), lum(b)].sort((m, n) => m - n); return (y + 0.05) / (x + 0.05) }
+test('plug fills keep 3:1 against the socket in every theme', () => {
+  for (const c of [...Object.values(PLUG), ...PALETTE, NEUTRAL]) assert.ok(ratio(c, SOCKET) >= 3, `${c} on the socket: ${ratio(c, SOCKET).toFixed(2)}`)
+})
+
 test('palette and neutral keep 3:1 in both themes', () => {
   for (const c of [...PALETTE, NEUTRAL]) for (const bg of ['#ffffff', '#000000', '#141517', '#1e2833', '#121a1c']) assert.ok(ratio(c, bg) >= 3, `${c} on ${bg}: ${ratio(c, bg).toFixed(2)}`)
 })

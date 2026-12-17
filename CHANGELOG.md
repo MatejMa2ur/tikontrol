@@ -36,6 +36,11 @@ still waiting for a test on real hardware.
   turned on later. An assistant
   over MCP can't propose loosening isolation or a Wi-Fi on a VLAN without client isolation: those are made in the
   web UI. Not yet checked on real hardware.
+- **Device drawings:** model codes are matched case-insensitively after trimming and shortening "RouterBOARD " to
+  "RB" (the board-name is the fallback); red cases (L009, RB2011) and other case colours corrected from product photos;
+  the CRS309 console drawn as RS232; ports the catalogue doesn't place labelled from their own number (`sfp28-1` →
+  S28-1); QSFP breakout lanes shown together; a port without live data shows as unknown; plug and LED colours fixed
+  so they stay visible on the socket in light themes; dense units (48-port) scroll sideways with 24 px port targets.
 - **Port map:** the router's ports are shown in context on Dashboard, Ports, Clients (Wired), the client, device and
   neighbour panels, Networks (new "Ports by VLAN"), Internet and the Topology router node: coloured by link speed,
   native VLAN (tagged VLANs as dots) or PoE, with the page's port highlighted; picking a port in the drawing (mouse or keyboard)
