@@ -159,6 +159,16 @@ impl History {
     /// events can't push the admin audit trail out.
     pub fn event(&mut self, e: Ev) {
         crate::siem::emit(&e); // Admin events only, and only when an admin turned it on
+        self.push_event(e);
+    }
+
+    /// Like `event`, but the syslog / SIEM forwarder (siem.rs) gets `forward` instead of the local text.
+    pub fn event_as(&mut self, e: Ev, forward: &str) {
+        crate::siem::emit_text(&e, forward);
+        self.push_event(e);
+    }
+
+    fn push_event(&mut self, e: Ev) {
         self.events.push_back(e);
         while self.events.len() > MAX_EVENTS {
             match self.events.iter().position(|x| x.cat != "Admin") {

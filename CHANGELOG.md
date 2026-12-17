@@ -10,7 +10,9 @@ still waiting for a test on real hardware.
 - **DHCP Guarding** (Ports page): the bridge drops DHCP offers from untrusted ports (`dhcp-snooping`, High risk).
   Trusted ports are picked on the port drawing; tikontrol suggests the port toward the DHCP server (an AP's gateway,
   followed through ARP and the bridge host table) and WAN/uplink ports, and refuses a setup that would leave every
-  device without DHCP. Exact undo of every `trusted` flag and the bridge setting.
+  device, or the router's own DHCP client on the bridge, without DHCP. Ports are changed by their `.id` (dynamic
+  ports left alone), with an exact undo of every `trusted` flag and the bridge setting; the warnings cover Option 82
+  and the hardware-offloaded ports, and ask to renew a client before keeping the change.
 - **Alarm Manager:** STP topology change alarm (`stpChange`): a bridge port that took another role between polls,
   held until the topology was quiet for 10 minutes. Reads the port `role` (new `stp` snapshot key).
 - **Traffic logging** (Security → Firewall rules → Log): `log=yes log-prefix=tik-<name>` on one filter or zone rule
@@ -20,9 +22,12 @@ still waiting for a test on real hardware.
 - **Admin log to syslog / SIEM** (Settings → System → Remote logging, opt-in): the tikontrol server sends its Admin
   events (sign-ins, failed sign-ins, Safe apply changes) as RFC 5424 syslog over UDP, TCP or TLS
   (`GET/PUT /api/v1/siem`, `POST /api/v1/siem/test`). Off by default; plain UDP/TCP only to private addresses;
-  control characters replaced and octet-counted framing, so an event text can't forge a line; rate-limited.
-- **MCP:** turning DHCP Guarding off, choosing its trusted ports, or turning a rule's traffic logging off can't be
-  proposed by an assistant.
+  control characters replaced and octet-counted framing, so an event text can't forge a line; rate-limited, with a
+  "N messages dropped" line once there is room. A failed sign-in names the account only when it exists. Every save
+  of these settings is audited, and a new destination is announced to the old one first.
+- **Safe apply:** a change that sets or removes one row by its `.id` fails (and is undone) when that row is gone.
+- **MCP:** turning DHCP Guarding off, choosing its trusted ports, turning a rule's traffic logging off, or logging an
+  accept or fasttrack rule can't be proposed by an assistant.
 
 - **Routing:** NAT rules section: every `/ip/firewall/nat` rule in order, plus Safe-apply source NAT per network
   (`source-nat`), 1:1 NAT (`one-to-one-nat`, High risk) and NAT loopback for tikontrol port forwards (`hairpin-nat`,

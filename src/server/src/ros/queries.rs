@@ -68,7 +68,7 @@ const QUERIES: &[Q] = &[
     q("bridgeHosts", "/interface/bridge/host/print", &["mac-address", "interface", "on-interface", "local"]),
     one("dns", "/ip/dns/print", &["cache-size", "cache-used"]),
     q("adlist", "/ip/dns/adlist/print", &["url", "name-count", "match-count", "disabled"]),
-    q("filter", "/ip/firewall/filter/print", &[".id", "log", "log-prefix", "chain", "action", "comment", "disabled", "in-interface-list", "connection-state", "src-mac-address", "src-address", "src-address-list", "protocol", "tls-host", "time", "out-interface-list", "dst-address", "dst-address-list", "dst-port", "bytes", "packets"]).arrays(&["connection-state"]),
+    q("filter", "/ip/firewall/filter/print", &[".id", "dynamic", "log", "log-prefix", "chain", "action", "comment", "disabled", "in-interface-list", "connection-state", "src-mac-address", "src-address", "src-address-list", "protocol", "tls-host", "time", "out-interface-list", "dst-address", "dst-address-list", "dst-port", "bytes", "packets"]).arrays(&["connection-state"]),
     q("nat", "/ip/firewall/nat/print", &["chain", "action", "protocol", "src-address", "dst-address", "dst-address-type", "dst-port", "in-interface", "in-interface-list", "out-interface", "out-interface-list", "to-addresses", "to-ports", "comment", "disabled", "bytes", "packets"]),
     q("addresses", "/ip/address/print", &["address", "interface", "comment"]),
     q("linkQuality", "/interface/wireless/registration-table/print", &["mac-address", "tx-ccq", "p-throughput"]),
@@ -131,7 +131,7 @@ const QUERIES: &[Q] = &[
     q("bridges", "/interface/bridge/print", &["name", "vlan-filtering", "protocol-mode", "igmp-snooping", "dhcp-snooping", "comment"]),
     // device isolation (tik:isolate:<mac>) lives here
     q("bridgeFilter", "/interface/bridge/filter/print", &["chain", "action", "src-mac-address", "dst-mac-address", "disabled", "comment"]),
-    q("bridgePorts", "/interface/bridge/port/print", &["interface", "bridge", "pvid", "frame-types", "hw", "disabled", "comment", "edge", "bpdu-guard", "trusted"]),
+    q("bridgePorts", "/interface/bridge/port/print", &["interface", "bridge", "pvid", "frame-types", "hw", "disabled", "comment", "edge", "bpdu-guard", "trusted", "dynamic"]),
     // STP state, not config (drift.rs ignores it): the topology change alarm compares port roles between polls
     // ponytail: `role` on a bridge port print is unverified over the API; without it the alarm is not evaluated
     q("stp", "/interface/bridge/port/print", &["interface", "bridge", "role"]),

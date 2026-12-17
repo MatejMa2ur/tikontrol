@@ -536,15 +536,13 @@ impl Alerts {
     }
 
     /// STP topology changes since the last poll, one condition per bridge. `roles` is None when the router didn't
-    /// report them (the rule is then not evaluated); the first reading is the baseline. Returns the conditions and
-    /// whether the baseline changed (to save).
-    pub fn stp_step(&mut self, roles: Option<BTreeMap<String, String>>) -> Option<(Vec<Cond>, bool)> {
+    /// report them (the rule is then not evaluated); the first reading is the baseline.
+    pub fn stp_step(&mut self, roles: Option<BTreeMap<String, String>>) -> Option<Vec<Cond>> {
         let roles: BTreeMap<String, String> = roles?.into_iter().map(|(k, v)| (clean(&k, 140), clean(&v, 32))).collect();
         let bridges = if self.stp.is_empty() { BTreeSet::new() } else { detect::stp_changes(&self.stp, &roles) };
-        let changed = self.stp != roles;
         self.stp = roles;
         let conds = bridges.into_iter().filter(|_| self.rules.stp_change.enabled).map(|b| Cond { key: format!("stpChange:{b}"), rule: "stpChange", text: format!("STP topology changed on {b}: a port took another role (root port moved or a backup path took over)"), detail: None });
-        Some((conds.collect(), changed))
+        Some(conds.collect())
     }
 
     /// A successful tikontrol sign-in (password, MFA or a restored "keep me signed in" session).
@@ -744,13 +742,13 @@ pub fn tick(app: &App) {
     let mut st = lock(&app.store);
     let (mut conds, mut evaluated) = conditions(&st.state.alerts.rules, &inputs);
     let stp = st.state.alerts.stp_step(inputs.snap.filter(|_| inputs.error.is_none()).and_then(detect::stp_roles));
-    let stp_moved = stp.as_ref().is_some_and(|s| s.1);
-    if let Some((c, _)) = stp {
+    // a new STP baseline alone is not saved: a flapping link would mean a disk write every poll. It is kept in memory
+    // and saved with the next alert change; after a restart the first poll is the baseline again.
+    if let Some(c) = stp {
         evaluated.insert("stpChange");
         conds.extend(c);
     }
     let (mut fired, mut changed) = st.state.alerts.step(t, conds, &evaluated, &inputs.new_clients);
-    changed |= stp_moved;
     if let Some(snap) = inputs.snap.filter(|_| inputs.error.is_none()) {
         let (f, c) = st.state.alerts.vpn_step(t, detect::vpn_read(snap));
         fired.extend(f);
@@ -1246,7 +1244,7 @@ mod tests {
         let mut a = Alerts { seen_until: 1, ..Default::default() };
         let roles = |root: &str, alt: &str| Some(BTreeMap::from([("bridge/ether1".to_string(), root.to_string()), ("bridge/ether2".to_string(), alt.to_string())]));
         let tick = |a: &mut Alerts, t: u64, r| {
-            let (c, _) = a.stp_step(r).expect("roles read");
+            let c = a.stp_step(r).expect("roles read");
             a.step(t, c, &BTreeSet::from(["stpChange"]), &[]).0.len()
         };
         assert_eq!(tick(&mut a, 100, roles("root-port", "alternate-port")), 0, "baseline");
@@ -1259,7 +1257,7 @@ mod tests {
         assert_eq!(a.stp_step(None), None, "no roles reported: not evaluated, baseline kept");
         assert_eq!(a.stp.len(), 2);
         a.rules.stp_change.enabled = false;
-        assert!(a.stp_step(roles("alternate-port", "root-port")).unwrap().0.is_empty(), "rule off: baseline still tracked");
+        assert!(a.stp_step(roles("alternate-port", "root-port")).unwrap().is_empty(), "rule off: baseline still tracked");
     }
 
     #[test]

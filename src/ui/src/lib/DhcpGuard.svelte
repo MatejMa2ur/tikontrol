@@ -41,7 +41,7 @@
         {:else}<li class="muted">No trusted port: {g.localServer ? `only this router's own DHCP server on ${g.bridge} is answered.` : 'nothing is answered.'}</li>{/each}
       </ul>
       <p class="muted tiny">{g.localServer ? `This router serves DHCP on ${g.bridge}: trust only ports toward another DHCP server or relay.` : `This router serves no DHCP on ${g.bridge}: trust the port toward the router that does.`} Click a port on the drawing to trust it or not.</p>
-      <div class="warnbox small" role="note"><Icon name="alert" size={14} /> High risk: if the DHCP server is behind a port that isn't trusted, devices stop getting addresses (new devices at once, the others when their lease runs out). Safe apply reverts after 5 minutes unless you keep it.</div>
+      <div class="warnbox small" role="note"><Icon name="alert" size={14} /> High risk: if the DHCP server is behind a port that isn't trusted, devices stop getting addresses (new devices at once, the others when their lease runs out). Safe apply reverts after 5 minutes unless you keep it, but leases last longer: before you keep it, renew a DHCP client (or plug in a new device) and check it gets an address.</div>
       {#if problem}<p class="small bad" role="alert">{problem}</p>{/if}
       <div class="row r">
         {#if g.on}<button class="btn" onclick={turnOff}>Turn off</button>{/if}

@@ -724,7 +724,10 @@ pub fn start(r: &mut dyn Router, id: &str, plan: &Plan) -> Result<(), String> {
         r.run(&arm).map_err(|e| format!("could not arm the automatic revert, nothing was changed: {e} (the scheduler is unavailable in home device-mode)"))?;
     }
     for op in &plan.ops {
-        if let Err(e) = op.run(r) {
+        // a `set` or `remove` on one row by its .id that finds nothing would "succeed" without changing anything:
+        // the row was removed or replaced since the preview, so the change is not what was reviewed
+        let res = op.run(r).and_then(|n| if n == 0 && op.find.as_ref().is_some_and(|(k, _)| *k == ".id") { Err("matched nothing: that row is gone, reload and try again".into()) } else { Ok(n) });
+        if let Err(e) = res {
             let left = undo_now(r, plan);
             let _ = disarm(r, id);
             return Err(format!("{} failed: {e}. Undone{}", op.to_cli(), if left.is_empty() { String::new() } else { format!(" except: {}", left.join("; ")) }));
