@@ -101,6 +101,9 @@ test('speeds and colours', () => {
   assert.equal(speedClass('100Mbps'), 'slow')
   assert.equal(speedClass('1Gbps'), 'gig')
   assert.equal(speedClass('10Gbps'), 'multi')
+  assert.equal(speedClass('100M'), 'slow')
+  assert.equal(speedClass('400G'), 'multi')
+  assert.equal(speedClass(undefined), undefined)
   assert.equal(vlanColour(1), vlanColour(undefined))
   assert.notEqual(vlanColour(10), vlanColour(11))
   assert.equal(vlanColour(10), vlanColour(22)) // palette wraps after 12; the ID is always printed too
@@ -113,12 +116,22 @@ test('speeds and colours', () => {
 })
 
 test('facePorts keys by default-name and marks highlights', () => {
-  const f = facePorts(portInfo(raw), 'vlan', ['uplink'])
+  const f = facePorts(portInfo(raw), 'vlan', ['uplink'], 'ether2')
   assert.deepEqual(Object.keys(f), ['ether1', 'ether2', 'ether3', 'ether4', 'ether5'])
   assert.equal(f.ether3.highlight, true)
-  assert.equal(f.ether3.speed, '2.5G')
-  assert.equal(f.ether2.poe, 'powered-on')
+  assert.equal(f.ether3.speed, '2.5Gbps')
+  assert.equal(f.ether2.poe, true)
+  assert.equal(f.ether5.poe, false)
   assert.equal(f.ether1.vlan, undefined)
+  assert.equal(f.ether1.wan, true)
+  assert.equal(f.ether2.vlan, vlanColour(20))
+  assert.equal(f.ether2.selected, true)
+  assert.match(f.ether2.text, /^Port 2 \(ether2\).*\(V20\), selected$/)
+  assert.match(f.ether3.text, /highlighted/)
+  // the VLAN bar only in the VLAN view; the text alternative is there in every view
+  const l = facePorts(portInfo(raw), 'link')
+  assert.equal(l.ether2.vlan, undefined)
+  assert.equal(l.ether2.text, portLabel(portInfo(raw)[1]))
 })
 
 test('labels and legend', () => {
