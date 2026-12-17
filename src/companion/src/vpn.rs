@@ -129,21 +129,91 @@ fn windows_service(_: &str, _: bool, _: &Path) -> Result<bool, String> {
     Ok(false)
 }
 
-/// Installing and removing a tunnel service needs admin rights, so it runs through an elevation prompt. The only
-/// values put into the PowerShell line are the fixed WireGuard path, the profile path and the tunnel name, each
-/// limited to plain ASCII letters, digits and `\ : . _ - ( )` and spaces, so no quote of any kind (PowerShell also
-/// treats Unicode quotes as quotes) can end a string. The prompt's answer and WireGuard's exit code are checked.
+/// Windows: the first connect installs the tunnel service through one admin prompt, set to start only when asked
+/// and with start/stop rights for this Windows user alone. After that, connect and disconnect are `sc start` and
+/// `sc stop` without a prompt. The service reads the profile from the app's private folder each time it starts, so
+/// a new profile from the same router needs no prompt either.
+///
+/// The only values put into the PowerShell line are the fixed WireGuard path, the profile path, the tunnel name and
+/// the user's SID, each limited to plain ASCII letters, digits and `\ : . _ - ( )` and spaces, so no quote of any kind
+/// (PowerShell also treats Unicode quotes as quotes) can end a string. The prompt's answer and every exit code are
+/// checked.
 #[cfg(windows)]
 fn windows_service(name: &str, up: bool, dir: &Path) -> Result<bool, String> {
-    let exe = wireguard_exe().ok_or("install WireGuard for Windows first")?;
+    let svc = format!("WireGuardTunnel${name}");
+    let installed = run("sc", &["query", &svc]).is_some();
+    if installed {
+        // started or stopped as this user, if the earlier prompt gave the rights; otherwise fall through
+        if run("sc", &[if up { "start" } else { "stop" }, &svc]).is_some() {
+            return Ok(true);
+        }
+        if !up {
+            // stopping without the rights (installed by an older version): one prompt to remove it
+            return elevated(&format!("$p = Start-Process -FilePath '{}' -ArgumentList '/uninstalltunnelservice','{name}' -Verb RunAs -Wait -WindowStyle Hidden -PassThru; exit $p.ExitCode", exe_path()?));
+        }
+    }
+    if !up {
+        return Ok(true);
+    }
+    let exe = exe_path()?;
     let conf = dir.join(format!("{name}.conf"));
-    let (exe, conf) = (exe.to_str().ok_or("bad path")?, conf.to_str().ok_or("bad path")?);
-    if !plain(exe) || !plain(conf) || !plain(name) {
+    let conf = conf.to_str().ok_or("bad path")?;
+    let sid = user_sid().ok_or("couldn't read this Windows user's ID")?;
+    if !plain(conf) || !plain(name) {
         return Err("the user folder's path has characters tikontrol won't pass to an admin prompt; please report this".into());
     }
-    let arg = if up { format!("'/installtunnelservice','\"{conf}\"'") } else { format!("'/uninstalltunnelservice','{name}'") };
-    let cmd = format!("$p = Start-Process -FilePath '{exe}' -ArgumentList {arg} -Verb RunAs -Wait -WindowStyle Hidden -PassThru; exit $p.ExitCode");
-    Ok(run("powershell", &["-NoProfile", "-NonInteractive", "-Command", &cmd]).is_some())
+    // install (or reinstall) the service, make it manual-start, and let this user start, stop and query it:
+    // RP start, WP stop, LC query status, RC read its permissions
+    let reinstall = if installed { format!("& '{exe}' /uninstalltunnelservice '{name}'; Start-Sleep -Seconds 1; ") } else { String::new() };
+    let script = format!(
+        "{reinstall}& '{exe}' /installtunnelservice '{conf}'; if ($LASTEXITCODE -ne 0) {{ exit 1 }}; \
+         $n = 'WireGuardTunnel${name}'; & sc.exe config $n start= demand | Out-Null; \
+         $s = (& sc.exe sdshow $n | Where-Object {{ $_ -like 'D:*' }}); if (-not $s) {{ exit 2 }}; \
+         & sc.exe sdset $n ($s -replace '^D:', 'D:(A;;RPWPLCRC;;;{sid})') | Out-Null; exit $LASTEXITCODE"
+    );
+    // the admin PowerShell gets the script base64-encoded: nothing in it is split or re-quoted on the way
+    elevated(&format!("$p = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','{}' -Verb RunAs -Wait -WindowStyle Hidden -PassThru; exit $p.ExitCode", encoded(&script)))
+}
+
+#[cfg(windows)]
+fn exe_path() -> Result<String, String> {
+    let exe = wireguard_exe().ok_or("install WireGuard for Windows first")?;
+    let exe = exe.to_str().ok_or("bad path")?.to_string();
+    plain(&exe).then_some(exe).ok_or_else(|| "unexpected WireGuard path".into())
+}
+
+/// Runs a PowerShell line (that itself asks for admin rights) and reports whether it ended well.
+#[cfg(windows)]
+fn elevated(cmd: &str) -> Result<bool, String> {
+    Ok(run("powershell", &["-NoProfile", "-NonInteractive", "-Command", cmd]).is_some())
+}
+
+/// PowerShell's `-EncodedCommand`: the script as UTF-16LE, base64.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn encoded(script: &str) -> String {
+    const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut out = String::new();
+    for c in bytes.chunks(3) {
+        let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            out.push(if i <= c.len() { B64[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+/// This user's SID from `whoami /user /fo csv /nh`: `"pc\ann","S-1-5-21-…"`.
+#[cfg(windows)]
+fn user_sid() -> Option<String> {
+    sid_of(&run("whoami", &["/user", "/fo", "csv", "/nh"])?)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn sid_of(out: &str) -> Option<String> {
+    let sid = out.trim().rsplit(',').next()?.trim().trim_matches('"');
+    let ok = sid.starts_with("S-1-") && sid.len() <= 184 && sid[4..].split('-').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    ok.then(|| sid.to_string())
 }
 
 /// Text safe inside a PowerShell single-quoted string.
@@ -172,5 +242,16 @@ mod tests {
         for bad in ["O'Brien", "O\u{2019}Brien", "a\"b", "$(x)", "a`b", "\u{201c}x", "Jos\u{e9}"] {
             assert!(!super::plain(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_windows_user_id_is_digits_only() {
+        assert_eq!(super::sid_of("\"pc\\ann\",\"S-1-5-21-1004336348-1177238915-682003330-1001\"\r\n").as_deref(), Some("S-1-5-21-1004336348-1177238915-682003330-1001"));
+        for bad in ["\"pc\\ann\",\"S-1-5-21-1;x\"", "\"a\",\"S-1-\"", "S-1-5-21-1)(A;;GA;;;WD", ""] {
+            assert!(super::sid_of(bad).is_none(), "{bad}");
+        }
+        // "hi" as UTF-16LE is 68 00 69 00
+        assert_eq!(super::encoded("hi"), "aABpAA==");
+        assert_eq!(super::encoded("a"), "YQA=");
     }
 }

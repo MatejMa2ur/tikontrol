@@ -23,13 +23,15 @@ pub struct App {
     path: String,
     /// The offer's "connect by itself" box, ticked by default (it is visible, so the user decides).
     offer_auto: bool,
+    /// "Copy report" was pressed.
+    copied: bool,
     autostart: bool,
 }
 
 impl App {
     pub fn new(shared: Shared, seen: Arc<Mutex<Seen>>, tx: Sender<Cmd>, tray: TrayHandle, nearby_err: Option<String>) -> Self {
         let url = crate::config::load().tikontrol_url;
-        App { shared, seen, tx, tray, nearby_err, url, path: String::new(), offer_auto: true, autostart: crate::autostart::is_on() }
+        App { shared, seen, tx, tray, nearby_err, url, path: String::new(), offer_auto: true, copied: false, autostart: crate::autostart::is_on() }
     }
 }
 
@@ -103,6 +105,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        crate::worker::shown();
         let st: State = self.shared.lock().map(|s| s.clone()).unwrap_or_default();
         egui::CentralPanel::default().frame(Frame::new().fill(Color32::from_rgb(0xf4, 0xf5, 0xf7)).inner_margin(Margin::same(12))).show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| self.cards(ui, &st));
@@ -236,6 +239,61 @@ impl App {
                 });
             }
         });
-        ui.label(RichText::new("Unofficial personal project, not by MikroTik.").small().color(GREY));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Unofficial personal project, not by MikroTik.").small().color(GREY));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("Copy report").on_hover_text("Copies what this app sees, without addresses or names, to paste into an issue").clicked() {
+                    ui.ctx().copy_text(report(st));
+                    self.copied = true;
+                }
+                if self.copied {
+                    ui.label(RichText::new("Copied").small().color(GREY));
+                }
+            });
+        });
+    }
+}
+
+/// What to paste into an issue: versions and states only. No addresses, MACs, network or tunnel names, URLs or keys,
+/// since issues are public.
+pub fn report(st: &State) -> String {
+    let yn = |b: bool| if b { "yes" } else { "no" };
+    let ms = |m: Option<u128>| m.map_or("no answer".to_string(), |m| format!("{m} ms"));
+    let mut note = st.note.clone();
+    if let Some(t) = &st.cfg.tunnel {
+        note = note.replace(t.as_str(), "<tunnel>");
+    }
+    note.retain(|c| !c.is_control());
+    note.truncate(300);
+    [
+        format!("tikontrol companion {}", env!("CARGO_PKG_VERSION")),
+        format!("system: {} {}", std::env::consts::OS, std::env::consts::ARCH),
+        format!("profile imported: {}", yn(st.cfg.tunnel.is_some())),
+        format!("vpn connected: {}", yn(st.vpn_up)),
+        format!("connect by itself: {}", yn(st.cfg.auto_connect)),
+        format!("home set: {}; at home: {}", yn(st.cfg.home_gateway_mac.is_some()), st.home.map_or("unknown", yn)),
+        format!("router found: {}; delay: {}", yn(st.link.gateway.is_some()), ms(st.router_ms)),
+        format!("wi-fi: {}", yn(st.link.wifi.is_some())),
+        format!("tikontrol set: {}; reachable: {}", yn(!st.cfg.tikontrol_url.is_empty()), ms(st.tikontrol_ms)),
+        format!("last message ({}): {note}", if st.note_ok { "ok" } else { "error" }),
+    ]
+    .join("\n")
+}
+
+#[cfg(test)]
+mod report_tests {
+    #[test]
+    fn the_report_has_no_addresses_or_names() {
+        let mut st = crate::worker::State::default();
+        st.cfg.tunnel = Some("tik-Anns-Laptop".into());
+        st.cfg.tikontrol_url = "https://192.0.2.10/".into();
+        st.cfg.home_gateway_mac = Some("AA:BB:CC:00:11:22".into());
+        st.link.gateway = Some("192.0.2.1".parse().unwrap());
+        st.note = "couldn't connect tik-Anns-Laptop\n".into();
+        let r = super::report(&st);
+        for secret in ["Anns", "192.0.2", "AA:BB", "https"] {
+            assert!(!r.contains(secret), "{secret} in {r}");
+        }
+        assert!(r.contains("couldn't connect <tunnel>") && r.contains("home set: yes"), "{r}");
     }
 }

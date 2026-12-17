@@ -134,16 +134,17 @@ pub fn wifi_macos(out: &str) -> Option<Wifi> {
 }
 
 /// Reads the link with this OS's tools.
-pub fn read() -> Link {
+/// The gateway and its MAC (cheap), and the Wi-Fi only when `wifi` (system_profiler on macOS takes a second or two).
+pub fn read(wifi: bool) -> Link {
     let (gateway, neigh, wifi) = if cfg!(target_os = "linux") {
         let gw = run("ip", &["-4", "route", "show", "default"]).as_deref().and_then(gw_linux);
-        (gw, gw.and_then(|g| run("ip", &["neigh", "show", &g.to_string()])), run("nmcli", &["-t", "-f", "ACTIVE,SSID,FREQ,SIGNAL,RATE", "dev", "wifi", "list", "--rescan", "no"]).as_deref().and_then(wifi_nmcli))
+        (gw, gw.and_then(|g| run("ip", &["neigh", "show", &g.to_string()])), if wifi { run("nmcli", &["-t", "-f", "ACTIVE,SSID,FREQ,SIGNAL,RATE", "dev", "wifi", "list", "--rescan", "no"]).as_deref().and_then(wifi_nmcli) } else { None })
     } else if cfg!(target_os = "macos") {
         let gw = run("route", &["-n", "get", "default"]).as_deref().and_then(gw_macos);
-        (gw, gw.and_then(|g| run("arp", &["-n", &g.to_string()])), run("system_profiler", &["SPAirPortDataType", "-json"]).as_deref().and_then(wifi_macos))
+        (gw, gw.and_then(|g| run("arp", &["-n", &g.to_string()])), if wifi { run("system_profiler", &["SPAirPortDataType", "-json"]).as_deref().and_then(wifi_macos) } else { None })
     } else {
         let gw = run("route", &["print", "-4", "0.0.0.0"]).as_deref().and_then(gw_windows);
-        (gw, gw.and_then(|g| run("arp", &["-a", &g.to_string()])), run("netsh", &["wlan", "show", "interfaces"]).as_deref().and_then(wifi_netsh))
+        (gw, gw.and_then(|g| run("arp", &["-a", &g.to_string()])), if wifi { run("netsh", &["wlan", "show", "interfaces"]).as_deref().and_then(wifi_netsh) } else { None })
     };
     Link { gateway, gateway_mac: gateway.zip(neigh).and_then(|(g, n)| mac_of(&n, g)), wifi }
 }
