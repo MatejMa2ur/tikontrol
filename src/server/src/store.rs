@@ -271,6 +271,8 @@ pub struct State {
     pub sites: Vec<Site>,
     /// sending tikontrol's own admin log to a syslog server / SIEM (siem.rs); off by default
     pub siem: crate::siem::SiemCfg,
+    /// rogue AP background scan per router (site id, "" = the main router), wifiwatch.rs
+    pub rogue: std::collections::BTreeMap<String, crate::wifiwatch::RogueCfg>,
 }
 
 /// An extra router. Its passwords are sealed with labels that include the id, so they can't be swapped between routers.

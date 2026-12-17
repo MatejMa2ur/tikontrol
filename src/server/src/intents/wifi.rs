@@ -26,7 +26,7 @@ impl Pkg {
             Pkg::Wifi => "/interface/wifi",
         }
     }
-    fn acl(self) -> &'static str {
+    pub(crate) fn acl(self) -> &'static str {
         match self {
             Pkg::Wireless => "/interface/wireless/access-list",
             Pkg::Wifi => "/interface/wifi/access-list",
@@ -185,7 +185,7 @@ const KINDS: &[&str] = &["wifi-network", "wifi-radio", "wifi-radio-enabled", "wi
 
 /// Which Wi-Fi package this router runs: the one whose menu lists at least one interface. An empty menu
 /// isn't enough: RouterOS 7.25 has `/interface/wifi` even on a CHR with no radio at all.
-fn detect(r: &mut dyn Router) -> Result<Pkg, String> {
+pub(crate) fn detect(r: &mut dyn Router) -> Result<Pkg, String> {
     for p in [Pkg::Wireless, Pkg::Wifi] {
         if r.run(&Cmd::new(&format!("{}/print", p.path())).proplist(&["name"])).is_ok_and(|rows| !rows.is_empty()) {
             return Ok(p);
@@ -204,7 +204,7 @@ pub fn compile(v: &Value, r: &mut dyn Router) -> Option<Result<Plan, String>> {
 
 // ---------- validation ----------
 
-fn ifname(s: &str) -> Result<String, String> {
+pub(crate) fn ifname(s: &str) -> Result<String, String> {
     let s = ros_name(s)?;
     if s.contains(' ') {
         return Err("invalid interface name".into());
@@ -283,7 +283,7 @@ const BOOL_KEYS: &[&str] = &["hide-ssid", "configuration.hide-ssid", "default-fo
 
 /// `set` (Some) / `unset` (None) for fields of the row named `name`, with the inverse read from the router.
 /// Secret fields are written but never read or restored.
-fn set_fields(r: &mut dyn Router, path: &'static str, name: &str, fields: Vec<(&'static str, Option<String>)>) -> Result<(Vec<Op>, Vec<Op>), String> {
+pub(crate) fn set_fields(r: &mut dyn Router, path: &'static str, name: &str, fields: Vec<(&'static str, Option<String>)>) -> Result<(Vec<Op>, Vec<Op>), String> {
     let keys: Vec<&str> = fields.iter().map(|(k, _)| *k).filter(|k| !SECRET_KEYS.contains(k)).collect();
     let cur: Row = if keys.is_empty() {
         Row::new()
@@ -316,7 +316,7 @@ fn set_fields(r: &mut dyn Router, path: &'static str, name: &str, fields: Vec<(&
 }
 
 /// Re-adds rows that an op is about to remove (no secrets: they are never read).
-fn readd(path: &'static str, keys: &[&'static str], rows: &[Row]) -> Vec<Op> {
+pub(crate) fn readd(path: &'static str, keys: &[&'static str], rows: &[Row]) -> Vec<Op> {
     rows.iter().map(|row| Op::add(path, keys.iter().filter_map(|k| row.get(*k).filter(|v| !v.is_empty()).map(|v| (*k, if BOOL_KEYS.contains(k) { yn(is_true(v)) } else { v.clone() }))).collect())).collect()
 }
 
@@ -1194,7 +1194,7 @@ fn range_keys(pkg: Pkg) -> Vec<&'static str> {
 
 const SCHED_KEYS: [&str; 6] = ["name", "start-time", "interval", "policy", "on-event", "comment"];
 
-fn acl_keys(pkg: Pkg) -> Vec<&'static str> {
+pub(crate) fn acl_keys(pkg: Pkg) -> Vec<&'static str> {
     match pkg {
         Pkg::Wireless => vec!["mac-address", "interface", "authentication", "forwarding", "comment"],
         Pkg::Wifi => vec!["mac-address", "interface", "action", "comment"],

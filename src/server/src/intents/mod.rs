@@ -21,3 +21,4 @@ pub mod users;
 pub mod vpn;
 pub mod webfig;
 pub mod wifi;
+pub mod wifisec;

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { radios, clients, signalQuality, isBackend, hw } from '../lib/data'
-  import { api } from '../lib/backend'
+  import { api, session } from '../lib/backend'
+  import { at, channelChanges, channelOf, moments, parseTrusted, type RadioHistory, type RogueCfg } from '../lib/wifiwatch'
   import { displayName } from '../lib/live.svelte'
   import { review } from '../lib/apply.svelte'
   import Icon from '../lib/Icon.svelte'
@@ -39,6 +40,36 @@
     catch (e) { scan.error = (e as Error).message } finally { scan.busy = false }
   }
 
+
+  // Time Machine (server: GET /history/radios, one point per radio every 10 minutes, 7 days)
+  let th = $state<RadioHistory | null>(null)
+  let pick = $state(-1)
+  if (isBackend) api<RadioHistory>('/history/radios').then((h) => { th = h; pick = moments(h).length - 1 }).catch(() => {})
+  const stops = $derived(moments(th))
+  const when = $derived(stops[pick] ?? 0)
+  const then = $derived(at(th, when))
+  const stamp = (t: number) => new Date(t * 1000).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })
+
+  // Rogue AP watch (server: GET/PUT /wifi/rogue, wifiwatch.rs). Off unless the admin turns the background scan on.
+  type Rogue = { bssid: string; ssid: string; channel: string; signal: string; spoofs: string }
+  let rg = $state<{ config: RogueCfg; last: { t: number; interface: string; count: number; error: string | null } | null; rogues: Rogue[] | null; scanSeconds: number } | null>(null)
+  let rcfg = $state<RogueCfg>({ enabled: false, interface: '', every_min: 60, trusted: [] })
+  let trustedText = $state('')
+  let rmsg = $state({ busy: false, text: '', bad: false })
+  const admin = session.me?.role === 'admin'
+  async function loadRogue() {
+    try { rg = await api('/wifi/rogue'); rcfg = { ...rg!.config }; trustedText = rg!.config.trusted.join('\n') } catch { /* older server: no section data */ }
+  }
+  if (isBackend) loadRogue()
+  const trusted = $derived(parseTrusted(trustedText))
+  async function saveRogue() {
+    rmsg = { busy: true, text: '', bad: false }
+    try {
+      await api('/wifi/rogue', { method: 'PUT', body: { ...rcfg, every_min: +rcfg.every_min, trusted: trusted.ok } })
+      rmsg = { busy: false, text: 'Saved.', bad: false }
+      await loadRogue()
+    } catch (e) { rmsg = { busy: false, text: (e as Error).message, bad: true } }
+  }
 </script>
 
 <div class="grid">
@@ -80,6 +111,52 @@
         <div class="steps">{#each j.steps as s}<span class="step {s.band.startsWith('2') ? 'b2' : 'b5'}" title="{s.iface} at {s.t}">{s.band}<small>{s.iface} · {s.t}</small></span>{/each}</div>
       </div>
     {:else}<div class="muted small">No roaming in the recent log.</div>{/each}
+  </Section>
+
+  <Section title="Time Machine" desc="Each radio's channel, width, transmit power, noise floor and clients, sampled by tikontrol every 10 minutes and kept for up to 7 days." ros="/interface/{hw.wifiPackage === 'wifi' ? 'wifi' : 'wireless'}/monitor [find] once">
+    {#if !isBackend}<p class="muted small">Needs the tikontrol server: the history is recorded while it runs.</p>
+    {:else if !stops.length}<p class="muted small">No history yet: the first point is recorded within 10 minutes of a snapshot.</p>
+    {:else}
+      <label class="slider"><span>Time</span><input type="range" min="0" max={stops.length - 1} step="1" bind:value={pick} aria-valuetext={stamp(when)} /><b>{stamp(when)}</b></label>
+      <table class="small">
+        <thead><tr><th>Radio</th><th>Channel</th><th>Width</th><th>TX power</th><th>Noise floor</th><th>Clients</th></tr></thead>
+        <tbody>
+          {#each Object.entries(then) as [name, p] (name)}
+            <tr><td>{name}</td>
+              {#if p}<td>{channelOf(p.freq) ?? '—'}{p.freq ? ` (${p.freq} MHz)` : ''}</td><td>{p.width ? `${p.width} MHz` : '—'}</td><td>{p.tx != null ? `${p.tx} dBm` : '—'}</td><td>{p.noise != null ? `${p.noise} dBm` : '—'}</td><td>{p.clients ?? '—'}</td>
+              {:else}<td colspan="5" class="muted">No sample at this time</td>{/if}</tr>
+          {/each}
+        </tbody>
+      </table>
+      {@const moves = Object.entries(th?.radios ?? {}).flatMap(([name, pts]) => channelChanges(pts).map((m) => ({ name, ...m }))).sort((a, b) => b.t - a.t).slice(0, 8)}
+      {#if moves.length}
+        <h4 class="sub">Channel changes</h4>
+        <ul class="moves small">{#each moves as m}<li><button class="link" onclick={() => (pick = stops.indexOf(m.t))}>{stamp(m.t)}</button> {m.name}: {m.from} → {m.to}</li>{/each}</ul>
+      {/if}
+    {/if}
+  </Section>
+
+  <Section title="Rogue AP watch" desc="Warns (Alarm Manager) when an unknown access point broadcasts your Wi-Fi name, or uses one of your radios' addresses (spoofed BSSID)." ros="/interface/{hw.wifiPackage === 'wifi' ? 'wifi' : 'wireless'}/scan {rcfg.interface || '<radio>'} duration=5s background=yes">
+    {#if !isBackend}<p class="muted small">Needs the tikontrol server.</p>
+    {:else if rg}
+      <p class="small">tikontrol only learns about other access points from a scan. A scan you run with <i>Scan neighbours</i> counts too. The background scan below asks the radio to keep serving its clients while it listens, but on some radios clients may still notice a short pause, so it is <b>off unless you turn it on</b>. It runs as the writer, so it needs read-write mode with a stored writer.</p>
+      <Field label="Background scan" help="Off: tikontrol never scans on its own"><input type="checkbox" bind:checked={rcfg.enabled} disabled={!admin} aria-label="Background scan on" /></Field>
+      <Field label="Scanning radio"><select bind:value={rcfg.interface} disabled={!admin}><option value="">Choose a radio</option>{#each radios as r (r.name)}<option value={r.name}>{r.name} ({r.band})</option>{/each}</select></Field>
+      <Field label="Every"><select bind:value={rcfg.every_min} disabled={!admin}>{#each [15, 30, 60, 180, 360, 1440] as m}<option value={m}>{m < 60 ? `${m} minutes` : m === 60 ? 'hour' : m === 1440 ? 'day' : `${m / 60} hours`}</option>{/each}</select></Field>
+      <Field label="Your other access points" help="BSSIDs of your own APs that this router doesn't run, one per line: never reported">
+        <textarea rows="2" bind:value={trustedText} disabled={!admin} spellcheck="false" aria-invalid={trusted.bad.length > 0}></textarea>
+        {#if trusted.bad.length}<span class="small bad" role="alert">Not a BSSID: {trusted.bad.join(', ')}</span>{/if}
+      </Field>
+      {#if admin}<div class="row"><button class="btn" disabled={rmsg.busy || trusted.bad.length > 0 || (rcfg.enabled && !rcfg.interface)} onclick={saveRogue}>Save</button></div>{/if}
+      {#if rmsg.text}<p class="small {rmsg.bad ? 'bad' : 'muted'}" role={rmsg.bad ? 'alert' : 'status'}>{rmsg.text}</p>{/if}
+      {#if rg.last}<p class="muted small">Last scan {stamp(rg.last.t)} on {rg.last.interface}: {rg.last.count} access points heard{#if rg.last.error}; the last attempt failed: {rg.last.error}{/if}</p>{/if}
+      {#if rg.rogues?.length}
+        <table class="small">
+          <thead><tr><th>Address</th><th>SSID</th><th>Channel</th><th>Signal</th><th>Why</th></tr></thead>
+          <tbody>{#each rg.rogues as x (x.bssid)}<tr><td class="mono">{x.bssid}</td><td>{x.ssid || '(hidden)'}</td><td>{x.channel}</td><td>{x.signal}</td><td>{x.spoofs ? `Uses ${x.spoofs}'s address` : 'Unknown AP with your SSID'}</td></tr>{/each}</tbody>
+        </table>
+      {:else if rg.rogues}<p class="muted small">No rogue access point in the last scan.</p>{/if}
+    {/if}
   </Section>
 
   <CoverageMap />
@@ -127,5 +204,11 @@
   .bad { color: var(--bad); }
   table { width: 100%; margin-top: 10px; }
   .small { font-size: 12px; }
+  .slider { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .slider input { flex: 1; }
+  .sub { margin: 14px 0 4px; font-size: 13px; }
+  .moves { margin: 0; padding-left: 18px; }
+  .link { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; text-decoration: underline; font: inherit; }
+  textarea { width: 100%; font-family: var(--mono, monospace); }
   @media (max-width: 900px) { .cols { grid-template-columns: minmax(0, 1fr); } }
 </style>

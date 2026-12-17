@@ -28,3 +28,4 @@ pub mod speedtest;
 pub mod store;
 pub mod tools;
 pub mod tlscert;
+pub mod wifiwatch;

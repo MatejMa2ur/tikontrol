@@ -40,6 +40,7 @@
     vpnSession: 'VPN user connected or disconnected (PPP and WireGuard)',
     adminNewAddress: 'Sign-in to tikontrol from a new address',
     stpChange: 'STP topology change: a bridge port took another role (root port moved, backup path took over); clears after 10 quiet minutes',
+    rogueAp: 'Rogue access point: an unknown AP with your Wi-Fi name, or one using your radio\'s address (needs a Wi-Fi scan, Radios → Rogue AP watch)',
   }
   const order = Object.keys(labels)
   const hours = Array.from({ length: 24 }, (_, h) => h)

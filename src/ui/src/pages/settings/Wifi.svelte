@@ -11,6 +11,7 @@
   import { cmr, loadCmr } from '../../lib/cmr.svelte'
   import { nightOptimise, validTime, tuningOf, tuningIntent, tuningValid, validRekey, MIN_RATES, sigRangeOf, sigRangeIntent, SIG_MIN, SIG_MAX, type Tuning } from '../../lib/wifiplus'
   import { wifiDoctor } from '../../lib/wifidoctor'
+  import { eapIfaces, enterpriseIntent, enterpriseProblem, radiusForWifi, type Enterprise } from '../../lib/wifiwatch'
 
   const legacy = hw.wifiPackage !== 'wifi'
   // WiFi Doctor (lib/wifidoctor.ts): config mistakes with a Safe-apply fix where one exists
@@ -163,6 +164,27 @@
     const i: Intent = { kind: 'wifi-access-list', package: pkg, mac, allow: mf.allow, ...(mf.iface ? { interface: mf.iface } : {}) }
     review(`${mf.allow ? 'Allow' : 'Deny'} ${mac} on Wi-Fi`, [`${pkgPath}/access-list/add mac-address=${mac}${mf.iface ? ` interface=${mf.iface}` : ''} ${legacy ? `authentication=${mf.allow ? 'yes' : 'no'} forwarding=${mf.allow ? 'yes' : 'no'}` : `action=${mf.allow ? 'accept' : 'reject'}`} comment=tik:acl:${mac}`], i)
   }
+  // WPA2/WPA3-Enterprise (server: wifi-enterprise / remove-wifi-enterprise in intents/wifisec.rs). The shared secret
+  // goes to the server once, for this change; it is masked in the review and never shown or read back.
+  const onEap = eapIfaces(raw)
+  let ent = $state<Enterprise>({ interfaces: [], radius: '', secret: '', vlan: '' })
+  const entWhy = $derived(enterpriseProblem(raw, ent))
+  const backProfiles: string[] = (raw.secProfiles ?? []).map((p: any) => String(p.name)).filter((n: string) => n !== 'tik-eap')
+  let back = $state({ profile: backProfiles[0] ?? '', security: 'wpa2-wpa3' })
+  function reviewEnterprise() {
+    const i = enterpriseIntent(ent) as Intent, has = radiusForWifi(raw, ent.radius)
+    const set = ent.interfaces.map((f) => legacy ? `/interface/wireless/set [find name="${f}"] security-profile=tik-eap vlan-mode=use-tag${ent.vlan ? ` vlan-id=${+ent.vlan}` : ''}` : `/interface/wifi/set [find name="${f}"] security.authentication-types=wpa2-eap,wpa3-eap${ent.vlan ? ` datapath.vlan-id=${+ent.vlan}` : ''}`)
+    review(`WPA-Enterprise on ${ent.interfaces.join(', ')}`, [
+      ...(has ? [] : [`/radius/add address=${ent.radius.trim()} secret="********" service=wireless comment=tik:radius:${ent.radius.trim()}`]),
+      ...(legacy && !(raw.secProfiles ?? []).some((p: any) => p.name === 'tik-eap') ? ['/interface/wireless/security-profiles/add name=tik-eap mode=dynamic-keys authentication-types=wpa2-eap eap-methods=passthrough comment=tik:eap'] : []),
+      ...set,
+    ], i)
+    ent.secret = ''
+  }
+  function reviewBack() {
+    const i: Intent = legacy ? { kind: 'remove-wifi-enterprise', interfaces: onEap, security_profile: back.profile } : { kind: 'remove-wifi-enterprise', interfaces: onEap, security: back.security }
+    review(`Wi-Fi password instead of Enterprise on ${onEap.join(', ')}`, onEap.map((f) => legacy ? `/interface/wireless/set [find name="${f}"] security-profile=${back.profile}` : `/interface/wifi/set [find name="${f}"] security.authentication-types=${back.security === 'wpa2' ? 'wpa2-psk' : back.security === 'wpa3' ? 'wpa3-psk' : 'wpa2-psk,wpa3-psk'}`), i)
+  }
   const channels = (band: string) => (band.startsWith('2') ? ['auto', '1', '6', '11'] : band.startsWith('6') ? ['auto', '5', '37', '69', '101', '133', '165', '197'] : ['auto', '36', '44', '52', '100', '116', '132', '149'])
 </script>
 
@@ -249,6 +271,26 @@
   {:else}<div class="muted small">No access rules, signal limits or schedules from tikontrol.</div>{/if}
   {#if otherRules}<div class="muted small">{otherRules} more access-list {otherRules === 1 ? 'entry was' : 'entries were'} set up outside tikontrol (left as they are).</div>{/if}
   <div class="muted small">Signal limits and schedules are set in a network's Advanced settings (signal limits also per device on the Clients page).</div>
+</Section>
+
+<Section title="WPA-Enterprise (802.1X)" desc="Each person or device joins with its own login, checked by a RADIUS server, which can also put them on their own VLAN." ros={legacy ? '/radius/print proplist=address,service,disabled; /interface/wireless/print proplist=name,security-profile,vlan-mode,vlan-id; /interface/wireless/security-profiles/print proplist=name,mode,authentication-types' : '/radius/print proplist=address,service,disabled; /interface/wifi/print proplist=name,security.authentication-types,datapath.bridge,datapath.vlan-id'}>
+  {#if W.length}
+    {#if onEap.length}<p class="small">On WPA-Enterprise now: <b>{onEap.join(', ')}</b></p>{/if}
+    <Field label="Interfaces" help="Every client on them must log in again">{#each W as w (w.name)}<label class="chk"><input type="checkbox" checked={ent.interfaces.includes(w.name)} onchange={() => (ent.interfaces = ent.interfaces.includes(w.name) ? ent.interfaces.filter((x) => x !== w.name) : [...ent.interfaces, w.name])} /> {w.name}{w.ssid ? ` (${w.ssid})` : ''}</label>{/each}</Field>
+    <Field label="RADIUS server" help="IPv4 address of the server that checks the logins"><input type="text" bind:value={ent.radius} placeholder="192.0.2.10" autocomplete="off" spellcheck="false" /></Field>
+    <Field label="Shared secret" help={ent.radius && radiusForWifi(raw, ent.radius) ? 'The router already has this server for Wi-Fi: its own secret is kept' : 'Sent to the router once; tikontrol never stores, shows or reads it back'}><input type="password" bind:value={ent.secret} autocomplete="new-password" placeholder="8-64 characters" disabled={!!ent.radius && radiusForWifi(raw, ent.radius)} /></Field>
+    <Field label="Default VLAN" help="For users the RADIUS reply gives no VLAN (empty: the interface's own network)"><input type="text" inputmode="numeric" bind:value={ent.vlan} placeholder="none" /></Field>
+    {#if legacy}<p class="muted small">Legacy wireless supports WPA2-Enterprise only; the VLAN comes from the Mikrotik-Wireless-VLANID attribute.</p>{/if}
+    <p class="small muted" role="status" aria-live="polite">{entWhy}</p>
+    <div class="r"><button class="btn" disabled={!!entWhy} onclick={reviewEnterprise}>Review…</button></div>
+    {#if onEap.length}
+      <Field label="Back to a password" help={legacy ? 'The security profile (with its password) the interfaces use again' : 'The password already stored on the interfaces is used again'}>
+        {#if legacy}<select bind:value={back.profile} aria-label="Security profile">{#each backProfiles as p}<option value={p}>{p}</option>{/each}</select>
+        {:else}<select bind:value={back.security} aria-label="Security"><option value="wpa2">WPA2</option><option value="wpa2-wpa3">WPA2/WPA3</option><option value="wpa3">WPA3</option></select>{/if}
+        <button class="btn small" disabled={legacy && !back.profile} onclick={reviewBack}>Review</button>
+      </Field>
+    {/if}
+  {:else}<Field label="WPA-Enterprise" na="This router reports no Wi-Fi interfaces"><span></span></Field>{/if}
 </Section>
 
 {#if edit}

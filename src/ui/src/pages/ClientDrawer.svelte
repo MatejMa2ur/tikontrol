@@ -1,7 +1,7 @@
 <script lang="ts">
   import { keep, kept } from '../lib/keep'
   import { untrack, onMount } from 'svelte'
-  import { subtitle, signalQuality, bps, bytes, dur, events, clients, isBackend, whyBand, raw, ports, type Client } from '../lib/data'
+  import { subtitle, signalQuality, bps, bytes, dur, events, clients, isBackend, whyBand, raw, ports, hw, type Client } from '../lib/data'
   import PortMap from '../lib/PortMap.svelte'
   import type { Intent } from '../lib/apply.svelte'
   import { api, session } from '../lib/backend'
@@ -12,6 +12,7 @@
   import { trafficDraft } from './settings/Security.svelte'
   import { heardFrom, identity, loadDiscovery, saidBy, SOURCES } from '../lib/discovery.svelte'
   import { moveDevice, moveTargets } from '../lib/iot'
+  import { apLockOf, lockTargets } from '../lib/wifiwatch'
   import Icon from '../lib/Icon.svelte'
   import Ros from '../lib/Ros.svelte'
   import Field from '../lib/ui/Field.svelte'
@@ -68,6 +69,20 @@
   const acl = (tag: string) => (raw.accessList ?? []).find((a: any) => a.comment === `tik:${tag}:${c.mac.toUpperCase()}`)
   const vlanNow = $derived(acl('vlan')?.['vlan-id'] as number | undefined)
   const ppskNow = $derived(!!acl('ppsk'))
+  // AP lock (server: wifi-ap-lock / remove-wifi-ap-lock, tik:aplock:<MAC>): accepted on one interface, rejected on the rest
+  const lockedTo = $derived(apLockOf(raw, c.mac))
+  const targets = lockTargets(raw)
+  let lockTo = $state(untrack(() => apLockOf(raw, c.mac) ?? c.port ?? ''))
+  const wpath = () => (hw.wifiPackage === 'wifi' ? '/interface/wifi' : '/interface/wireless')
+  function reviewLock() {
+    const mac = c.mac.toUpperCase(), tag = `tik:aplock:${mac}`, legacy = wpath() === '/interface/wireless'
+    const verdict = (ok: boolean) => (legacy ? `authentication=${ok ? 'yes' : 'no'} forwarding=${ok ? 'yes' : 'no'}` : `action=${ok ? 'accept' : 'reject'}`)
+    review(`Lock ${displayName(c)} to ${lockTo}`, [
+      `${wpath()}/access-list/remove [find comment="${tag}"]`,
+      `${wpath()}/access-list/add mac-address=${mac} interface=${lockTo} ${verdict(true)} comment=${tag}`,
+      `${wpath()}/access-list/add mac-address=${mac} ${verdict(false)} comment=${tag}`,
+    ], { kind: 'wifi-ap-lock', mac: c.mac, interface: lockTo })
+  }
   // Block and Pause each add a forward drop rule tagged tik:block:<MAC> / tik:pause:<MAC> (src/server/src/apply.rs)
   const ruled = (kind: 'block' | 'pause') => (raw.filter ?? []).some((r: any) => r.comment === `tik:${kind}:${c.mac.toUpperCase()}`)
   const blocked = $derived(ruled('block'))
@@ -426,6 +441,13 @@
         <input type="password" bind:value={psk} autocomplete="new-password" placeholder="8-63 characters" />
         <button class="btn" disabled={psk.length < 8} onclick={() => { review(`Own Wi-Fi password for ${displayName(c)}`, [`# wifi-private-psk ${c.mac} (password not shown)`], { kind: 'wifi-private-psk', mac: c.mac, passphrase: psk }); psk = '' }}>Set</button>
         {#if ppskNow}<button class="btn ghost" onclick={() => review(`Remove own Wi-Fi password for ${displayName(c)}`, [`# remove-wifi-private-psk ${c.mac}`], { kind: 'remove-wifi-private-psk', mac: c.mac })}>Remove</button>{/if}</Field>
+      <Field label="Lock to access point" help={lockedTo ? `Locked: joins ${lockedTo} only, refused everywhere else` : 'Only this Wi-Fi interface accepts the device; every other radio, band and virtual AP of the router refuses it'}>
+        {#if targets.length}
+          <select aria-label="Access point to lock {displayName(c)} to" bind:value={lockTo}><option value="">Choose an interface</option>{#each targets as t (t.name)}<option value={t.name}>{t.name}{t.ssid ? ` · ${t.ssid}` : ''}{t.band ? ` (${t.band})` : ''}</option>{/each}</select>
+          <button class="btn" disabled={!lockTo || lockTo === lockedTo} onclick={reviewLock}>Lock</button>
+          {#if lockedTo}<button class="btn ghost" onclick={() => review(`Unlock ${displayName(c)} from ${lockedTo}`, [`${wpath()}/access-list/remove [find comment="tik:aplock:${c.mac.toUpperCase()}"]`], { kind: 'remove-wifi-ap-lock', mac: c.mac })}>Unlock</button>{/if}
+        {:else}<p class="small muted">This router has no Wi-Fi access point interface.</p>{/if}
+      </Field>
     {/if}
     <Field label="Speed limit" help="Download/upload, e.g. 20M/5M"><input type="text" bind:value={s.limit} placeholder="Unlimited" />
       <button class="btn" disabled={!s.limit} onclick={() => { const i = limitIntent(); review(`Limit ${displayName(c)}`, [`/queue/simple/add name=tik-limit-${c.mac.replaceAll(':', '')} target=${c.ip}/32 max-limit=${i.up}/${i.down} comment=tik:limit:${c.mac}`], i) }}>Apply limit</button>
