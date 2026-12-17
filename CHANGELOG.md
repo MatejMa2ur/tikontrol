@@ -37,18 +37,20 @@ still waiting for a test on real hardware.
   on or off through Safe apply (`dhcp-alert`, Medium, valid server = the router's own MAC on that interface, exact
   undo). Turning it off is refused over MCP.
 - **Internet › SLA probes.** Per WAN, a ping or TCP-connect check toward a target with an interval and loss/latency
-  thresholds (`/tool/netwatch`, tagged `tik:probe:<wan>:<host>`), optionally pinned to that WAN by a /32 route; the
-  page shows each probe's status, loss and latency. They measure only: no scripts, and failover still switches on
+  thresholds (`/tool/netwatch`, tagged `tik:probe:<wan>:<host>`), optionally pinned to that WAN by a /32 route with a
+  blackhole fallback (public targets only); the page shows each probe's status, loss and latency. They measure only: no scripts, and failover still switches on
   check-gateway. Not yet checked on real hardware.
 - **Internet › Load-balancing weights** (High risk). New connections are shared over 2-4 WANs by weight with
   per-connection-classifier mangle rules, connection and routing marks and a routing table per WAN; every
   connection between a device and a server stays on one WAN, and a connection that came in on a WAN answers through
-  it. Refused when other mangle rules already mark connections or routing. Not yet checked on real hardware.
+  it. Refused when other mangle rules already mark connections or routing. IPv4 only. Like failover, pinned probes and
+  load balancing can't be proposed by an assistant over MCP. Not yet checked on real hardware.
 - **Clients: Forget and identify again.** An admin can drop the saved DHCP fingerprints and what devices said about
   themselves for one client (client panel) or for all (Settings › System), so identification starts over
   (`POST /api/v1/discovery/forget`, recorded as an Admin event). Icon choices stay.
 - **Clients: tikontrol shows itself as one client,** "tikontrol (this app)": its container and an old fixed lease on
-  the same address are one entry, with the other MACs listed as "also seen as".
+  the same address are one entry, with the other MACs listed as "also seen as". Run on a device of its own,
+  that device keeps its name.
 - **Hotspot › Guest portal: walled garden.** Hosts (`example.net` or `*.example.net`), public networks (never LAN, CGNAT or the router's own addresses) and address lists
   guests reach before they log in, each added and removed through Safe apply with an exact undo. Entries made by
   hand are listed but left alone. Web UI only: an assistant over MCP can't propose them. Not yet checked on real hardware.

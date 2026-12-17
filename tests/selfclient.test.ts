@@ -21,10 +21,19 @@ test('the container and an old fixed lease on the same address become one entry'
   assert.equal(r.clients[0].name, 'Device 00:01', 'other clients unchanged')
 })
 
-test('one entry only: renamed, no aliases', () => {
-  const r = mergeSelf([c('02:00:00:00:00:BB', '192.0.2.5')], [], '192.0.2.5')
+test('the container alone: renamed, no aliases', () => {
+  const r = mergeSelf([c('02:00:00:00:00:BB', '192.0.2.5', { port: 'veth1' })], [], '192.0.2.5')
   assert.equal(r.clients[0].name, SELF_NAME)
   assert.equal(r.clients[0].aliases, undefined)
+})
+
+test('tikontrol on a device of its own (no veth entry): that device keeps its name, nothing merged', () => {
+  const clients = [c('02:00:00:00:00:BB', '192.0.2.5', { port: 'ether3', name: 'Pi in the cupboard' }), c('02:00:00:00:00:AA', '192.0.2.5', { online: false })]
+  const offline = [{ mac: '02:00:00:00:00:CC', ip: '192.0.2.5', seen: 'never' }]
+  const r = mergeSelf(clients, offline, '192.0.2.5')
+  assert.equal(r.clients, clients)
+  assert.equal(r.offline, offline)
+  assert.equal(r.clients[0].name, 'Pi in the cupboard')
 })
 
 test('nothing changes without an address, a match, or with only an old lease (tikontrol behind NAT)', () => {
