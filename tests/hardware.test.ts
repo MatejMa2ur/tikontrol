@@ -86,6 +86,9 @@ test('draws each known model with its own ports, and a generic box otherwise', (
   assert.deepEqual([ac2.known, ac2.ports, ac2.usb, ac2.sd, ac2.poeIn, ac2.speed], [true, 5, ['A'], false, true, '1G'])
   const be3 = faceOf(detectHardware(normalizeWifi(simulateBe3(sample))))
   assert.deepEqual([be3.known, be3.ports, be3.usb, be3.sd, be3.speed], [true, 5, ['C', 'A', 'A'], true, '2.5G'])
-  const other = faceOf({ model: 'CCR2004-16G-2S+', ports: 16 })
-  assert.deepEqual([other.known, other.ports, other.usb, other.poeIn], [false, 16, [], false])
+  const ccr = faceOf({ model: 'CCR2004-16G-2S+', ports: 18 })
+  assert.deepEqual([ccr.known, ccr.ports, ccr.form, ccr.console, ccr.groups?.map((g) => `${g.count}${g.kind}/${g.rows}`)], [true, 18, 'rack', true, ['16ether/2', '2sfp+/1']])
+  const other = faceOf({ model: 'XYZ-FUTURE-1', ports: 7 })
+  assert.deepEqual([other.known, other.ports, other.usb, other.poeIn, other.groups, other.form], [false, 7, [], false, undefined, 'desk'])
+  assert.equal(faceOf({ ports: 3 }).known, false) // CHR and x86 report no routerboard model
 })
