@@ -21,6 +21,9 @@ still waiting for a test on real hardware.
   router and blocks DNS over TLS and well-known DNS-over-HTTPS resolvers for devices on the LAN list (IPv4). A LAN
   DNS server the router itself uses (Pi-hole, AdGuard Home) and resolvers that DHCP hands out keep working; it is
   refused when another NAT rule already handles DNS. An assistant (MCP) can't propose turning either off.
+- **Networks:** internet on or off for any existing network; DHCP conflict detection; a DHCP relay to a server
+  elsewhere for networks this router doesn't serve; VLAN-only networks (no router address, the router only carries
+  the VLAN between ports); and the router as NTP server for devices, handed out over DHCP.
 - Profiles from Connect a device carry tikontrol's address as a comment, so the companion needs no typing.
 
 ## [0.1.0] - 2026-12-16

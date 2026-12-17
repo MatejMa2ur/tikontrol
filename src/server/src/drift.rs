@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 /// Snapshot keys that are configuration (not state like leases, ARP or logs).
 const MENUS: &[&str] = &[
-    "addresses", "adlist", "bonds", "bridgeFilter", "bridgePorts", "bridgeVlans", "bridges", "bthUsers", "dhcpNetworks", "dhcpOptions", "dhcpServers", "discovery", "dnsCfg", "dnsStatic", "filter", "hotspot", "ipv6DhcpServers", "kidControl", "listMembers",
-    "loggingRules", "nat", "ntp", "ovpn", "pools", "queues", "radius", "routes", "routingRules", "routingTables", "scheduler", "services", "snmp", "sshKeys", "trafficFlow", "upnp", "userGroups", "users",
+    "addresses", "adlist", "bonds", "bridgeFilter", "bridgePorts", "bridgeVlans", "bridges", "bthUsers", "dhcpNetworks", "dhcpOptions", "dhcpRelays", "dhcpServers", "discovery", "dnsCfg", "dnsStatic", "filter", "hotspot", "ipv6DhcpServers", "kidControl", "listMembers",
+    "loggingRules", "nat", "ntp", "ntpServer", "ovpn", "pools", "queues", "radius", "routes", "routingRules", "routingTables", "scheduler", "services", "snmp", "sshKeys", "trafficFlow", "upnp", "userGroups", "users",
     "vlans", "wgPeers", "wifi", "wifiNew", "wireguard",
 ];
 /// Fields that change without anyone changing the configuration.
