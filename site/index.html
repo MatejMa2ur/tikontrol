@@ -15,7 +15,7 @@
 <div class="page">
     <header class="hero">
         <div class="bar">
-            <a class="brand" href="index.html">tik<span>ontrol</span></a>
+            <a class="brand" href="index.html">tikontrol</a>
             <nav aria-label="Main">
                 <ul>
                     <li><a href="index.html" aria-current="page">Home</a></li>
@@ -30,9 +30,9 @@
 
         <div class="hero-body">
             <div class="hero-copy">
-                <p class="kicker">Personal, non-commercial · early development</p>
-                <h1 class="display">A web UI for your <span>MikroTik router.</span></h1>
-                <p class="hero-lead">tikontrol is a self-hosted web interface for RouterOS: dashboard, clients, ports,
+                <p class="kicker">Personal project, early development</p>
+                <h1 class="display">tikontrol</h1>
+                <p class="hero-lead">A self-hosted web UI for MikroTik RouterOS: dashboard, clients, ports,
                     Wi-Fi, networks, VPN and more. It is read-only by default, and every change it makes can undo
                     itself.</p>
                 <div class="actions">
@@ -54,10 +54,9 @@
         <section class="block" aria-labelledby="why">
             <div class="inner narrow">
                 <p class="label">What it is</p>
-                <h2 class="statement" id="why">Your router stays in charge. tikontrol just makes it easier to see and
-                    change.</h2>
-                <p class="lead">tikontrol talks to RouterOS over the encrypted API with its own least-privilege user.
-                    RouterOS remains the source of truth, so WinBox and WebFig keep working next to it. No cloud, no
+                <h2 class="statement" id="why">RouterOS stays the source of truth.</h2>
+                <p class="lead">tikontrol talks to RouterOS over the encrypted API with its own least-privilege user, and WinBox and WebFig keep
+                    working next to it. No cloud, no
                     account, no outbound calls.</p>
             </div>
         </section>
@@ -71,7 +70,7 @@
                         <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><g class="icon"><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 16.5h.01M11 16.5h.01M8 9a6 6 0 0 1 8 0M10.5 11.5a2.5 2.5 0 0 1 3 0"/></g></svg>
                         <h3>On your router</h3>
                         <p>One paste in the router terminal installs tikontrol as a RouterOS App (container) on a USB
-                            stick or microSD card. RouterOS 7.22 or later.</p>
+                            stick or microSD card. RouterOS 7.22 or later (7.26 on 32-bit ARM).</p>
                     </article>
                     <article class="product">
                         <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><g class="icon"><rect x="4" y="3" width="16" height="7" rx="2"/><rect x="4" y="14" width="16" height="7" rx="2"/><path d="M8 6.5h.01M8 17.5h.01"/></g></svg>
@@ -158,7 +157,8 @@
             </section>
         </div>
 
-        <section class="block" aria-label="Facts">
+        <section class="block" aria-labelledby="facts-title">
+            <h2 class="visually-hidden" id="facts-title">Facts</h2>
             <div class="inner facts">
                 <div class="fact">
                     <h3>Small</h3>
@@ -178,10 +178,8 @@
 
         <section class="join" aria-labelledby="try-title">
             <div class="join-card">
-                <p class="label">Try it</p>
-                <h2 class="join-title" id="try-title">See it without a router</h2>
-                <p class="join-text">The UI runs on fictional sample data in development mode, so you can look around
-                    before installing anything.</p>
+                                <h2 class="join-title" id="try-title">Run the UI on sample data</h2>
+                <p class="join-text">In development mode the UI runs on fictional sample data, without a router.</p>
                 <a class="button button--dark" href="tikontrol.html#install">Install guide
                     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
                 </a>
@@ -197,7 +195,7 @@
     <footer class="footer">
         <div class="footer-top">
             <div>
-                <a class="brand" href="index.html">tik<span>ontrol</span></a>
+                <a class="brand" href="index.html">tikontrol</a>
                 <p class="footer-claim">A personal web UI for MikroTik RouterOS, read-only by default.</p>
             </div>
             <nav aria-labelledby="f-site">
@@ -213,6 +211,7 @@
                 <a href="https://github.com/MatejMa2ur/tikontrol/tree/master/docs">Documentation</a>
                 <a href="https://github.com/MatejMa2ur/tikontrol/blob/master/docs/FEATURES.md">Progress</a>
                 <a href="https://github.com/MatejMa2ur/tikontrol/issues">Issues</a>
+                <a href="https://github.com/MatejMa2ur/tikontrol/security/advisories/new">Report a vulnerability</a>
             </nav>
         </div>
         <div class="footer-bottom">

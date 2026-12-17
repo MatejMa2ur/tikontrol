@@ -117,6 +117,18 @@ pre {
     font-size: 0.9em;
 }
 
+.visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+}
+
 .skip {
     position: absolute;
     left: 1rem;
@@ -217,10 +229,6 @@ main {
     letter-spacing: -0.01em;
     color: var(--on-ink);
     text-decoration: none;
-}
-
-.brand span {
-    color: var(--glow);
 }
 
 .bar nav {
@@ -462,6 +470,7 @@ main {
 .label {
     margin: 0 0 0.75rem;
     font-size: var(--fs-sm);
+    line-height: 1.55;
     font-weight: 600;
     color: var(--muted);
 }
