@@ -331,6 +331,10 @@ fn rekey(s: &str) -> Result<String, String> {
 /// 802.11a/g OFDM rates; the 802.11b rates (1, 2, 5.5 and 11 Mbps) go when the minimum is 6 or more.
 const AG_RATES: [u8; 8] = [6, 9, 12, 18, 24, 36, 48, 54];
 const RATE_KEYS: [&str; 4] = ["basic-rates-b", "supported-rates-b", "basic-rates-a/g", "supported-rates-a/g"];
+const B_RATES: &str = "1Mbps,2Mbps,5.5Mbps,11Mbps";
+fn ag_from(min: u8) -> String {
+    AG_RATES.iter().filter(|r| **r >= min).map(|r| format!("{r}Mbps")).collect::<Vec<_>>().join(",")
+}
 
 const PASS_WARNING: &str = "High risk: every client on this network disconnects and must join with the new password, including this browser if it uses this Wi-Fi. The old password can't be restored automatically: tikontrol never reads Wi-Fi passwords, so an automatic revert restores the other settings only and the new password stays.";
 const SCHED: &str = "/system/scheduler";
@@ -793,6 +797,7 @@ fn build(w: W, r: &mut dyn Router) -> Result<Plan, String> {
             }
             let (mut ops, mut undo) = (vec![], vec![]);
             let mut warnings = vec!["Clients on these interfaces reconnect.".to_string()];
+            let mut shared = false;
             for i in &ifs {
                 let mut f: Vec<(&'static str, Option<String>)> = vec![];
                 if let Some(on) = multicast_unicast {
@@ -812,13 +817,24 @@ fn build(w: W, r: &mut dyn Router) -> Result<Plan, String> {
                         f.push(("security.group-key-update", Some(k.clone())));
                     }
                 }
-                match min_rate {
-                    Some(1) => f.extend(RATE_KEYS.iter().map(|k| (*k, None))),
-                    Some(m) => {
-                        let ag: Vec<String> = AG_RATES.iter().filter(|r| **r >= m).map(|r| format!("{r}Mbps")).collect();
-                        f.extend([("basic-rates-b", Some(String::new())), ("supported-rates-b", Some(String::new())), ("basic-rates-a/g", Some(format!("{m}Mbps"))), ("supported-rates-a/g", Some(ag.join(",")))]);
+                if let Some(m) = min_rate {
+                    // the rates only count with rate-set=configured; "all rates" puts RouterOS's defaults back
+                    let mut keys = vec!["rate-set", "band"];
+                    keys.extend(RATE_KEYS);
+                    let rows = r.run(&Cmd::new("/interface/wireless/print").proplist(&keys).query("name", i))?;
+                    let cur = rows.first().ok_or_else(|| format!("no Wi-Fi interface {i}"))?;
+                    if m > 1 && cur.get("band").is_some_and(|b| b == "2ghz-b") {
+                        return Err(format!("{i} runs 802.11b only: a minimum rate of {m} Mbps would leave it no rate"));
                     }
-                    None => {}
+                    let want: Vec<(&'static str, String)> = if m == 1 {
+                        vec![("rate-set", "default".into()), ("basic-rates-b", "1Mbps".into()), ("supported-rates-b", B_RATES.into()), ("basic-rates-a/g", "6Mbps".into()), ("supported-rates-a/g", ag_from(6))]
+                    } else {
+                        vec![("rate-set", "configured".into()), ("basic-rates-b", String::new()), ("supported-rates-b", String::new()), ("basic-rates-a/g", format!("{m}Mbps")), ("supported-rates-a/g", ag_from(m))]
+                    };
+                    // an empty rate list is a value here, not "unset": the undo writes it back as ""
+                    let back: Vec<(&'static str, String)> = want.iter().map(|(k, _)| (*k, cur.get(*k).cloned().unwrap_or_else(|| if *k == "rate-set" { "default".into() } else { String::new() }))).collect();
+                    ops.push(Op::on(pkg.path(), "set", "name", i, want));
+                    undo.insert(0, Op::on(pkg.path(), "set", "name", i, back));
                 }
                 if !f.is_empty() {
                     let (o, u) = set_fields(r, pkg.path(), i, f)?;
@@ -828,16 +844,22 @@ fn build(w: W, r: &mut dyn Router) -> Result<Plan, String> {
             }
             if pkg == Pkg::Wireless && (pmf.is_some() || rekey.is_some()) {
                 // legacy: PMF and the group key live in the interface's security profile
+                let all = r.run(&Cmd::new("/interface/wireless/print").proplist(&["name", "security-profile"]))?;
+                let profile_of = |i: &str| all.iter().find(|x| x.get("name").is_some_and(|n| n == i)).and_then(|x| x.get("security-profile")).cloned();
                 let mut profiles: Vec<String> = vec![];
                 for i in &ifs {
-                    let rows = r.run(&Cmd::new("/interface/wireless/print").proplist(&["security-profile"]).query("name", i))?;
-                    let p = rows.first().and_then(|x| x.get("security-profile")).cloned().ok_or_else(|| format!("no Wi-Fi interface {i}"))?;
+                    let p = profile_of(i).ok_or_else(|| format!("no Wi-Fi interface {i}"))?;
                     if !profiles.contains(&p) {
                         profiles.push(p);
                     }
                 }
                 for p in &profiles {
                     let p = ifname(p)?;
+                    let others: Vec<String> = all.iter().filter(|x| x.get("security-profile") == Some(&p)).filter_map(|x| x.get("name").cloned()).filter(|n| !ifs.contains(n)).collect();
+                    if !others.is_empty() {
+                        shared = true;
+                        warnings.push(format!("The security profile \"{p}\" is shared: PMF and the rekey interval also change on {}, and its clients reconnect too.", others.join(", ")));
+                    }
                     let mut f: Vec<(&'static str, Option<String>)> = vec![];
                     if let Some(m) = &pmf {
                         f.push(("management-protection", Some(m.clone())));
@@ -848,9 +870,6 @@ fn build(w: W, r: &mut dyn Router) -> Result<Plan, String> {
                     let (o, u) = set_fields(r, "/interface/wireless/security-profiles", &p, f)?;
                     ops.extend(o);
                     undo.splice(0..0, u);
-                    if p == "default" {
-                        warnings.push("The security profile \"default\" may be shared with other interfaces: they change too.".into());
-                    }
                 }
             }
             match pmf.as_deref() {
@@ -868,7 +887,9 @@ fn build(w: W, r: &mut dyn Router) -> Result<Plan, String> {
                 warnings.push("Old 802.11b-only devices can no longer join, and devices at the edge of coverage drop sooner and roam to a closer access point.".into());
             }
             let title = format!("Wi-Fi tuning on {}", ifs.join(", "));
-            let mut p = plan(title, Risk::Medium, ops, undo);
+            // PMF required or off can lock devices out, this browser included
+            let risk = if shared || matches!(pmf.as_deref(), Some("required" | "disabled")) { Risk::High } else { Risk::Medium };
+            let mut p = plan(title, risk, ops, undo);
             p.warnings.extend(warnings);
             Ok(p)
         }
@@ -1214,6 +1235,7 @@ mod tests {
             r#"/interface/wifi/unset [find name="wifi1"] value-name=security.group-key-update"#,
         ]);
         assert!(p.warnings.iter().any(|w| w.contains("802.11w")));
+        assert_eq!(p.risk, Risk::High);
         let bad = |v: Value, f: &mut Fake| go(v, f).unwrap_err();
         assert!(bad(json!({"kind": "wifi-tuning", "package": "wifi", "interfaces": ["wifi1"], "min_rate": 6}), &mut f).contains("legacy"));
         assert!(bad(json!({"kind": "wifi-tuning", "package": "wifi", "interfaces": ["wifi1"], "pmf": "maybe"}), &mut f).contains("PMF"));
@@ -1227,20 +1249,33 @@ mod tests {
     #[test]
     fn tuning_on_legacy_uses_the_security_profile_and_rates() {
         let mut f = legacy();
-        f.answers.insert("/interface/wireless/print".into(), Ok(vec![row(&[("name", "wlan1"), ("security-profile", "home"), ("multicast-helper", "default"), ("basic-rates-a/g", "6Mbps"), ("supported-rates-a/g", "6Mbps,9Mbps,12Mbps,18Mbps,24Mbps,36Mbps,48Mbps,54Mbps"), ("basic-rates-b", "1Mbps"), ("supported-rates-b", "1Mbps,2Mbps,5.5Mbps,11Mbps")])]));
+        f.answers.insert("/interface/wireless/print".into(), Ok(vec![
+            row(&[("name", "wlan1"), ("band", "2ghz-b/g/n"), ("security-profile", "home"), ("multicast-helper", "default"), ("rate-set", "default"), ("basic-rates-a/g", "6Mbps"), ("supported-rates-a/g", "6Mbps,9Mbps,12Mbps,18Mbps,24Mbps,36Mbps,48Mbps,54Mbps"), ("basic-rates-b", "1Mbps"), ("supported-rates-b", "1Mbps,2Mbps,5.5Mbps,11Mbps")]),
+            row(&[("name", "wlan-guest"), ("security-profile", "home")]),
+        ]));
         f.answers.insert("/interface/wireless/security-profiles/print".into(), Ok(vec![row(&[("name", "home"), ("management-protection", "disabled"), ("group-key-update", "5m")])]));
         let p = go(json!({"kind": "wifi-tuning", "interfaces": ["wlan1"], "pmf": "allowed", "group_rekey": "1h", "multicast_unicast": true, "min_rate": 12}), &mut f).unwrap();
         assert_eq!(p.cli(), [
-            r#"/interface/wireless/set [find name="wlan1"] multicast-helper=full basic-rates-b="" supported-rates-b="" basic-rates-a/g=12Mbps supported-rates-a/g=12Mbps,18Mbps,24Mbps,36Mbps,48Mbps,54Mbps"#,
+            r#"/interface/wireless/set [find name="wlan1"] rate-set=configured basic-rates-b="" supported-rates-b="" basic-rates-a/g=12Mbps supported-rates-a/g=12Mbps,18Mbps,24Mbps,36Mbps,48Mbps,54Mbps"#,
+            r#"/interface/wireless/set [find name="wlan1"] multicast-helper=full"#,
             r#"/interface/wireless/security-profiles/set [find name="home"] management-protection=allowed group-key-update=1h"#,
         ]);
         assert_eq!(p.undo_cli(), [
             r#"/interface/wireless/security-profiles/set [find name="home"] management-protection=disabled group-key-update=5m"#,
-            r#"/interface/wireless/set [find name="wlan1"] multicast-helper=default basic-rates-b=1Mbps supported-rates-b=1Mbps,2Mbps,5.5Mbps,11Mbps basic-rates-a/g=6Mbps supported-rates-a/g=6Mbps,9Mbps,12Mbps,18Mbps,24Mbps,36Mbps,48Mbps,54Mbps"#,
+            r#"/interface/wireless/set [find name="wlan1"] multicast-helper=default"#,
+            r#"/interface/wireless/set [find name="wlan1"] rate-set=default basic-rates-b=1Mbps supported-rates-b=1Mbps,2Mbps,5.5Mbps,11Mbps basic-rates-a/g=6Mbps supported-rates-a/g=6Mbps,9Mbps,12Mbps,18Mbps,24Mbps,36Mbps,48Mbps,54Mbps"#,
         ]);
+        // the guest SSID shares the profile: it is named, and the plan is high risk
+        assert!(p.warnings.iter().any(|w| w.contains("wlan-guest")));
+        assert_eq!(p.risk, Risk::High);
+        // back to all rates, from a radio whose b rates are empty: the undo writes the empty lists back
+        f.answers.insert("/interface/wireless/print".into(), Ok(vec![row(&[("name", "wlan1"), ("band", "2ghz-g/n"), ("rate-set", "configured"), ("basic-rates-a/g", "12Mbps"), ("supported-rates-a/g", "12Mbps,54Mbps"), ("basic-rates-b", ""), ("supported-rates-b", "")])]));
         let p = go(json!({"kind": "wifi-tuning", "interfaces": ["wlan1"], "min_rate": 1}), &mut f).unwrap();
-        assert_eq!(p.cli().len(), 4);
-        assert!(p.cli()[0].contains("unset") && p.cli()[0].contains("basic-rates-b"));
+        assert_eq!(p.cli(), [r#"/interface/wireless/set [find name="wlan1"] rate-set=default basic-rates-b=1Mbps supported-rates-b=1Mbps,2Mbps,5.5Mbps,11Mbps basic-rates-a/g=6Mbps supported-rates-a/g=6Mbps,9Mbps,12Mbps,18Mbps,24Mbps,36Mbps,48Mbps,54Mbps"#]);
+        assert_eq!(p.undo_cli(), [r#"/interface/wireless/set [find name="wlan1"] rate-set=configured basic-rates-b="" supported-rates-b="" basic-rates-a/g=12Mbps supported-rates-a/g=12Mbps,54Mbps"#]);
+        assert_eq!(p.risk, Risk::Medium);
+        f.answers.insert("/interface/wireless/print".into(), Ok(vec![row(&[("name", "wlan1"), ("band", "2ghz-b")])]));
+        assert!(go(json!({"kind": "wifi-tuning", "interfaces": ["wlan1"], "min_rate": 6}), &mut f).unwrap_err().contains("802.11b only"));
         assert!(go(json!({"kind": "wifi-tuning", "interfaces": ["wlan1"], "dtim": 2}), &mut f).unwrap_err().contains("new wifi package"));
         assert!(go(json!({"kind": "wifi-tuning", "interfaces": ["wlan1"], "min_rate": 5}), &mut f).unwrap_err().contains("minimum rate"));
     }

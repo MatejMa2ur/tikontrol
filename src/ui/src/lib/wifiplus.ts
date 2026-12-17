@@ -52,12 +52,15 @@ export function tuningOf(raw: any, legacy: boolean, iface: string): Tuning {
     const sp = list(raw?.secProfiles).find((x) => x?.name === w['security-profile']) ?? {}
     const b = list(w['supported-rates-b'])
     const ag = parseInt(String(list(w['basic-rates-a/g'])[0] ?? ''), 10)
-    return { pmf: String(sp['management-protection'] || 'disabled'), dtim: 1, rekey: String(sp['group-key-update'] || '5m'), mcast: w['multicast-helper'] === 'full', minRate: w['supported-rates-b'] !== undefined && !b.length && (MIN_RATES as readonly number[]).includes(ag) ? ag : 1 }
+    return { pmf: String(sp['management-protection'] || 'disabled'), dtim: 1, rekey: String(sp['group-key-update'] || '5m'), mcast: w['multicast-helper'] === 'full', minRate: w['rate-set'] === 'configured' && !b.length && (MIN_RATES as readonly number[]).includes(ag) ? ag : 1 }
   }
   const w = list(raw?.wifiNew).find((x) => x?.name === iface) ?? {}
   const d = parseInt(String(w['configuration.dtim-period'] ?? ''), 10)
   return { pmf: String(w['security.management-protection'] || 'allowed'), dtim: d > 0 ? d : 1, rekey: String(w['security.group-key-update'] || '1h'), mcast: w['configuration.multicast-enhance'] === 'enabled', minRate: 1 }
 }
+
+/** The rekey interval only has to be valid when it changes: RouterOS may report forms such as 00:05:00. */
+export const tuningValid = (was: Tuning, now: Tuning) => (now.rekey === was.rekey || validRekey(now.rekey)) && Number.isInteger(now.dtim) && now.dtim >= 1 && now.dtim <= 15
 
 /** The wifi-tuning intent for what changed, or undefined when nothing did. */
 export function tuningIntent(pkg: 'wireless' | 'wifi', interfaces: string[], was: Tuning, now: Tuning): Record<string, unknown> | undefined {
