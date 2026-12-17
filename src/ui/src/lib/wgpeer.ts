@@ -65,7 +65,10 @@ export function endpointOf(i: { ddns?: string; publicIp?: string; wanIp?: string
 }
 
 /** WireGuard client config. Every value is checked and only normalised values are written, so neither a strange router value nor a pasted one can add lines to the file. */
-export function peerConfig(c: { privateKey: string; address: string; dns?: string; serverKey: string; host: string; port: number; allowed: string[] }): string {
+/** tikontrol's own address, written as a comment so the desktop companion fills it in by itself (WireGuard ignores it). */
+const ORIGIN = /^https?:\/\/[A-Za-z0-9.\-]+(:\d{1,5})?\/$|^https?:\/\/\[[0-9A-Fa-f:]+\](:\d{1,5})?\/$/
+
+export function peerConfig(c: { privateKey: string; address: string; dns?: string; serverKey: string; host: string; port: number; allowed: string[]; tikontrol?: string }): string {
   const key = /^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw480]=$/
   if (!key.test(c.privateKey) || !key.test(c.serverKey)) throw new Error('invalid WireGuard key')
   const addr = parseCidr(c.address)
@@ -76,6 +79,7 @@ export function peerConfig(c: { privateKey: string; address: string; dns?: strin
   const allowed = [...new Set(c.allowed.map((a) => (a === '::/0' ? a : parseCidr(a)?.network)).filter((a): a is string => !!a))]
   if (!allowed.length) throw new Error('nothing to route')
   const lines = [
+    ...(c.tikontrol && ORIGIN.test(c.tikontrol) ? [`# tikontrol = ${c.tikontrol}`] : []),
     '[Interface]', `PrivateKey = ${c.privateKey}`, `Address = ${addr.host}/${addr.bits}`, ...(c.dns && isIpv4(c.dns) ? [`DNS = ${c.dns}`] : []),
     '', '[Peer]', `PublicKey = ${c.serverKey}`, `Endpoint = ${c.host}:${c.port}`, `AllowedIPs = ${allowed.join(', ')}`, 'PersistentKeepalive = 25', '',
   ]

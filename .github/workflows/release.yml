@@ -1,5 +1,5 @@
 # On a release tag vX.Y.Z: checks the tag matches the versions and the changelog, then makes a GitHub Release with the
-# install files and their SHA256SUMS. The image workflow (image.yml) publishes :X.Y.Z, :X.Y and :stable for the same tag.
+# install files, the desktop companion for Windows, macOS and Linux, and their SHA256SUMS. The image workflow (image.yml) publishes :X.Y.Z, :X.Y and :stable for the same tag.
 # Plain gh CLI: no third-party actions. Steps: docs/RELEASING.md.
 name: release
 
@@ -11,7 +11,63 @@ permissions:
   contents: write
 
 jobs:
+  companion:
+    # unsigned builds: Windows SmartScreen and macOS Gatekeeper ask once (docs/COMPANION.md says how)
+    strategy:
+      matrix:
+        include:
+          - { os: windows-2025, target: x86_64-pc-windows-msvc, file: tikontrol-companion-windows-x64.zip }
+          - { os: macos-15, target: aarch64-apple-darwin, file: tikontrol-companion-macos-arm64.zip }
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, file: tikontrol-companion-linux-x64.tar.gz }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: GTK and tray libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libxdo-dev libayatana-appindicator3-dev
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - name: Build
+        working-directory: src/companion
+        run: cargo build --locked --release --target ${{ matrix.target }}
+      - name: Package
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          FILE: ${{ matrix.file }}
+        run: |
+          set -eu
+          b=src/companion/target/$TARGET/release
+          mkdir pkg && cp src/companion/THIRD_PARTY_LICENSES.txt LICENSE pkg/
+          case "$TARGET" in
+            *windows*) cp $b/tikontrol-companion.exe pkg/ && (cd pkg && 7z a ../$FILE .) ;;
+            *darwin*)
+              a="pkg/tikontrol companion.app/Contents"
+              mkdir -p "$a/MacOS" && cp $b/tikontrol-companion "$a/MacOS/"
+              printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<plist version="1.0"><dict>' \
+                '<key>CFBundleName</key><string>tikontrol companion</string>' \
+                '<key>CFBundleIdentifier</key><string>io.github.matejma2ur.tikontrol.companion</string>' \
+                '<key>CFBundleExecutable</key><string>tikontrol-companion</string>' \
+                '<key>CFBundlePackageType</key><string>APPL</string>' \
+                '<key>LSMinimumSystemVersion</key><string>11.0</string>' '</dict></plist>' > "$a/Info.plist"
+              (cd pkg && zip -qry ../$FILE .) ;;
+            *) cp $b/tikontrol-companion pkg/ && tar -C pkg -czf $FILE . ;;
+          esac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.file }}
+          path: ${{ matrix.file }}
+          retention-days: 3
+
   release:
+    needs: companion
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -26,13 +82,18 @@ jobs:
           v=${TAG#v}
           cargo=$(sed -n 's/^version = "\(.*\)"/\1/p' src/server/Cargo.toml | head -1)
           ui=$(jq -r .version src/ui/package.json)
-          [ "$cargo" = "$v" ] && [ "$ui" = "$v" ] || { echo "tag $v, Cargo.toml $cargo, package.json $ui"; exit 1; }
+          app=$(sed -n 's/^version = "\(.*\)"/\1/p' src/companion/Cargo.toml | head -1)
+          [ "$cargo" = "$v" ] && [ "$ui" = "$v" ] && [ "$app" = "$v" ] || { echo "tag $v, Cargo.toml $cargo, package.json $ui, companion $app"; exit 1; }
           grep -q "^## \[$v\] - " CHANGELOG.md || { echo "CHANGELOG.md has no section for $v"; exit 1; }
           # install links in the docs point at this tag
           # (`! cmd` never stops a `set -e` script, hence the if)
           if grep -rnE "tikontrol/(master|v[0-9]+\.[0-9]+\.[0-9]+)/deploy/(install\.rsc|uninstall\.rsc|selfhost\.sh)" README.md docs deploy | grep -v "tikontrol/$TAG/deploy/"; then
             echo "install links above don't point at $TAG"; exit 1
           fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: out
+          merge-multiple: true
       - name: Release with checksums
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -40,8 +101,8 @@ jobs:
         run: |
           set -eu
           v=${TAG#v}
-          mkdir out && cp deploy/selfhost.sh deploy/install.rsc deploy/uninstall.rsc compose.yaml out/
-          (cd out && sha256sum selfhost.sh install.rsc uninstall.rsc compose.yaml > SHA256SUMS)
+          cp deploy/selfhost.sh deploy/install.rsc deploy/uninstall.rsc compose.yaml out/
+          (cd out && sha256sum selfhost.sh install.rsc uninstall.rsc compose.yaml tikontrol-companion-* > SHA256SUMS)
           # the notes are this version's changelog section
           awk -v v="$v" '$0 ~ "^## \\[" v "\\]" { on = 1; next } on && /^## \[/ { exit } on' CHANGELOG.md > notes.md
           gh release create "$TAG" --title "tikontrol $v" --notes-file notes.md --verify-tag out/*

@@ -16,7 +16,7 @@ Who follows what:
 
 1. On a branch, move the `[Unreleased]` notes in `CHANGELOG.md` to a new `## [X.Y.Z] - <date>` section and update the
    links at the bottom.
-2. Set the version in `src/server/Cargo.toml` (then `cargo check` to update `Cargo.lock`) and in `src/ui` with
+2. Set the version in `src/server/Cargo.toml` and `src/companion/Cargo.toml` (then `cargo check` in each to update its `Cargo.lock`) and in `src/ui` with
    `npm version X.Y.Z --no-git-tag-version`.
 3. Point the install links at the new tag: replace the old `vX.Y.Z` in `README.md`, `docs/INSTALL.md`, `docs/DEPLOY.md`
    and the comments in `deploy/*.rsc` (`tests/release.test.ts` checks they all match `Cargo.toml`).

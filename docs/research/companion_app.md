@@ -1,6 +1,7 @@
 # Companion app for phones and computers
 
-Status: proposal, not built. Written 2026-12-16 after the owner asked for "a local application for all devices" to
+Status: the desktop app is built (`src/companion`, see [../COMPANION.md](../COMPANION.md), 2026-12-17, Rust + egui
+rather than Tauri to stay small). Phones stay on the PWA plus the WireGuard app. Original status: proposal, not built. Written 2026-12-16 after the owner asked for "a local application for all devices" to
 make reaching the network simpler, like UniFi's companion apps.
 
 ## What UniFi has, and what "UniFi Remote" is

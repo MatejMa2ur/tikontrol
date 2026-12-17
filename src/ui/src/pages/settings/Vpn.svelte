@@ -45,7 +45,7 @@
     if (!server) return { conf: '', error: 'there is no tikontrol WireGuard server yet: create wg-tik first' }
     if (!NAME.test(add.name.trim())) return { conf: '', error: 'the name can have letters, digits, spaces and - _ . only' }
     try {
-      return { conf: peerConfig({ privateKey: add.priv, address: add.ip, dns: internet.gatewayIp, serverKey: server?.publicKey ?? '', host: where.host ?? '', port: server?.port ?? 13231, allowed: add.full ? ['0.0.0.0/0', '::/0'] : [...homeNets, ...(server?.address ? [server.address.network] : [])] }), error: '' }
+      return { conf: peerConfig({ privateKey: add.priv, address: add.ip, dns: internet.gatewayIp, serverKey: server?.publicKey ?? '', host: where.host ?? '', port: server?.port ?? 13231, allowed: add.full ? ['0.0.0.0/0', '::/0'] : [...homeNets, ...(server?.address ? [server.address.network] : [])], tikontrol: isBackend ? `${location.origin}/` : undefined }), error: '' }
     } catch (e) { return { conf: '', error: (e as Error).message } }
   })
   const conf = $derived(confOrError.conf)

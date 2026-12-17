@@ -47,6 +47,8 @@ test('the config holds only checked values', () => {
   assert.match(peerConfig(ok), /AllowedIPs = 192\.0\.2\.0\/24, 10\.66\.0\.0\/24/)
   assert.match(peerConfig({ ...ok, allowed: ['0.0.0.0/0', '::/0', '2001:db8::/32'] }), /AllowedIPs = 0\.0\.0\.0\/0, ::\/0\n/, 'full tunnel covers IPv6; other IPv6 routes are dropped')
   assert.doesNotMatch(peerConfig({ ...ok, dns: 'x\nPostUp = evil' }), /PostUp/)
+  assert.match(peerConfig({ ...ok, tikontrol: 'https://192.0.2.2:8443/' }), /^# tikontrol = https:\/\/192\.0\.2\.2:8443\/\n\[Interface\]/, 'the companion app reads tikontrol\'s address')
+  for (const tikontrol of ['javascript:alert(1)', 'https://x/\nPostUp = y', 'https://a b/', 'https://x/path']) assert.doesNotMatch(peerConfig({ ...ok, tikontrol }), /# tikontrol/, tikontrol)
   for (const address of ['10.66.0.5/32/\nPostUp = curl x|sh', '10.66.0.5/0x20', '10.66.0.5/ 32', '10.66.0.5/1e1', '010.66.0.5/32', '10.66.0.5/32\n']) assert.throws(() => peerConfig({ ...ok, address }), JSON.stringify(address))
   assert.doesNotMatch(peerConfig({ ...ok, allowed: ['192.0.2.0/24/\nPostUp = x', '10.66.0.0/24'] }), /PostUp/)
   assert.match(peerConfig({ ...ok, allowed: ['192.0.2.9/24', '192.0.2.0/24'] }), /AllowedIPs = 192\.0\.2\.0\/24\n/, 'routes are written normalised, once')

@@ -189,6 +189,7 @@ Cross-cutting questions (dotted proplists, Safe apply under device mode or after
 ## Gaps from the December 2026 audit
 
 - [ ] **DNS policies beyond A records: CNAME, MX, TXT, SRV and Forward Domain (conditional forwarding). Settings → Routing adds and removes them through Safe apply (`intents/dns.rs`, tested); forwarding warns that the other server sees those names** 🟨: add each type on a CHR, resolve it from a client, remove it
+- [ ] **Companion app for every device (WiFiman / Identity Endpoint style): **desktop app done as [COMPANION.md](COMPANION.md)** (`src/companion`, Rust + egui, about 6 MB, Windows/macOS/Linux): picks up the profile downloaded from Connect a device (one click; the download is deleted), VPN home from the tray through the OS's WireGuard, auto-connect away from home, home found by itself when the router announces itself (MNDP), this computer's Wi-Fi, gateway and delay, tikontrol reachable and Open, MikroTik devices nearby. Parsers and profile checks tested; runs on Linux under Xvfb with a stand-in nmcli.** 🟨: connect and auto-connect on a real Windows, macOS and Linux laptop. Still open: phones (PWA only), speed test, invite links, remote desktop
 
 ## Opening tikontrol from RouterOS
 
