@@ -48,7 +48,8 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
     Some(match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/api/v1/admins") => {
             let st = lock(&app.store);
-            let list: Vec<_> = st.state.admins.iter().map(|a| json!({ "name": a.name, "role": a.role, "you": a.name == s.user })).collect();
+            // roles are shown to admins, and everyone sees their own
+            let list: Vec<_> = st.state.admins.iter().map(|a| if admin || a.name == s.user { json!({ "name": a.name, "role": a.role, "you": a.name == s.user }) } else { json!({ "name": a.name, "you": false }) }).collect();
             Resp::json(200, &json!(list))
         }
         ("POST" | "PUT" | "DELETE", "/api/v1/admins") if !admin => Resp::error(403, "admin role required"),
@@ -228,6 +229,8 @@ mod tests {
         assert_eq!(v("POST", "/api/v1/admins", r#"{"name":"evil","password":"a long evil password","role":"admin"}"#), 403);
         assert_eq!(v("DELETE", "/api/v1/admins?name=admin", ""), 403);
         assert_eq!(v("GET", "/api/v1/admins", ""), 200);
+        let seen = json_of(&handle(&app, with_session(req("GET", "/api/v1/admins", ""), &vc, &vcsrf)));
+        assert!(seen[0].get("role").is_none() && seen[1]["role"] == "viewer", "only your own role: {seen}");
 
         assert_eq!(call("POST", "/api/v1/admins", r#"{"name":"second","password":"a long second password","role":"admin"}"#).status, 200);
         let (sc, scsrf) = login(&app, "second", "a long second password");
@@ -270,6 +273,36 @@ mod tests {
     }
 
     #[test]
+    fn every_request_uses_the_stored_role_of_a_local_account() {
+        use crate::app::lock;
+        use crate::store::Role;
+        let app = new_app();
+        admin_session(&app);
+        lock(&app.store).state.admins.push(crate::auth::new_admin("ops", "a long ops password!", Role::SiteAdmin).unwrap());
+        let r = handle(&app, req("POST", "/api/v1/login", r#"{"name":"ops","password":"a long ops password!","remember":true}"#));
+        assert_eq!(r.status, 200);
+        let cookie = |name: &str| r.headers.iter().filter(|(k, _)| *k == "set-cookie").find_map(|(_, v)| v.strip_prefix(&format!("{name}="))).unwrap().split(';').next().unwrap().to_string();
+        let (c, rem, csrf) = (cookie(crate::auth::COOKIE), cookie(crate::auth::REMEMBER_COOKIE), json_of(&r)["csrf"].as_str().unwrap().to_string());
+        let drift = || handle(&app, with_session(req("POST", "/api/v1/drift/baseline", "{}"), &c, &csrf)).status;
+        assert_eq!(drift(), 503, "a site admin may (no router data yet)");
+        // changed in the store while the session is open (another tikontrol process, an edited state file)
+        lock(&app.store).state.admins.iter_mut().find(|a| a.name == "ops").unwrap().role = Role::Viewer;
+        assert_eq!(drift(), 403);
+        assert_eq!(json_of(&handle(&app, with_session(req("GET", "/api/v1/me", ""), &c, &csrf)))["role"], "viewer");
+        // a remembered browser gets the role as it is now, not the one it was remembered with
+        let restore = || {
+            let mut q = req("GET", "/api/v1/me", "");
+            q.headers.push(("cookie".into(), format!("{}={rem}", crate::auth::REMEMBER_COOKIE)));
+            handle(&app, q)
+        };
+        assert_eq!(json_of(&restore())["role"], "viewer");
+        // gone: the open session and the remembered browser both stop working
+        lock(&app.store).state.admins.retain(|a| a.name != "ops");
+        assert_eq!(drift(), 401);
+        assert_eq!(restore().status, 401);
+    }
+
+    #[test]
     fn last_admin_cannot_be_removed() {
         use crate::app::lock;
         use crate::store::Role;
@@ -279,7 +312,8 @@ mod tests {
         let (sc, scsrf) = login(&app, "second", "a long second password");
         // "second" is demoted while its session is still open: "admin" is now the only admin
         lock(&app.store).state.admins.iter_mut().find(|a| a.name == "second").unwrap().role = Role::Viewer;
-        assert_eq!(handle(&app, with_session(req("DELETE", "/api/v1/admins?name=admin", ""), &sc, &scsrf)).status, 409);
+        // the gate reads the current role: the demoted session can't even ask
+        assert_eq!(handle(&app, with_session(req("DELETE", "/api/v1/admins?name=admin", ""), &sc, &scsrf)).status, 403);
         assert_eq!(lock(&app.store).state.admins.len(), 2);
     }
 

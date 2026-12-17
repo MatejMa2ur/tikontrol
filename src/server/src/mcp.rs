@@ -126,7 +126,8 @@ fn read_write(app: &App) -> bool {
 }
 
 /// The role the MCP token acts with: its owner's current role. A tikontrol account that was removed ends
-/// the token (None); a MikroTik account keeps the role it signed in with when it made the token; a token
+/// the token (None); a MikroTik account keeps the role it signed in with when it made the token, at most site
+/// admin; a token
 /// made before owners were recorded only reads.
 pub fn owner_role(st: &crate::store::State) -> Option<Role> {
     let m = &st.mcp;
@@ -136,7 +137,8 @@ pub fn owner_role(st: &crate::store::State) -> Option<Role> {
     match st.admins.iter().find(|a| a.name == m.owner) {
         Some(a) if m.owner_local => Some(a.role),
         None if m.owner_local => None,
-        _ => Some(m.owner_role.unwrap_or(Role::Viewer)),
+        // a MikroTik account can't be checked again later: never more than a site admin
+        _ => Some(m.owner_role.unwrap_or(Role::Viewer).min(Role::SiteAdmin)),
     }
 }
 
@@ -962,10 +964,13 @@ fn config(app: &App, req: &Req) -> Resp {
 
 /// Turns MCP on with a new token (rotating any old one). Only the hash is stored; the token is returned once.
 fn enable(app: &App, s: &Session) -> Resp {
+    if s.user == auth::SETUP_USER {
+        return Resp::error(403, "sign in with an account to turn MCP on: the setup session can't own a token");
+    }
     let token = format!("tikmcp_{}", hex(&random_bytes::<32>()));
     let mut st = lock(&app.store);
     let old = st.state.mcp.clone();
-    st.state.mcp.owner_local = s.ros.is_none() && st.state.admins.iter().any(|a| a.name == s.user);
+    st.state.mcp.owner_local = s.local;
     st.state.mcp.owner = s.user.clone();
     st.state.mcp.owner_role = Some(s.role);
     if !old.enabled {
@@ -1219,7 +1224,17 @@ mod tests {
         assert_eq!(owner_role(&st), Some(Role::Viewer));
         st.mcp.owner = "router-admin".into();
         st.mcp.owner_role = Some(Role::Admin);
-        assert_eq!(owner_role(&st), Some(Role::Admin), "a MikroTik account keeps the role it had");
+        assert_eq!(owner_role(&st), Some(Role::SiteAdmin), "a MikroTik account keeps its role, at most site admin");
+        st.mcp.owner_role = Some(Role::Viewer);
+        assert_eq!(owner_role(&st), Some(Role::Viewer));
+        // the setup-token session can't own a token
+        let app = new_app();
+        let tok = lock(&app.setup_token).clone().unwrap();
+        let r = api(&app, req("POST", "/api/v1/setup/start", &format!(r#"{{"token":"{tok}"}}"#)));
+        let c = r.headers.iter().find(|(k, _)| *k == "set-cookie").unwrap().1.split(';').next().unwrap().split_once('=').unwrap().1.to_string();
+        let csrf = json_of(&r)["csrf"].as_str().unwrap().to_string();
+        assert_eq!(api(&app, with_session(req("POST", "/api/v1/mcp/enable", "{}"), &c, &csrf)).status, 403);
+        assert!(!lock(&app.store).state.mcp.enabled);
     }
 
     #[test]

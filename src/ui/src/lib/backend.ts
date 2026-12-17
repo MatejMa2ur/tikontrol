@@ -15,6 +15,8 @@ export type Me = {
   setup?: boolean
   /** router address to pre-fill on first setup (TIK_ROUTER or the default gateway) */
   routerHint?: string | null
+  /** what this role may do (src/server/src/roles.rs); the server checks it on every request anyway */
+  can?: { hotspot: boolean; apply: boolean; admin: boolean }
   /** signed in with a MikroTik account */
   mikrotik?: boolean
   /** the address this browser connects from, as the server sees it (a proxy's, behind a reverse proxy) */

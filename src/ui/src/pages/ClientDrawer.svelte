@@ -6,7 +6,7 @@
   import PortMap from '../lib/PortMap.svelte'
   import type { Intent } from '../lib/apply.svelte'
   import { api, session } from '../lib/backend'
-  import { live, prefs, prefsSave, displayName, iconOf, tagsOf, sharedSize, PREFS_MAX } from '../lib/live.svelte'
+  import { live, prefs, prefsSave, displayName, isAnnounced, iconOf, tagsOf, sharedSize, PREFS_MAX } from '../lib/live.svelte'
   import { timeline, only, FILTERS, type Filter, type Kind } from '../lib/timeline'
   import ClientIcon from '../lib/ClientIcon.svelte'
   import { review } from '../lib/apply.svelte'
@@ -262,7 +262,7 @@
           <!-- svelte-ignore a11y_autofocus -->
           <input type="text" bind:value={draft} autofocus onkeydown={(e) => e.key === 'Enter' && save()} onblur={save} placeholder={c.name} />
         {:else}
-          <button class="title" onclick={() => { draft = displayName(me); editing = true }} title="Rename">{displayName(me)} <Icon name="edit" size={13} /></button>
+          <button class="title" onclick={() => { draft = displayName(me); editing = true }} title="Rename">{displayName(me)}{#if isAnnounced(c)} <span class="muted small">(announced)</span>{/if} <Icon name="edit" size={13} /></button>
         {/if}
         <div class="muted small">{subtitle(me, displayName(me))}</div>
       </div>

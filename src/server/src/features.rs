@@ -244,7 +244,8 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
             };
             let (plan, cmr, kinds) = {
                 let c = lock(changes());
-                match c.get(&b.id).filter(|x| x.site == app.site).map(|x| (x.state.clone(), x.plan.clone(), x.cmr, x.kinds.clone())) {
+                // below site admin (a hotspot operator), only your own change
+                match c.get(&b.id).filter(|x| x.site == app.site && (s.role.can(Cap::Apply) || x.user == s.user)).map(|x| (x.state.clone(), x.plan.clone(), x.cmr, x.kinds.clone())) {
                     Some((State::Armed { deadline }, p, cmr, k)) if now() + MARGIN < deadline => (p, cmr, k),
                     Some((State::Armed { .. }, _, _, _)) => return Some(Resp::error(409, "too late: the router is reverting this change by itself")),
                     Some(_) => return Some(Resp::error(409, "this change is not waiting for confirmation")),
@@ -399,7 +400,7 @@ mod tests {
         assert_eq!(r.status, 403);
         // the site admin's armed change can't be kept or reverted by the hotspot operator either
         let armed = lock(super::changes()).iter().find(|(_, c)| c.user == "ops").map(|(k, _)| k.clone()).unwrap();
-        assert_eq!(handle(&app, with_session(req("POST", "/api/v1/apply/keep", &format!(r#"{{"id":"{armed}"}}"#)), &hc, &hcsrf)).status, 403);
+        assert_eq!(handle(&app, with_session(req("POST", "/api/v1/apply/keep", &format!(r#"{{"id":"{armed}"}}"#)), &hc, &hcsrf)).status, 404, "not theirs");
     }
 
     #[test]

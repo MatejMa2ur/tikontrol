@@ -36,6 +36,7 @@ components:
         user: { type: string }
         role: { $ref: '#/components/schemas/Role' }
         csrf: { type: string }
+        can: { type: object, description: "What this role may do (the server checks every request anyway): hotspot = voucher batches, apply = Safe apply, admin = accounts and control plane", properties: { hotspot: { type: boolean }, apply: { type: boolean }, admin: { type: boolean } } }
         you: { type: [string, 'null'], description: "The address this browser connects from as tikontrol sees it (a proxy's address behind a reverse proxy); the UI warns before moving that device" }
         router: { type: [object, 'null'], properties: { host: { type: string }, mode: { enum: [read-only, read-write] } } }
         readOnly: { type: boolean }
@@ -201,8 +202,8 @@ paths:
       responses: { '200': { description: 'sets the session cookie (and tik_r when remember was asked), clears tik_m; body has user, role, csrf and recoveryLeft (number, only after a recovery code)' }, '401': { description: wrong code, or the pending sign-in is missing or expired }, '429': { description: rate limited } }
   /api/v1/admins:
     get:
-      summary: tikontrol's own users (not router users) with their role; never a hash. Any signed-in role
-      responses: { '200': { description: '[{ name, role, you }]' } }
+      summary: tikontrol's own users (not router users); never a hash. Any signed-in role; roles are shown only to an admin, and your own to you
+      responses: { '200': { description: '[{ name, role (admin, or your own entry), you }]' } }
     post:
       security: [{ session: [], csrf: [] }]
       summary: Add a user (admin)
@@ -221,7 +222,7 @@ paths:
   /api/v1/backups:
     get:
       security: [{ session: [] }]
-      summary: 'Off-router backup copies (admin): tikontrol''s copies of the router''s automatic export tik-auto.rsc, newest first. Off by default. Copies are encrypted at rest with the store key; at most maxKeep copies and maxBytes on disk, oldest dropped first'
+      summary: 'Off-router backup copies (admin): tikontrol''s copies of the router''s automatic export tik-auto.rsc, newest first. Off by default. Copies are encrypted at rest with the store key, which sits in the same data folder: it protects a copy taken out alone, not the whole folder; at most maxKeep copies and maxBytes on disk, oldest dropped first'
       responses: { '200': { description: '{ enabled, keep, maxKeep (30), maxBytes, stored (bytes on disk), copies[{ id, t, source, modified, size }], last (last check, unix s), error (or null), source }' }, '403': { description: not admin } }
     put:
       security: [{ session: [], csrf: [] }]
@@ -288,9 +289,9 @@ paths:
       responses: { '200': { description: '{ url, default, results[{ t, down, up, ping, host, auto? }], running, wait, minGap, max, schedule{ every, hour, day, minDown, minUp }, lastAuto }' } }
     put:
       security: [{ session: [], csrf: [] }]
-      summary: 'Set the endpoint and/or the schedule (site admin). url: HTTPS only, no query; null restores the default (https://speed.cloudflare.com); given schedule alone, the endpoint stays. schedule (off by default): every off|daily|weekly at UTC hour (0-23) and, weekly, UTC day (0 = Monday); each run contacts the same outside server as Run. A scheduled result below minDown or minUp (Mbit/s, 0 = none) raises a speedTestSlow alert on the alert channels'
+      summary: 'Set the endpoint and/or the schedule (site admin for the schedule; changing url needs admin, 403 otherwise). url: HTTPS only, no query; null restores the default (https://speed.cloudflare.com); given schedule alone, the endpoint stays. schedule (off by default): every off|daily|weekly at UTC hour (0-23) and, weekly, UTC day (0 = Monday); each run contacts the same outside server as Run. A scheduled result below minDown or minUp (Mbit/s, 0 = none) raises a speedTestSlow alert on the alert channels'
       requestBody: { content: { application/json: { schema: { type: object, additionalProperties: false, properties: { url: { type: [string, 'null'] }, schedule: { type: object, additionalProperties: false, properties: { every: { enum: [off, daily, weekly] }, hour: { type: integer, minimum: 0, maximum: 23 }, day: { type: integer, minimum: 0, maximum: 6 }, minDown: { type: number, minimum: 0 }, minUp: { type: number, minimum: 0 } } } } } } } }
-      responses: { '200': { description: ok }, '400': { description: invalid URL or schedule }, '403': { description: not site admin } }
+      responses: { '200': { description: ok }, '400': { description: invalid URL or schedule }, '403': { description: not site admin, or a url change by a non-admin } }
     post:
       security: [{ session: [], csrf: [] }]
       summary: Run a speed test now (site admin, opt-in; contacts the endpoint, Cloudflare by default). Measures tikontrol's host connection. One at a time, at most one per 3 minutes; about 25 MB down, 10 MB up, 10 s per direction
@@ -652,5 +653,5 @@ paths:
   /mcp:
     post:
       security: []
-      summary: 'MCP endpoint (JSON-RPC 2.0, Streamable HTTP). Off by default; bearer token; local network only. The token acts with the role of the admin who turned MCP on, as that role is now: propose_change only while the owner may apply changes (site admin or admin), and the token stops working when the owner''s tikontrol account is removed. See docs/DEPLOY.md'
+      summary: 'MCP endpoint (JSON-RPC 2.0, Streamable HTTP). Off by default; bearer token; local network only. The token acts with the role of the admin who turned MCP on, as that role is now: propose_change only while the owner may apply changes (site admin or admin), and the token stops working when the owner''s tikontrol account is removed. An owner signed in with a MikroTik account counts as at most site admin, and the setup-token session cannot turn MCP on. See docs/DEPLOY.md'
       responses: { '200': { description: JSON-RPC response }, '401': { description: "bad token, or its owner's account was removed" }, '404': { description: disabled } }

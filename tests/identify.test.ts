@@ -96,9 +96,21 @@ test('announced names: cleaned, capped and only from what the device says about 
   assert.equal(cleanName('a\u0007b\u0085c'), 'abc')
   assert.equal(cleanName('é'.repeat(200)).length, NAME_MAX)
   assert.equal(cleanName(undefined), '')
+  assert.equal(cleanName('a\u115F\u1160b\u3164c\u180Ed'), 'abcd', 'blank Hangul fillers and the Mongolian vowel separator dropped')
   assert.equal(announcedName([['ssdp', 'friendlyName', 'Living room TV'], ['mdns', 'host', 'tv-1234']]), 'Living room TV')
   assert.equal(announcedName([['mdns', 'host', 'hub-01.local']]), 'hub-01')
   assert.equal(announcedName([['mdns', 'fn', '\u200B\u202E']], { host: 'sensor' }), 'sensor', 'an empty cleaned name falls through')
   assert.equal(announcedName([], { fqdn: 'printer.example.net' }), 'printer')
   assert.equal(announcedName([['mdns', 'model', 'X1']]), '')
+})
+
+test('Safe apply titles are cut to the server\'s byte limit between characters', async () => {
+  const { cutBytes } = await import('../src/ui/src/lib/identify.ts')
+  const enc = new TextEncoder()
+  assert.equal(cutBytes('Settings for TV', 120), 'Settings for TV')
+  const long = 'Settings for ' + 'é'.repeat(100) + '😀'
+  const cut = cutBytes(long, 120)
+  assert.ok(enc.encode(cut).length <= 120)
+  assert.ok(long.startsWith(cut))
+  assert.equal(cutBytes('ab😀', 4), 'ab', 'a 4-byte character is never split')
 })

@@ -83,6 +83,17 @@ fn handle_with(app: &Arc<App>, req: &Req, public: bool, session: Option<Session>
 /// Signed-in requests run against the router named by the `x-tik-site` header (or `site` query
 /// parameter, for EventSource), else the main router. Sites are only resolved after authentication.
 fn on_site(app: &Arc<App>, req: &Req, s: &Session) -> Resp {
+    // a tikontrol account acts with its role as stored now, so a role change or removal takes effect at once
+    let current;
+    let s = if s.local {
+        let Some(role) = lock(&app.store).state.admins.iter().find(|a| a.name == s.user).map(|a| a.role) else { return Resp::error(401, "login required") };
+        let mut c = s.clone();
+        c.role = role;
+        current = c;
+        &current
+    } else {
+        s
+    };
     // deny by default: only listed routes run, and only for roles allowed to (roles.rs)
     if let Err(r) = crate::roles::gate(s.role, &req.method, &req.path) {
         return r;
@@ -522,7 +533,10 @@ pub(crate) fn remember(app: &App, resp: Resp, user: &str, role: Role, ros: Optio
     if list.len() >= auth::MAX_REMEMBERED {
         list.remove(0); // oldest first
     }
-    list.push(crate::store::Remembered { hash: sha256_hex(&token), user: user.into(), role, ros, expires: now + auth::REMEMBER.as_secs() });
+    // MikroTik accounts only sign in under names no local account has, so a local name means a local account
+    let local = Some(ros.is_none() && st.state.admins.iter().any(|a| a.name == user));
+    let list = &mut st.state.remembered;
+    list.push(crate::store::Remembered { hash: sha256_hex(&token), user: user.into(), role, ros, expires: now + auth::REMEMBER.as_secs(), local });
     if st.save().is_err() {
         return resp; // still signed in, just not remembered
     }
@@ -536,8 +550,12 @@ fn restore(app: &App, token: &str) -> Option<(String, Session)> {
     let st = lock(&app.store);
     let r = st.state.remembered.iter().find(|r| ct_eq(r.hash.as_bytes(), h.as_bytes()) && r.expires > crate::app::now())?.clone();
     let ros = r.ros.as_deref().and_then(|s| st.sealer.open_str("remember", s)).map(auth::Secret);
+    let account = st.state.admins.iter().find(|a| a.name == r.user).map(|a| a.role);
     drop(st);
-    Some(lock(&app.sessions).create_with(&r.user, r.role, ros))
+    // a tikontrol account gets its role as it is now, and nothing once it is gone
+    let local = r.local.unwrap_or(ros.is_none() && account.is_some());
+    let role = if local { account? } else { r.role };
+    Some(lock(&app.sessions).open(&r.user, role, ros, local))
 }
 
 fn start_session(app: &App, user: &str, role: Role) -> Resp {
@@ -557,6 +575,8 @@ fn me(app: &App, s: &Session, peer: Option<std::net::IpAddr>) -> Resp {
             "router": if app.demo.is_some() { Some(json!({ "host": "demo", "mode": Mode::ReadOnly })) } else { r.map(|r| json!({ "host": r.host, "mode": r.mode })) },
             "readOnly": r.is_none_or(|r| r.mode == Mode::ReadOnly || (r.writer.is_none() && app.ros(s).is_none())) || !s.role.can(crate::roles::Cap::Hotspot),
             "site": app.site,
+            // what this role may do (roles.rs); the server checks it on every request anyway
+            "can": { "hotspot": s.role.can(crate::roles::Cap::Hotspot), "apply": s.role.can(crate::roles::Cap::Apply), "admin": s.role.can(crate::roles::Cap::Admin) },
             "mikrotik": s.ros.is_some(),
             "policies": snap.policies,
             "error": snap.error,

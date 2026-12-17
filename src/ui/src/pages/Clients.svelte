@@ -2,7 +2,7 @@
   import { atLeast } from '../lib/roles'
   import { keep, kept } from '../lib/keep'
   import { clients, offline, isBackend, raw, subtitle, signalQuality, bps, dur, type Client } from '../lib/data'
-  import { live, prefs, displayName, iconOf, tagsOf } from '../lib/live.svelte'
+  import { live, prefs, displayName, isAnnounced, iconOf, tagsOf } from '../lib/live.svelte'
   import ClientIcon from '../lib/ClientIcon.svelte'
   import { review, type Intent } from '../lib/apply.svelte'
   import Tabs from '../lib/ui/Tabs.svelte'
@@ -188,7 +188,7 @@
               <div class="row">
                 <div class="icon-box"><ClientIcon client={id} /></div>
                 <div>
-                  <a class="name plain" href="#/clients/{c.mac}">{displayName(id)}</a>{#each tagsOf(c.mac) as t}<span class="pill tiny tag">{t}</span>{/each}
+                  <a class="name plain" href="#/clients/{c.mac}">{displayName(id)}</a>{#if isAnnounced(c)} <span class="muted small" title="The name this device announced about itself">(announced)</span>{/if}{#each tagsOf(c.mac) as t}<span class="pill tiny tag">{t}</span>{/each}
                   <div class="muted small">{subtitle(id, displayName(id))}</div>
                 </div>
               </div>

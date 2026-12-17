@@ -100,6 +100,8 @@ pub struct Session {
     pub csrf: String,
     /// set when the user logged in with their MikroTik account: their changes run as them
     pub ros: Option<Secret>,
+    /// a tikontrol account: its role is read from the store on every request (api.rs on_site)
+    pub local: bool,
     created: Instant,
     last: Instant,
 }
@@ -113,19 +115,25 @@ pub struct Sessions {
 /// Request-scoped viewer session for a valid API key (src/apikeys.rs); never stored.
 pub fn api_session(name: &str) -> Session {
     let now = Instant::now();
-    Session { user: format!("api:{name}"), role: Role::Viewer, csrf: hex(&random_bytes::<32>()), ros: None, created: now, last: now }
+    Session { user: format!("api:{name}"), role: Role::Viewer, csrf: hex(&random_bytes::<32>()), ros: None, local: false, created: now, last: now }
 }
 
 impl Sessions {
+    /// A tikontrol account's session (the setup-token session is not one).
     pub fn create(&mut self, user: &str, role: Role) -> (String, Session) {
-        self.create_with(user, role, None)
+        self.open(user, role, None, user != SETUP_USER)
     }
 
+    /// A MikroTik account's session: its role is the one the router gave at sign-in.
     pub fn create_with(&mut self, user: &str, role: Role, ros: Option<Secret>) -> (String, Session) {
+        self.open(user, role, ros, false)
+    }
+
+    pub fn open(&mut self, user: &str, role: Role, ros: Option<Secret>, local: bool) -> (String, Session) {
         self.sweep();
         let token = hex(&random_bytes::<32>());
         let now = Instant::now();
-        let s = Session { user: user.into(), role, csrf: hex(&random_bytes::<32>()), ros, created: now, last: now };
+        let s = Session { user: user.into(), role, csrf: hex(&random_bytes::<32>()), ros, local, created: now, last: now };
         self.map.insert(sha256_hex(&token), s.clone());
         (token, s)
     }
