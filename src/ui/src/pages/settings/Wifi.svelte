@@ -9,7 +9,7 @@
   import Modal from '../../lib/ui/Modal.svelte'
   import Qr from '../../lib/ui/Qr.svelte'
   import { cmr, loadCmr } from '../../lib/cmr.svelte'
-  import { nightOptimise, validTime, tuningOf, tuningIntent, validRekey, MIN_RATES, type Tuning } from '../../lib/wifiplus'
+  import { nightOptimise, validTime, tuningOf, tuningIntent, tuningValid, validRekey, MIN_RATES, type Tuning } from '../../lib/wifiplus'
 
   const legacy = hw.wifiPackage !== 'wifi'
   const pkg = legacy ? 'wireless' : 'wifi'
@@ -42,7 +42,7 @@
   let qrPass = $state('')
 
   // PMF, DTIM, rekey, multicast to unicast, minimum rate (server: wifi-tuning), read from the SSID's first interface
-  let tune = $state<Tuning | null>(null), tuneWas: Tuning | null = null
+  let tune = $state<Tuning | null>(null), tuneWas = $state<Tuning | null>(null)
   function open(i: number) { tuneWas = i >= 0 && list[i].ifaces[0] ? tuningOf(raw, legacy, list[i].ifaces[0]) : null; tune = tuneWas && { ...tuneWas }; editIdx = i; edit = i < 0 ? { ...fromRouter({ ssid: '', radios: phys.map((r) => ({ name: r.name, band: r.band, running: true })), clients: 0 }), name: '' } : structuredClone($state.snapshot(list[i])) }
   // Safe apply intents (server: src/server/src/intents/wifi.rs). One intent per review.
   function intentFor(s: Ssid): Intent | undefined {
@@ -262,10 +262,10 @@
           <h4 class="sub">Tuning</h4>
           <Field label="Protected management frames (802.11w)" help={legacy ? 'Set on the security profile, which other SSIDs may share' : 'WPA3 needs it; "Allowed" lets older devices in too'}><select bind:value={tune.pmf}><option value="disabled">Off</option><option value="allowed">Allowed</option><option value="required">Required</option></select></Field>
           <Field label="DTIM period" na={legacy ? NEW_PKG : undefined} help="Beacons between broadcast deliveries: higher saves phone battery, lower suits casting and calls"><input type="number" min="1" max="15" bind:value={tune.dtim} disabled={legacy} /></Field>
-          <Field label="Group rekey interval" help="How often the broadcast key changes, 30s to 1d (e.g. 1h)"><input type="text" bind:value={tune.rekey} maxlength="6" aria-invalid={!validRekey(tune.rekey)} /></Field>
+          <Field label="Group rekey interval" help="How often the broadcast key changes, 30s to 1d (e.g. 1h)"><input type="text" bind:value={tune.rekey} maxlength="8" aria-invalid={tune.rekey !== tuneWas?.rekey && !validRekey(tune.rekey)} aria-describedby="rekey-err" />{#if tune.rekey !== tuneWas?.rekey && !validRekey(tune.rekey)}<span id="rekey-err" class="err small" role="alert">Use a number and s, m, h or d, from 30s to 1d</span>{/if}</Field>
           <Field label="Multicast to unicast" help="Sends multicast (IPTV, casting) to each client separately: more reliable on busy Wi-Fi"><Toggle bind:checked={tune.mcast} label="Multicast to unicast" /></Field>
           <Field label="Minimum data rate" na={legacy ? undefined : 'Not available on the wifi package'} help="Higher drops old 802.11b devices and makes clients at the edge roam sooner"><select bind:value={tune.minRate} disabled={!legacy}>{#each MIN_RATES as m}<option value={m}>{m === 1 ? 'All rates (default)' : `${m} Mbps`}</option>{/each}</select></Field>
-          <Field label=""><button class="btn small" disabled={!tuneIntent || !validRekey(tune.rekey) || !(tune.dtim >= 1 && tune.dtim <= 15)} onclick={() => reviewTuning(edit!)}>Review tuning</button></Field>
+          <Field label=""><button class="btn small" disabled={!tuneIntent || !tuneWas || !tuningValid(tuneWas, tune)} onclick={() => reviewTuning(edit!)}>Review tuning</button></Field>
         {/if}
       {/if}
       <Field label="MLO (WiFi 7)" na={mloOk ? undefined : hw.wifiStandard === 'WiFi 7' ? 'No radio reports a multi-link group (needs wifi-qcom-be or wifi-mediatek and a recent RouterOS)' : 'Needs WiFi 7 hardware (e.g. hAP be³)'}>
@@ -288,6 +288,7 @@
   .r { text-align: right; margin-top: 10px; }
   .btn.small { padding: 3px 9px; }
   .sub { margin: 14px 0 4px; font-size: 13px; }
+  .err { color: var(--bad); display: block; }
   .chk { display: inline-flex; gap: 5px; align-items: center; margin-left: 10px; }
   .chk.na { opacity: .45; }
   details { margin-top: 6px; }

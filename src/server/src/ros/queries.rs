@@ -60,7 +60,7 @@ const QUERIES: &[Q] = &[
     one("cloud", "/ip/cloud/print", &["public-address", "dns-name", "back-to-home-vpn", "ddns-enabled"]),
     q("interfaces", "/interface/print", &["name", "type", "running", "disabled", "rx-byte", "tx-byte", "comment", "mac-address"]),
     q("ethernet", "/interface/ethernet/print", &["name", "running", "disabled", "mac-address", "orig-mac-address"]),
-    q("wifi", "/interface/wireless/print", &["name", "ssid", "band", "frequency", "channel-width", "running", "disabled", "mode", "master-interface", "security-profile", "hide-ssid", "default-forwarding", "default-ap-tx-limit", "default-client-tx-limit", "multicast-helper", "basic-rates-b", "supported-rates-b", "basic-rates-a/g", "supported-rates-a/g", "comment"]).arrays(&["basic-rates-b", "supported-rates-b", "basic-rates-a/g", "supported-rates-a/g"]),
+    q("wifi", "/interface/wireless/print", &["name", "ssid", "band", "frequency", "channel-width", "running", "disabled", "mode", "master-interface", "security-profile", "hide-ssid", "default-forwarding", "default-ap-tx-limit", "default-client-tx-limit", "multicast-helper", "rate-set", "basic-rates-b", "supported-rates-b", "basic-rates-a/g", "supported-rates-a/g", "comment"]).arrays(&["basic-rates-b", "supported-rates-b", "basic-rates-a/g", "supported-rates-a/g"]),
     q("stations", "/interface/wireless/registration-table/print", &["interface", "mac-address", "signal-strength", "tx-rate", "rx-rate", "uptime", "bytes", "last-ip"]),
     q("leases", "/ip/dhcp-server/lease/print", &["address", "mac-address", "host-name", "comment", "status", "dynamic", "last-seen", "class-id", "expires-after", "server"]),
     q("arp", "/ip/arp/print", &["address", "mac-address", "interface", "status"]),

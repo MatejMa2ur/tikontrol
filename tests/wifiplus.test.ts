@@ -1,7 +1,7 @@
 // Run from the repo root: node --test tests/wifiplus.test.ts
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { freeRadios, nightOptimise, tuningIntent, tuningOf, validRekey, validTime, wifiWan } from '../src/ui/src/lib/wifiplus.ts'
+import { freeRadios, nightOptimise, tuningIntent, tuningOf, tuningValid, validRekey, validTime, wifiWan } from '../src/ui/src/lib/wifiplus.ts'
 
 // a made-up router on the wifi package
 const raw = {
@@ -43,7 +43,7 @@ test('validTime', () => {
 
 test('wifi tuning reads the SSID and sends only what changed', () => {
   const legacy = {
-    wifi: [{ name: 'wlan1', 'security-profile': 'home', 'multicast-helper': 'default', 'basic-rates-a/g': ['12Mbps'], 'supported-rates-b': [] }],
+    wifi: [{ name: 'wlan1', 'security-profile': 'home', 'multicast-helper': 'default', 'rate-set': 'configured', 'basic-rates-a/g': ['12Mbps'], 'supported-rates-b': [] }],
     secProfiles: [{ name: 'home', 'management-protection': 'allowed', 'group-key-update': '10m' }],
   }
   const t = tuningOf(legacy, true, 'wlan1')
@@ -54,6 +54,13 @@ test('wifi tuning reads the SSID and sends only what changed', () => {
   const n = tuningOf({ wifiNew: [{ name: 'wifi1', 'configuration.dtim-period': '3', 'configuration.multicast-enhance': 'enabled' }] }, false, 'wifi1')
   assert.deepEqual(n, { pmf: 'allowed', dtim: 3, rekey: '1h', mcast: true, minRate: 1 })
   assert.deepEqual(tuningIntent('wifi', ['wifi1'], n, { ...n, pmf: 'required', dtim: 1, minRate: 6 }), { kind: 'wifi-tuning', package: 'wifi', interfaces: ['wifi1'], pmf: 'required', dtim: 1 })
+  // rates only count with rate-set=configured
+  assert.equal(tuningOf({ wifi: [{ name: 'wlan1', 'rate-set': 'default', 'basic-rates-a/g': ['12Mbps'], 'supported-rates-b': [] }] }, true, 'wlan1').minRate, 1)
+  // an odd rekey from the router doesn't block other changes; a changed one must be valid
+  const odd = { ...t, rekey: '00:05:00' }
+  assert.ok(tuningValid(odd, { ...odd, pmf: 'required' }))
+  assert.ok(!tuningValid(odd, { ...odd, rekey: '5' }))
+  assert.ok(!tuningValid(t, { ...t, dtim: null as unknown as number }))
   assert.ok(validRekey('30s') && validRekey('1d') && validRekey('90m'))
   assert.ok(!validRekey('10s') && !validRekey('2d') && !validRekey('1w') && !validRekey('h') && !validRekey(''))
 })
