@@ -11,7 +11,7 @@ use crate::app::{lock, App, As};
 use crate::auth::Session;
 use crate::http::{Req, Resp};
 use crate::intents::system::host;
-use crate::intents::vpn::OVPN_CA_FILE;
+use crate::intents::vpn::{site_export, site_name, OVPN_CA_FILE};
 use crate::ros::cmd::Cmd;
 use crate::ros::conn::Row;
 use serde::Deserialize;
@@ -84,11 +84,14 @@ const DNS_KEYS: &[&str] = &["name", "type", "data", "ttl"];
 
 pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
     let tool = req.path.strip_prefix("/api/v1/tools/")?;
-    if !matches!(tool, "ping" | "traceroute" | "dns" | "console" | "wifi-scan" | "cable-test" | "export") {
+    if !matches!(tool, "ping" | "traceroute" | "dns" | "console" | "wifi-scan" | "cable-test" | "export" | "ovpn-bundle") {
         return None;
     }
     if tool == "export" {
         return Some(export(app, req, s));
+    }
+    if tool == "ovpn-bundle" {
+        return Some(ovpn_bundle(app, req, s));
     }
     if tool == "console" && req.method == "GET" {
         return Some(Resp::json(200, &json!(crate::ros::queries::console_commands())));
@@ -293,6 +296,63 @@ fn export(app: &Arc<App>, req: &Req, s: &Session) -> Resp {
             Resp::new(200, "text/plain; charset=utf-8", b).with("content-disposition", format!("attachment; filename=\"{file}\"")).with("cache-control", "no-store".into()).with("x-content-type-options", "nosniff".into())
         }
         Err(e) => Resp::error(502, &e),
+    }
+}
+
+/// A private key that is encrypted: PKCS#8 (`ENCRYPTED PRIVATE KEY`) or the traditional PEM form with
+/// `Proc-Type: 4,ENCRYPTED`. Anything else (a plain key, other text) is refused.
+pub fn encrypted_key(b: &[u8]) -> bool {
+    let Ok(t) = std::str::from_utf8(b) else { return false };
+    let t = t.trim();
+    let b64 = |l: &str| l.bytes().all(|c| c.is_ascii_alphanumeric() || b"+/=".contains(&c));
+    if let Some(body) = t.strip_prefix("-----BEGIN ENCRYPTED PRIVATE KEY-----").and_then(|r| r.strip_suffix("-----END ENCRYPTED PRIVATE KEY-----")) {
+        return body.lines().map(str::trim).all(b64);
+    }
+    let traditional = ["RSA", "EC"].iter().find_map(|k| t.strip_prefix(&format!("-----BEGIN {k} PRIVATE KEY-----")).and_then(|r| r.strip_suffix(&format!("-----END {k} PRIVATE KEY-----"))));
+    traditional.is_some_and(|body| {
+        let lines: Vec<&str> = body.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        lines.first() == Some(&"Proc-Type: 4,ENCRYPTED") && lines.get(1).is_some_and(|l| l.starts_with("DEK-Info: ") && l[10..].bytes().all(|c| c.is_ascii_alphanumeric() || b"-,".contains(&c))) && lines[2..].iter().all(|l| b64(l))
+    })
+}
+
+/// GET /api/v1/tools/ovpn-bundle?name=<name>: one PEM file for the other site of an OpenVPN site-to-site link: the
+/// CA's public certificate, the site's certificate and its private key, which RouterOS encrypted with the
+/// passphrase given when it was exported (`ovpn-client-certificate`). A key that isn't encrypted is never sent.
+/// Admin only, read over the writer like `export` (files need the ftp policy).
+fn ovpn_bundle(app: &Arc<App>, req: &Req, s: &Session) -> Resp {
+    if req.method != "GET" {
+        return Resp::error(405, "use GET");
+    }
+    if s.role != crate::store::Role::Admin {
+        return Resp::error(403, "admin role required");
+    }
+    let Ok(site) = site_name(&req.param("name").unwrap_or_default()) else { return Resp::error(400, "invalid site name") };
+    if app.demo.is_some() {
+        return Resp::error(409, "demo mode: downloads need a real router");
+    }
+    if let Err(wait) = limit(&s.csrf, Instant::now()) {
+        return Resp::error(429, "one download at a time: wait a moment").with("retry-after", wait.to_string());
+    }
+    if crate::features::can_write(app, s).is_err() {
+        return Resp::error(403, "downloading a file needs the write user: RouterOS only lets users with the ftp policy read files, and the read-only user must not have it");
+    }
+    let file = site_export(&site);
+    type Three = (Vec<u8>, Vec<u8>, Vec<u8>);
+    let read = |r: &mut dyn crate::ros::conn::Router| -> Result<Three, String> { Ok((read_file(r, OVPN_CA_FILE)?, read_file(r, &format!("{file}.crt"))?, read_file(r, &format!("{file}.key"))?)) };
+    match crate::features::writer(app, s).and_then(|mut r| read(&mut *r)) {
+        Err(e) if e.contains("not enough permissions") => Resp::error(502, "the write user may not read files: add the ftp policy to its group"),
+        Err(e) => Resp::error(502, &e),
+        Ok((ca, crt, key)) if ca.is_empty() || crt.is_empty() || key.is_empty() => Resp::error(404, "the exported files are missing: create the client certificate again"),
+        Ok((ca, crt, _)) if !public_pem(&ca) || !public_pem(&crt) => Resp::error(502, "a certificate file is not a plain PEM certificate, so nothing was downloaded"),
+        Ok((_, _, key)) if !encrypted_key(&key) => Resp::error(502, "the key file is not encrypted with a passphrase, so it was not downloaded"),
+        Ok((ca, crt, key)) => {
+            let mut b = Vec::new();
+            for part in [ca, crt, key] {
+                b.extend_from_slice(String::from_utf8_lossy(&part).trim().as_bytes());
+                b.push(b'\n');
+            }
+            Resp::new(200, "application/x-pem-file", b).with("content-disposition", format!("attachment; filename=\"tik-ovpn-site-{site}.pem\"")).with("cache-control", "no-store".into()).with("x-content-type-options", "nosniff".into())
+        }
     }
 }
 
@@ -517,6 +577,30 @@ mod tests {
         assert_eq!(handle(&app, with_session(req("GET", "/api/v1/tools/export?name=cert_export_tik-ovpn-ca.key", ""), &c, &csrf)).status, 400);
         assert_eq!(handle(&app, with_session(req("GET", "/api/v1/tools/export?name=cert_export_tik-ovpn-ca.p12", ""), &c, &csrf)).status, 400);
         assert_eq!(handle(&app, req("GET", "/api/v1/tools/export?name=cert_export_tik-ovpn-ca.crt", "")).status, 401);
+    }
+
+    #[test]
+    fn a_site_bundle_needs_an_encrypted_key() {
+        let pkcs8 = "-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIFHDBOBgkqhkiG9w0BBQ0w\nQTApBgkqhkiG9w0BBQww+/==\n-----END ENCRYPTED PRIVATE KEY-----\n";
+        let legacy = "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,0011AABB\n\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----\n";
+        assert!(encrypted_key(pkcs8.as_bytes()));
+        assert!(encrypted_key(legacy.as_bytes()));
+        for bad in [
+            "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----\n",
+            "-----BEGIN PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END PRIVATE KEY-----\n",
+            "-----BEGIN RSA PRIVATE KEY-----\nDEK-Info: AES-256-CBC,00\nProc-Type: 4,ENCRYPTED\nMIIE\n-----END RSA PRIVATE KEY-----",
+            "-----BEGIN ENCRYPTED PRIVATE KEY-----\n<x>\n-----END ENCRYPTED PRIVATE KEY-----",
+            "hello",
+        ] {
+            assert!(!encrypted_key(bad.as_bytes()), "{bad}");
+        }
+        // admin only, a valid site name, and the writer (read-only mode can't read files)
+        let app = Arc::new(app_with_router("read,api,test", Mode::ReadOnly));
+        let (c, csrf) = admin_session(&app);
+        assert_eq!(handle(&app, req("GET", "/api/v1/tools/ovpn-bundle?name=branch", "")).status, 401);
+        let r = handle(&app, with_session(req("GET", "/api/v1/tools/ovpn-bundle?name=../x", ""), &c, &csrf));
+        assert_eq!(r.status, 400, "{:?}", match &r.body { crate::http::Body::Bytes(b) => String::from_utf8_lossy(b).to_string(), _ => String::new() });
+        assert_eq!(handle(&app, with_session(req("GET", "/api/v1/tools/ovpn-bundle?name=branch", ""), &c, &csrf)).status, 403);
     }
 
     #[test]

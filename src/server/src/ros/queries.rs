@@ -91,7 +91,7 @@ const QUERIES: &[Q] = &[
     q("ospfNeighbors", "/routing/ospf/neighbor/print", &["instance", "address", "router-id", "state", "adjacency"]),
     q("bgpSessions", "/routing/bgp/session/print", &["name", "remote.address", "remote.as", "local.as", "established", "uptime", "prefix-count"]),
     q("routes", "/ip/route/print", &["dst-address", "gateway", "distance", "routing-table", "active", "dynamic", "static", "comment", "disabled", "check-gateway"]),
-    q("dnsStatic", "/ip/dns/static/print", &["name", "regexp", "address", "type", "cname", "mx-exchange", "text", "mx-preference", "srv-target", "srv-port", "srv-priority", "srv-weight", "ttl", "forward-to", "match-subdomain", "comment", "disabled"]),
+    q("dnsStatic", "/ip/dns/static/print", &["name", "regexp", "address", "type", "cname", "mx-exchange", "text", "mx-preference", "srv-target", "srv-port", "srv-priority", "srv-weight", "ttl", "forward-to", "match-subdomain", "address-list", "comment", "disabled"]),
     one("dnsCfg", "/ip/dns/print", &["servers", "use-doh-server", "allow-remote-requests", "mdns-repeat-ifaces"]).arrays(&["servers", "mdns-repeat-ifaces"]),
     // DNS servers learned from DHCP/PPPoE: state, not config, so its own key (drift.rs ignores it)
     one("dnsDyn", "/ip/dns/print", &["dynamic-servers"]).arrays(&["dynamic-servers"]),
@@ -166,7 +166,7 @@ const QUERIES: &[Q] = &[
     // connected L2TP/OpenVPN users; names and caller-id come from remote devices: plain text only
     q("pppActive", "/ppp/active/print", &["name", "service", "caller-id", "address", "uptime", "encoding"]),
     // never password
-    q("pppSecrets", "/ppp/secret/print", &["name", "service", "profile", "disabled", "comment"]),
+    q("pppSecrets", "/ppp/secret/print", &["name", "service", "profile", "remote-address", "disabled", "comment"]),
     q("pppProfiles", "/ppp/profile/print", &["name"]),
     q("backups", "/file/print", &["name", "type", "size", "last-modified"]).query(&[("type", "backup")]),
     // tikontrol's text exports (tik-*.rsc); RouterOS lists .rsc files as type "script"
@@ -525,7 +525,7 @@ pub mod tests {
         assert!(!f.seen.iter().flatten().any(|w| w.contains("private-key") || w.contains("on-event") || w.contains("passphrase")));
         // PPP passwords and the L2TP IPsec secret are never asked for
         let props = |p: &str| f.seen.iter().find(|w| w[0] == p).unwrap()[1].clone();
-        assert_eq!(props("/ppp/secret/print"), "=.proplist=name,service,profile,disabled,comment");
+        assert_eq!(props("/ppp/secret/print"), "=.proplist=name,service,profile,remote-address,disabled,comment");
         assert_eq!(props("/interface/l2tp-server/server/print"), "=.proplist=enabled,use-ipsec");
         assert_eq!(props("/ppp/active/print"), "=.proplist=name,service,caller-id,address,uptime,encoding");
     }

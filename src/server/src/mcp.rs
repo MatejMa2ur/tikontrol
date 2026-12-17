@@ -785,8 +785,9 @@ fn has_secret_field(v: &Value) -> bool {
 /// management service, UPnP, a DHCP relay (the outside server then decides gateway and DNS), a walled-garden entry (guests reach it without logging in), WPA-Enterprise Wi-Fi (a RADIUS server then decides who joins
 /// and on which VLAN) or switching it back to a shared password, an AP lock (a steered assistant could pin a device to a radio it can't
 /// reach, which locks it out). An assistant could be steered (prompt injection through a device name or SSID) into
-/// proposing its controller's own WireGuard key, and a busy admin might apply it. These are made in the web UI only.
-const ACCESS_KINDS: &[&str] = &["wifi-ap-lock", "wifi-enterprise", "remove-wifi-enterprise", "wireguard-peer", "wireguard-server", "wireguard-peer-enabled", "vpn-server", "vpn-user", "site-to-site", "back-to-home", "port-forward", "one-to-one-nat", "set-service", "set-upnp", "dhcp-relay", "igmp-proxy", "walled-garden", "wan-failover", "wan-balance", "wan-weights"];
+/// proposing its controller's own WireGuard key, and a busy admin might apply it. Domain routes reroute traffic (over a WAN
+/// or a VPN of the assistant's choosing, or back off the VPN when removed). These are made in the web UI only.
+const ACCESS_KINDS: &[&str] = &["wifi-ap-lock", "wifi-enterprise", "remove-wifi-enterprise", "wireguard-peer", "wireguard-server", "wireguard-peer-enabled", "vpn-server", "vpn-user", "site-to-site", "back-to-home", "port-forward", "one-to-one-nat", "set-service", "set-upnp", "dhcp-relay", "igmp-proxy", "walled-garden", "wan-failover", "wan-balance", "wan-weights", "domain-route", "remove-domain-route", "ovpn-site", "ovpn-client", "ovpn-client-certificate"];
 
 /// Whether the intent, or any intent inside a batch, grants access (or takes DNS protection away).
 fn grants_access(v: &Value) -> bool {
@@ -1129,6 +1130,10 @@ mod tests {
         assert!(!grants_access(&json!({ "kind": "wifi-guest", "master": "wlan1", "ssid": "x" })));
         assert!(grants_access(&json!({ "kind": "batch", "title": "t", "intents": [{ "kind": "remove-safe-search" }] })));
         assert!(grants_access(&json!({ "kind": "vpn-kill-switch", "name": "vpn1", "enabled": false })));
+        assert!(grants_access(&json!({ "kind": "domain-route", "name": "s", "domains": ["example.com"], "via": "wan", "interface": "ether2", "gateway": "203.0.113.1" })));
+        assert!(grants_access(&json!({ "kind": "batch", "title": "t", "intents": [{ "kind": "remove-domain-route", "name": "s" }] })), "taking a domain off the VPN reroutes it too");
+        assert!(grants_access(&json!({ "kind": "ovpn-site", "name": "branch", "local_address": "10.254.0.1", "remote_address": "10.254.0.2", "remote_subnets": ["10.0.1.0/24"] })));
+        assert!(grants_access(&json!({ "kind": "ovpn-client", "name": "hq", "connect_to": "vpn.example.net", "user": "branch", "certificate": "tik-ovpn-site-branch", "remote_subnets": ["10.0.0.0/24"] })));
         assert!(grants_access(&json!({ "kind": "vpn-kill-switch", "name": "vpn1" })));
         assert!(!grants_access(&json!({ "kind": "vpn-kill-switch", "name": "vpn1", "enabled": true })));
         assert!(grants_access(&json!({ "kind": "dhcp-alert", "interface": "bridge", "enabled": false })));

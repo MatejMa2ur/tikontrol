@@ -20,6 +20,8 @@ pub fn extra(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
     if let Some(r) = crate::discovery::route(app, req, s) { return Some(r) }
     if let Some(r) = crate::admins::route(app, req, s) { return Some(r) }
     if let Some(r) = crate::apikeys::route(app, req, s) { return Some(r) }
+    if let Some(r) = crate::invites::route(app, req, s) { return Some(r) }
+    if let Some(r) = crate::ddns::route(app, req, s) { return Some(r) }
     if let Some(r) = crate::drift::route(app, req, s) { return Some(r) }
     if let Some(r) = crate::siem::route(app, req, s) { return Some(r) }
     if let Some(r) = crate::wifiwatch::route(app, req, s) { return Some(r) }

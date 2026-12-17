@@ -96,7 +96,7 @@ fn secs(d: &str) -> Option<u32> {
 
 /// The rows of `path` tagged exactly `c` (the API query is not trusted to filter), as `add` ops with `keys`.
 /// Booleans come back as true/false and are written as yes/no.
-fn back(r: &mut dyn Router, path: &'static str, keys: &[&'static str], c: &str) -> Result<Vec<Op>, String> {
+pub(super) fn back(r: &mut dyn Router, path: &'static str, keys: &[&'static str], c: &str) -> Result<Vec<Op>, String> {
     let mut props = keys.to_vec();
     props.push("comment");
     let found = rows(r, path, &props, "comment", c)?;
@@ -118,16 +118,16 @@ fn back(r: &mut dyn Router, path: &'static str, keys: &[&'static str], c: &str) 
         .collect())
 }
 
-fn tagged(r: &mut dyn Router, path: &str, c: &str) -> Result<bool, String> {
+pub(super) fn tagged(r: &mut dyn Router, path: &str, c: &str) -> Result<bool, String> {
     Ok(rows(r, path, &["comment"], "comment", c)?.iter().any(|x| x.get("comment").is_some_and(|v| v == c)))
 }
 
-fn off(x: &Row) -> bool {
+pub(super) fn off(x: &Row) -> bool {
     x.get("disabled").is_some_and(|v| v == "true" || v == "yes")
 }
 
 /// A WAN interface name for these intents: a RouterOS name without spaces (it goes into tags and table names).
-fn wan_name(s: &str) -> Result<String, String> {
+pub(super) fn wan_name(s: &str) -> Result<String, String> {
     let n = ros_name(s)?;
     if n.contains(' ') {
         return Err(format!("{n:?}: WAN names with spaces aren't supported here"));
@@ -136,7 +136,7 @@ fn wan_name(s: &str) -> Result<String, String> {
 }
 
 /// The router's IPv4 addresses: (network, prefix length, interface), enabled ones only.
-fn addresses(r: &mut dyn Router) -> Result<Vec<(Ipv4Addr, u8, String)>, String> {
+pub(super) fn addresses(r: &mut dyn Router) -> Result<Vec<(Ipv4Addr, u8, String)>, String> {
     Ok(r.run(&Cmd::new(&format!("{ADDRESS}/print")).proplist(&["address", "interface", "disabled"]))?
         .iter()
         .filter(|x| !off(x))
@@ -158,7 +158,7 @@ fn inside(a: Ipv4Addr, n: Ipv4Addr, len: u8) -> bool {
 }
 
 /// The enabled members of the WAN interface list.
-fn wan_members(r: &mut dyn Router) -> Result<Vec<String>, String> {
+pub(super) fn wan_members(r: &mut dyn Router) -> Result<Vec<String>, String> {
     Ok(r.run(&Cmd::new(&format!("{MEMBER}/print")).proplist(&["list", "interface", "disabled"]))?
         .iter()
         .filter(|m| m.get("list").is_some_and(|l| l == "WAN") && !off(m))
@@ -169,7 +169,7 @@ fn wan_members(r: &mut dyn Router) -> Result<Vec<String>, String> {
 /// A WAN's gateway as a route takes it, bound to that WAN: `<ip>%<interface>` for an IPv4 gateway, which must be
 /// inside an address network on that interface; the interface itself for a point-to-point WAN (PPPoE, LTE).
 /// Also whether it is an address (check-gateway=ping only works there).
-fn gateway(g: &str, ifn: &str, addrs: &[(Ipv4Addr, u8, String)]) -> Result<(String, Option<Ipv4Addr>), String> {
+pub(super) fn gateway(g: &str, ifn: &str, addrs: &[(Ipv4Addr, u8, String)]) -> Result<(String, Option<Ipv4Addr>), String> {
     let g = g.trim();
     if let Ok(ip) = ipv4(g) {
         if !addrs.iter().any(|(n, len, i)| i == ifn && inside(ip, *n, *len)) {
@@ -326,7 +326,7 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
     })
 }
 
-const MANGLE_KEYS: &[&str] = &["chain", "in-interface", "in-interface-list", "connection-state", "connection-mark", "dst-address-type", "dst-address-list", "per-connection-classifier", "action", "new-connection-mark", "new-routing-mark", "passthrough", "disabled"];
+pub(super) const MANGLE_KEYS: &[&str] = &["chain", "in-interface", "in-interface-list", "connection-state", "connection-mark", "dst-address-type", "dst-address-list", "per-connection-classifier", "action", "new-connection-mark", "new-routing-mark", "passthrough", "disabled"];
 
 /// Marking stops first; a routing table goes last, once nothing points at it.
 fn removal() -> Vec<Op> {
