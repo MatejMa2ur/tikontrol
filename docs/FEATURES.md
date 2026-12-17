@@ -13,7 +13,7 @@ Clean-room: we copy the behaviour, never the assets.
 **Backing:** `ROS` = RouterOS API on the router · `CMR` = MikroTik CMR server · `tik` = our own logic/DB · `✗` = nothing can back it
 
 <!-- progress:start -->
-**Progress:** 139 ✅ · 181 🟨 · 0 🎨 · 9 ⬜ · 18 ➖ (347 items, 42% done) · 181 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
+**Progress:** 140 ✅ · 181 🟨 · 0 🎨 · 9 ⬜ · 18 ➖ (348 items, 42% done) · 181 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
 <!-- progress:end -->
 
 ---
@@ -331,6 +331,7 @@ Clean-room: we copy the behaviour, never the assets.
 | One-paste RouterOS installer (`deploy/install.rsc`, checks, api-ssl, App, static lease, DNS) and uninstaller ([INSTALL.md](INSTALL.md)) 🔌 run `install.rsc` and `uninstall.rsc` on a real router | tik + ROS `/app` | 1 | 🟨 |
 | Home server in one command (`deploy/selfhost.sh` + `compose.yaml`: finds the router and the LAN address and publishes the port only there, hardened container, prints the link and setup token; update, private backups, a restore that checks the archive and backs up first, uninstall that keeps data unless confirmed; tested end to end with Docker against a local image, including broken and hostile backups) 🔌 run it on a real home server against a real router, and once on Podman | tik + Docker/Podman | 1 | 🟨 |
 | CHR dev/test router (`src/scripts/chr.sh`, QEMU) | – | 0 | ✅ |
+| "What's new" card once after an upgrade to a new major release (0.Y before 1.0), and from Settings → System → About; highlights match the changelog (`lib/whatsnew.ts`, `tests/whatsnew.test.ts`) | tik | 1 | ✅ |
 
 ## UniFi Network 10.1 – 11.1 releases
 What each release announcement added, mapped to tikontrol. Rows for features already covered elsewhere point to their section and carry no status of their own, so they are not counted twice.

@@ -17,6 +17,7 @@
   import Devices from './pages/Devices.svelte'
   import SafeApply from './lib/ui/SafeApply.svelte'
   import PushDialog from './lib/ui/PushDialog.svelte'
+  import WhatsNew, { whatsNew, checkWhatsNew } from './lib/ui/WhatsNew.svelte'
   import Events from './pages/Events.svelte'
   import Insights from './pages/Insights.svelte'
   import Hotspot from './pages/Hotspot.svelte'
@@ -102,6 +103,8 @@
     const i = setInterval(tick, 30_000)
     return () => clearInterval(i)
   })
+  // App mounts only once signed in (main.ts): show the What's new card once after an upgrade
+  checkWhatsNew()
   let sites = $state<Site[]>([])
   if (isBackend) api<Site[]>('/sites').then((s) => (sites = s)).catch(() => {})
   const modeLabel =$derived(me?.readOnly ? 'Read-only' : 'Read & write')
@@ -149,6 +152,7 @@
 
 <SafeApply />
 <PushDialog />
+{#if whatsNew.open}<WhatsNew release={whatsNew.open} />{/if}
 <div class="shell">
   <nav class="rail" aria-label="Main">
     {#each pages as p, i}
