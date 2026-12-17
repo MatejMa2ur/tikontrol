@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+    <meta name="referrer" content="no-referrer">
+    <meta name="description" content="tikontrol: a personal, self-hosted web UI for MikroTik RouterOS routers. Read-only by default.">
+    <title>tikontrol · a personal web UI for MikroTik RouterOS</title>
+    <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="page">
+    <header class="hero">
+        <div class="bar">
+            <a class="brand" href="index.html">tik<span>ontrol</span></a>
+            <nav aria-label="Main">
+                <ul>
+                    <li><a href="index.html" aria-current="page">Home</a></li>
+                    <li><a href="#features">Features</a></li>
+                    <li><a href="#ways">Ways to run it</a></li>
+                    <li><a href="tikontrol.html">Project</a></li>
+                    <li><a href="https://github.com/MatejMa2ur/tikontrol/tree/master/docs">Docs</a></li>
+                    <li><a class="bar-cta" href="https://github.com/MatejMa2ur/tikontrol">Source on GitHub</a></li>
+                </ul>
+            </nav>
+        </div>
+
+        <div class="hero-body">
+            <div class="hero-copy">
+                <p class="kicker">Personal, non-commercial · early development</p>
+                <h1 class="display">A web UI for your <span>MikroTik router.</span></h1>
+                <p class="hero-lead">tikontrol is a self-hosted web interface for RouterOS: dashboard, clients, ports,
+                    Wi-Fi, networks, VPN and more. It is read-only by default, and every change it makes can undo
+                    itself.</p>
+                <div class="actions">
+                    <a class="button" href="tikontrol.html#install">How to install
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg>
+                    </a>
+                    <a class="button button--ghost" href="tikontrol.html">About the project</a>
+                </div>
+            </div>
+            <picture>
+                <source media="(prefers-color-scheme: dark)" srcset="img/dashboard-dark.webp">
+                <img class="hero-shot" src="img/dashboard-light.webp" width="2880" height="1800"
+                     alt="The tikontrol dashboard, showing fictional sample data.">
+            </picture>
+        </div>
+    </header>
+
+    <main id="main">
+        <section class="block" aria-labelledby="why">
+            <div class="inner narrow">
+                <p class="label">What it is</p>
+                <h2 class="statement" id="why">Your router stays in charge. tikontrol just makes it easier to see and
+                    change.</h2>
+                <p class="lead">tikontrol talks to RouterOS over the encrypted API with its own least-privilege user.
+                    RouterOS remains the source of truth, so WinBox and WebFig keep working next to it. No cloud, no
+                    account, no outbound calls.</p>
+            </div>
+        </section>
+
+        <section class="block block--grey" id="ways" aria-labelledby="ways-title">
+            <div class="inner">
+                <p class="label">Ways to run it</p>
+                <h2 class="title" id="ways-title">On the router, at home, or next to you</h2>
+                <div class="products">
+                    <article class="product">
+                        <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><g class="icon"><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 16.5h.01M11 16.5h.01M8 9a6 6 0 0 1 8 0M10.5 11.5a2.5 2.5 0 0 1 3 0"/></g></svg>
+                        <h3>On your router</h3>
+                        <p>One paste in the router terminal installs tikontrol as a RouterOS App (container) on a USB
+                            stick or microSD card. RouterOS 7.22 or later.</p>
+                    </article>
+                    <article class="product">
+                        <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><g class="icon"><rect x="4" y="3" width="16" height="7" rx="2"/><rect x="4" y="14" width="16" height="7" rx="2"/><path d="M8 6.5h.01M8 17.5h.01"/></g></svg>
+                        <h3>On a home server</h3>
+                        <p>Any Linux machine, NAS or Raspberry Pi with Docker or Podman. One script sets it up, finds
+                            your router, updates, backs up and restores.</p>
+                    </article>
+                    <a class="product" href="https://github.com/MatejMa2ur/tikontrol/blob/master/docs/COMPANION.md">
+                        <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><g class="icon"><rect x="4" y="4" width="16" height="11" rx="2"/><path d="M2 19h20"/></g></svg>
+                        <h3>Companion app (optional)</h3>
+                        <p>A small tray app for Windows, macOS and Linux: VPN home in one click, this computer's
+                            Wi-Fi and delay, and the MikroTik devices nearby.</p>
+                        <span class="more">Read about it
+                            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+                        </span>
+                    </a>
+                </div>
+            </div>
+        </section>
+
+        <section class="block" id="features" aria-labelledby="features-title">
+            <div class="inner">
+                <p class="label">Features</p>
+                <h2 class="title" id="features-title">The pages a home network needs</h2>
+
+                <div class="feature">
+                    <div>
+                        <span class="number">01</span>
+                        <h3>Clients at a glance</h3>
+                        <p>Every device on the network with its address, connection, signal and traffic, refreshed in
+                            the background. Polling slows down by itself when the router's CPU is busy.</p>
+                    </div>
+                    <picture>
+                        <source media="(prefers-color-scheme: dark)" srcset="img/clients-dark.webp">
+                        <img class="shot" src="img/clients-light.webp" width="2880" height="1800" loading="lazy"
+                             alt="The Clients page with a list of fictional devices.">
+                    </picture>
+                </div>
+
+                <div class="feature feature--flip">
+                    <div>
+                        <span class="number">02</span>
+                        <h3>Ports you can see</h3>
+                        <p>A drawing of the router's front panel with link state, speed, role and what is connected
+                            to each port. Make, model and Wi-Fi capabilities are detected, not configured.</p>
+                    </div>
+                    <picture>
+                        <source media="(prefers-color-scheme: dark)" srcset="img/ports-dark.webp">
+                        <img class="shot" src="img/ports-light.webp" width="2880" height="1800" loading="lazy"
+                             alt="The Ports tab: a drawing of a router's ports above a table of port details, with fictional data.">
+                    </picture>
+                </div>
+
+                <div class="feature">
+                    <div>
+                        <span class="number">03</span>
+                        <h3>Settings with a safety net</h3>
+                        <p>Wi-Fi, networks, internet, VPN and security settings. Every change is shown before it is
+                            applied, and the router undoes it after 5 minutes unless you confirm it.</p>
+                    </div>
+                    <picture>
+                        <source media="(prefers-color-scheme: dark)" srcset="img/settings-dark.webp">
+                        <img class="shot" src="img/settings-light.webp" width="2880" height="1800" loading="lazy"
+                             alt="Settings, WiFi page with a suggested fix and radio settings, with fictional data.">
+                    </picture>
+                </div>
+            </div>
+        </section>
+
+        <div class="split">
+            <section class="split-card dark" aria-labelledby="safe-title">
+                <p class="label">Safe apply</p>
+                <h2 class="split-title" id="safe-title">Changes that undo themselves</h2>
+                <p class="split-lead">tikontrol is read-only until you switch it to read &amp; write. Then each change
+                    goes through Safe apply, with an exact undo prepared before anything is touched.</p>
+            </section>
+            <section class="split-card" aria-label="How Safe apply works">
+                <ol class="timeline">
+                    <li><strong>Review</strong><span>You see the exact change and its risk before it is sent.</span></li>
+                    <li><strong>Apply</strong><span>The router applies it and schedules its own undo.</span></li>
+                    <li><strong>Confirm or let it roll back</strong><span>Confirm from the browser within 5 minutes,
+                        or the router puts everything back by itself.</span></li>
+                </ol>
+            </section>
+        </div>
+
+        <section class="block" aria-label="Facts">
+            <div class="inner facts">
+                <div class="fact">
+                    <h3>Small</h3>
+                    <p>One binary of a few MB with the web UI built in, capped at 48 MB of RAM on the router.</p>
+                </div>
+                <div class="fact">
+                    <h3>Private</h3>
+                    <p>No telemetry and no outbound calls by default. An optional MCP endpoint for AI assistants is
+                        off until you set it up.</p>
+                </div>
+                <div class="fact">
+                    <h3>Open</h3>
+                    <p>Released under the Zero-Clause BSD license. Light and dark themes.</p>
+                </div>
+            </div>
+        </section>
+
+        <section class="join" aria-labelledby="try-title">
+            <div class="join-card">
+                <p class="label">Try it</p>
+                <h2 class="join-title" id="try-title">See it without a router</h2>
+                <p class="join-text">The UI runs on fictional sample data in development mode, so you can look around
+                    before installing anything.</p>
+                <a class="button button--dark" href="tikontrol.html#install">Install guide
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+                </a>
+            </div>
+            <ol class="join-steps">
+                <li><span>Clone the repository from GitHub.</span></li>
+                <li><span>Run <code>npm install</code> and <code>npm run dev</code> in <code>src/ui</code>.</span></li>
+                <li><span>Open the local address it prints and explore.</span></li>
+            </ol>
+        </section>
+    </main>
+
+    <footer class="footer">
+        <div class="footer-top">
+            <div>
+                <a class="brand" href="index.html">tik<span>ontrol</span></a>
+                <p class="footer-claim">A personal web UI for MikroTik RouterOS, read-only by default.</p>
+            </div>
+            <nav aria-labelledby="f-site">
+                <h2 id="f-site">This site</h2>
+                <a href="index.html">Home</a>
+                <a href="tikontrol.html">Project</a>
+                <a href="tikontrol.html#install">Install</a>
+                <a href="tikontrol.html#security">Security</a>
+            </nav>
+            <nav aria-labelledby="f-repo">
+                <h2 id="f-repo">Repository</h2>
+                <a href="https://github.com/MatejMa2ur/tikontrol">Source code</a>
+                <a href="https://github.com/MatejMa2ur/tikontrol/tree/master/docs">Documentation</a>
+                <a href="https://github.com/MatejMa2ur/tikontrol/blob/master/docs/FEATURES.md">Progress</a>
+                <a href="https://github.com/MatejMa2ur/tikontrol/issues">Issues</a>
+            </nav>
+        </div>
+        <div class="footer-bottom">
+            <p>tikontrol is a personal, non-commercial project, provided as is, without any warranty: use it at your
+                own risk. It is not affiliated with, endorsed by or sponsored by MikroTik or Ubiquiti. MikroTik,
+                RouterOS and WinBox are trademarks of Mikrotīkls SIA. UniFi is a trademark of Ubiquiti Inc.</p>
+        </div>
+    </footer>
+</div>
+</body>
+</html>
