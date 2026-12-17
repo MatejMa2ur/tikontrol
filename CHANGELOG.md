@@ -16,6 +16,9 @@ still waiting for a test on real hardware.
   small tray app. It picks up the VPN profile downloaded from Connect a device in one click, connects home through
   the computer's own WireGuard (by itself when away), and shows this computer's Wi-Fi and delay, whether tikontrol is
   reachable and the MikroTik devices nearby. Releases attach builds for each OS.
+- **Security › DNS protection:** SafeSearch for Google (every country domain), Bing and DuckDuckGo, with YouTube
+  Restricted Mode off, moderate or strict; and "Stop DNS bypass", which answers DNS sent to other servers from the
+  router and blocks DNS over TLS and well-known DNS-over-HTTPS resolvers for devices on the LAN list.
 - Profiles from Connect a device carry tikontrol's address as a comment, so the companion needs no typing.
 
 ## [0.1.0] - 2026-12-16

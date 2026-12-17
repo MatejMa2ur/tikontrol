@@ -77,6 +77,23 @@
   const unblock = (d: string) => review(`Unblock ${d}`, [`/ip/firewall/filter/remove [find comment="tik:app:${d}"]`, `/ip/dns/static/remove [find comment="tik:app:${d}"]`], { kind: 'unblock-domain', domain: d })
 
   // ---------- ad blocking / content filtering ----------
+  // ---------- DNS protection: tik:safesearch DNS records, tik:dnsguard rules (src/server/src/intents/security.rs) ----------
+  const safeRows = (raw.dnsStatic ?? []).filter((r: any) => r.comment === 'tik:safesearch')
+  const ytNow = (): string => {
+    const yt = safeRows.find((r: any) => r.name === 'www.youtube.com')?.cname
+    return !safeRows.length ? 'none' : yt === 'restrict.youtube.com' ? 'strict' : yt === 'restrictmoderate.youtube.com' ? 'moderate' : 'off'
+  }
+  const safeNow = ytNow()
+  let safe = $state(safeNow)
+  const guardOn = (raw.nat ?? []).some((r: any) => r.comment === 'tik:dnsguard')
+  const remoteDns = raw.dnsCfg?.['allow-remote-requests'] === true || raw.dnsCfg?.['allow-remote-requests'] === 'true'
+  const applySafe = () => safe === 'none'
+    ? review('SafeSearch off', ['/ip/dns/static/remove [find comment="tik:safesearch"]'], { kind: 'remove-safe-search' })
+    : review('SafeSearch on', ['/ip/dns/static/remove [find comment="tik:safesearch"]', '/ip/dns/static/add name=www.google.com type=CNAME cname=forcesafesearch.google.com comment=tik:safesearch', '# … Bing, DuckDuckGo, Google country domains and YouTube the same way'], { kind: 'safe-search', youtube: safe })
+  const toggleGuard = () => guardOn
+    ? review('Allow DNS bypass again', ['/ip/firewall/nat/remove [find comment="tik:dnsguard"]', '/ip/firewall/filter/remove [find comment="tik:dnsguard"]', '/ip/firewall/address-list/remove [find comment="tik:dnsguard"]', '/ip/dns/static/remove [find comment="tik:dnsguard"]'], { kind: 'remove-force-local-dns' })
+    : review('Stop DNS bypass', ['/ip/firewall/nat/add chain=dstnat in-interface-list=LAN protocol=udp dst-port=53 dst-address-type=!local action=redirect to-ports=53 comment=tik:dnsguard', '/ip/firewall/filter/add chain=forward in-interface-list=LAN protocol=tcp dst-port=853 action=reject comment=tik:dnsguard', '# … and DNS-over-HTTPS resolvers in list tik-doh blocked on port 443'], { kind: 'force-local-dns' })
+
   const adlists: any[] = raw.adlist ?? []
   let adUrl = $state('')
   // presets: the server maps the id to a fixed URL (ADLIST_PRESETS in src/server/src/intents/security.rs); shown here only
@@ -249,6 +266,19 @@
   {/if}
 </Section>
 
+<Section title="DNS protection" desc="For the whole router: every device that asks this router for DNS gets filtered search results, and devices on the LAN list can't use another DNS server instead." ros="/ip/dns/static/print where comment=&quot;tik:safesearch&quot;; /ip/firewall/nat/print where comment=&quot;tik:dnsguard&quot;">
+  <Field label="SafeSearch" help="Google, Bing and DuckDuckGo show filtered results; YouTube Restricted Mode hides mature videos.">
+    <select bind:value={safe} aria-label="SafeSearch">
+      <option value="none">Off</option><option value="off">On, YouTube unrestricted</option><option value="moderate">On, YouTube moderate</option><option value="strict">On, YouTube strict</option>
+    </select>
+    <button class="btn primary" disabled={safe === safeNow} onclick={applySafe}>Review & apply</button>
+  </Field>
+  <Field label="Stop DNS bypass" help={remoteDns || guardOn ? 'Answers DNS sent to other servers from the router, and blocks DNS over TLS and well-known DNS-over-HTTPS servers. Without it, SafeSearch and content filters are easy to skip.' : 'Needs the router to answer DNS for devices (Allow remote requests in DNS settings).'}>
+    <span class="pill" class:ok={guardOn}>{guardOn ? 'On' : 'Off'}</span>
+    <button class="btn small" disabled={!guardOn && !remoteDns} onclick={toggleGuard}>{guardOn ? 'Turn off' : 'Turn on'}</button>
+  </Field>
+</Section>
+
 <Section title="Ad blocking & content filtering" desc="RouterOS DNS adlists: every name in a list resolves to nothing. Add an ad-block, family or adult-content list by its https URL (hosts format)." ros="/ip/dns/adlist/print">
   <Field label="Blocked names"><span>{adblock.names.toLocaleString()} · {adblock.hits.toLocaleString()} blocked lookups</span></Field>
   {#if adlists.length}
@@ -259,7 +289,7 @@
           <button class="btn small" onclick={() => review('Remove content filter list', [`/ip/dns/adlist/remove [find url="${l.url}"]`], { kind: 'remove-adlist', url: l.url })}>Remove</button>{/if}</td></tr>{/each}</tbody></table></div>
   {:else}<div class="muted small">No lists yet.</div>{/if}
   <h3 class="sub">Presets</h3>
-  <p class="muted small">Third-party lists, off until you add one: the router downloads them from raw.githubusercontent.com (the public StevenBlack/hosts project on GitHub), which sees your public IP. Each also blocks ads and malware. DNS filtering is easy to bypass: devices using DNS over HTTPS or another resolver are not filtered. To send a network's devices to a family-safe resolver instead, set its Content filtering in Settings › <a href="#/settings/networks">Networks</a>.</p>
+  <p class="muted small">Third-party lists, off until you add one: the router downloads them from raw.githubusercontent.com (the public StevenBlack/hosts project on GitHub), which sees your public IP. Each also blocks ads and malware. DNS filtering is easy to bypass: devices using DNS over HTTPS or another resolver are not filtered unless Stop DNS bypass is on. To send a network's devices to a family-safe resolver instead, set its Content filtering in Settings › <a href="#/settings/networks">Networks</a>.</p>
   <div class="presets">{#each presets as p}
     <button class="btn small" disabled={hasList(p.url)} onclick={() => review(`Add content filter: ${p.label}`, [`/ip/dns/adlist/add url=${p.url} ssl-verify=yes`], { kind: 'add-adlist-preset', preset: p.id })} title={p.url}>{#if hasList(p.url)}{p.label}: added{:else}<Icon name="plus" size={14} /> {p.label}{/if}</button>
   {/each}</div>
