@@ -1,7 +1,7 @@
 // Run from the repo root: node --test tests/wifiplus.test.ts
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { freeRadios, nightOptimise, validTime, wifiWan } from '../src/ui/src/lib/wifiplus.ts'
+import { freeRadios, nightOptimise, tuningIntent, tuningOf, validRekey, validTime, wifiWan } from '../src/ui/src/lib/wifiplus.ts'
 
 // a made-up router on the wifi package
 const raw = {
@@ -39,4 +39,21 @@ test('validTime', () => {
   assert.ok(!validTime('24:00'))
   assert.ok(!validTime('3:30'))
   assert.ok(!validTime('03:60'))
+})
+
+test('wifi tuning reads the SSID and sends only what changed', () => {
+  const legacy = {
+    wifi: [{ name: 'wlan1', 'security-profile': 'home', 'multicast-helper': 'default', 'basic-rates-a/g': ['12Mbps'], 'supported-rates-b': [] }],
+    secProfiles: [{ name: 'home', 'management-protection': 'allowed', 'group-key-update': '10m' }],
+  }
+  const t = tuningOf(legacy, true, 'wlan1')
+  assert.deepEqual(t, { pmf: 'allowed', dtim: 1, rekey: '10m', mcast: false, minRate: 12 })
+  assert.equal(tuningIntent('wireless', ['wlan1'], t, t), undefined)
+  assert.deepEqual(tuningIntent('wireless', ['wlan1'], t, { ...t, mcast: true, minRate: 1, dtim: 5 }), { kind: 'wifi-tuning', package: 'wireless', interfaces: ['wlan1'], multicast_unicast: true, min_rate: 1 })
+  assert.equal(tuningOf({ wifi: [{ name: 'wlan1', 'supported-rates-b': ['1Mbps'] }] }, true, 'wlan1').minRate, 1)
+  const n = tuningOf({ wifiNew: [{ name: 'wifi1', 'configuration.dtim-period': '3', 'configuration.multicast-enhance': 'enabled' }] }, false, 'wifi1')
+  assert.deepEqual(n, { pmf: 'allowed', dtim: 3, rekey: '1h', mcast: true, minRate: 1 })
+  assert.deepEqual(tuningIntent('wifi', ['wifi1'], n, { ...n, pmf: 'required', dtim: 1, minRate: 6 }), { kind: 'wifi-tuning', package: 'wifi', interfaces: ['wifi1'], pmf: 'required', dtim: 1 })
+  assert.ok(validRekey('30s') && validRekey('1d') && validRekey('90m'))
+  assert.ok(!validRekey('10s') && !validRekey('2d') && !validRekey('1w') && !validRekey('h') && !validRekey(''))
 })

@@ -149,13 +149,28 @@ enum W {
     /// Every night at `time`, restart each radio on an automatic channel so it picks the least busy one again.
     WifiNightOptimise { time: String },
     RemoveWifiNightOptimise {},
+    /// Fine-tuning per SSID: PMF (802.11w), DTIM period, group rekey interval, multicast to unicast and the
+    /// lowest data rate clients may use. Each field is optional; only the given ones change.
+    WifiTuning {
+        #[serde(default)]
+        package: Pkg,
+        interfaces: Vec<String>,
+        /// "disabled", "allowed" (optional) or "required"
+        pmf: Option<String>,
+        dtim: Option<u8>,
+        /// e.g. "1h"; 30s to 1d
+        group_rekey: Option<String>,
+        multicast_unicast: Option<bool>,
+        /// lowest rate in Mbps: 1 (all rates, the default), 6, 12 or 24. Legacy wireless only.
+        min_rate: Option<u8>,
+    },
 }
 
 fn wan_distance() -> u8 {
     20
 }
 
-const KINDS: &[&str] = &["wifi-network", "wifi-radio", "wifi-radio-enabled", "wifi-guest", "remove-wifi-guest", "wifi-access-list", "remove-wifi-access-list", "wifi-signal-range", "remove-wifi-signal-range", "wifi-schedule", "remove-wifi-schedule", "wifi-client-vlan", "remove-wifi-client-vlan", "wifi-private-psk", "remove-wifi-private-psk", "wifi-roaming", "wifi-mlo", "wifi-passpoint", "remove-wifi-passpoint", "wifi-wan", "remove-wifi-wan", "wifi-night-optimise", "remove-wifi-night-optimise"];
+const KINDS: &[&str] = &["wifi-network", "wifi-radio", "wifi-radio-enabled", "wifi-guest", "remove-wifi-guest", "wifi-access-list", "remove-wifi-access-list", "wifi-signal-range", "remove-wifi-signal-range", "wifi-schedule", "remove-wifi-schedule", "wifi-client-vlan", "remove-wifi-client-vlan", "wifi-private-psk", "remove-wifi-private-psk", "wifi-roaming", "wifi-mlo", "wifi-passpoint", "remove-wifi-passpoint", "wifi-wan", "remove-wifi-wan", "wifi-night-optimise", "remove-wifi-night-optimise", "wifi-tuning"];
 
 /// Which Wi-Fi package this router runs: the one whose menu lists at least one interface. An empty menu
 /// isn't enough: RouterOS 7.25 has `/interface/wifi` even on a CHR with no radio at all.
@@ -297,6 +312,25 @@ fn readd(path: &'static str, keys: &[&'static str], rows: &[Row]) -> Vec<Op> {
 fn first_id(r: &mut dyn Router, path: &str) -> Result<Option<String>, String> {
     Ok(r.run(&Cmd::new(&format!("{path}/print")).proplist(&[".id"]))?.first().and_then(|x| x.get(".id").cloned()))
 }
+
+/// A RouterOS duration such as "30s", "10m", "1h" or "1d", from 30 seconds to a day.
+fn rekey(s: &str) -> Result<String, String> {
+    let bad = || "group rekey must be like 30s, 10m, 1h or 1d (30 seconds to 1 day)".to_string();
+    let (n, unit) = s.split_at(s.len().saturating_sub(1));
+    let n: u32 = if n.len() <= 5 && n.bytes().all(|b| b.is_ascii_digit()) { n.parse().map_err(|_| bad())? } else { return Err(bad()) };
+    let secs = n.checked_mul(match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86400,
+        _ => return Err(bad()),
+    }).ok_or_else(bad)?;
+    if (30..=86400).contains(&secs) { Ok(format!("{n}{unit}")) } else { Err(bad()) }
+}
+
+/// 802.11a/g OFDM rates; the 802.11b rates (1, 2, 5.5 and 11 Mbps) go when the minimum is 6 or more.
+const AG_RATES: [u8; 8] = [6, 9, 12, 18, 24, 36, 48, 54];
+const RATE_KEYS: [&str; 4] = ["basic-rates-b", "supported-rates-b", "basic-rates-a/g", "supported-rates-a/g"];
 
 const PASS_WARNING: &str = "High risk: every client on this network disconnects and must join with the new password, including this browser if it uses this Wi-Fi. The old password can't be restored automatically: tikontrol never reads Wi-Fi passwords, so an automatic revert restores the other settings only and the new password stays.";
 const SCHED: &str = "/system/scheduler";
@@ -731,6 +765,113 @@ fn build(w: W, r: &mut dyn Router) -> Result<Plan, String> {
                 revertible: false,
             })
         }
+        W::WifiTuning { package: pkg, interfaces, pmf, dtim, group_rekey, multicast_unicast, min_rate } => {
+            if interfaces.is_empty() || interfaces.len() > 8 {
+                return Err("pick 1-8 Wi-Fi interfaces".into());
+            }
+            let ifs = interfaces.iter().map(|i| ifname(i)).collect::<Result<Vec<_>, _>>()?;
+            if let Some(m) = pmf.as_deref() {
+                if !["disabled", "allowed", "required"].contains(&m) {
+                    return Err("PMF must be disabled, allowed or required".into());
+                }
+            }
+            if dtim.is_some_and(|d| !(1..=15).contains(&d)) {
+                return Err("DTIM period must be 1-15".into());
+            }
+            let rekey = group_rekey.as_deref().map(rekey).transpose()?;
+            if min_rate.is_some_and(|m| ![1, 6, 12, 24].contains(&m)) {
+                return Err("minimum rate must be 1, 6, 12 or 24 Mbps".into());
+            }
+            if pmf.is_none() && dtim.is_none() && rekey.is_none() && multicast_unicast.is_none() && min_rate.is_none() {
+                return Err("nothing to change".into());
+            }
+            if pkg == Pkg::Wireless && dtim.is_some() {
+                return Err(format!("the DTIM period {NEW_PKG_ONLY}"));
+            }
+            if pkg == Pkg::Wifi && min_rate.is_some() {
+                return Err("a minimum data rate is only supported on the legacy wireless package".into());
+            }
+            let (mut ops, mut undo) = (vec![], vec![]);
+            let mut warnings = vec!["Clients on these interfaces reconnect.".to_string()];
+            for i in &ifs {
+                let mut f: Vec<(&'static str, Option<String>)> = vec![];
+                if let Some(on) = multicast_unicast {
+                    f.push(match pkg {
+                        Pkg::Wireless => ("multicast-helper", Some(if on { "full" } else { "default" }.into())),
+                        Pkg::Wifi => ("configuration.multicast-enhance", Some(if on { "enabled" } else { "disabled" }.into())),
+                    });
+                }
+                if pkg == Pkg::Wifi {
+                    if let Some(d) = dtim {
+                        f.push(("configuration.dtim-period", Some(d.to_string())));
+                    }
+                    if let Some(m) = &pmf {
+                        f.push(("security.management-protection", Some(m.clone())));
+                    }
+                    if let Some(k) = &rekey {
+                        f.push(("security.group-key-update", Some(k.clone())));
+                    }
+                }
+                match min_rate {
+                    Some(1) => f.extend(RATE_KEYS.iter().map(|k| (*k, None))),
+                    Some(m) => {
+                        let ag: Vec<String> = AG_RATES.iter().filter(|r| **r >= m).map(|r| format!("{r}Mbps")).collect();
+                        f.extend([("basic-rates-b", Some(String::new())), ("supported-rates-b", Some(String::new())), ("basic-rates-a/g", Some(format!("{m}Mbps"))), ("supported-rates-a/g", Some(ag.join(",")))]);
+                    }
+                    None => {}
+                }
+                if !f.is_empty() {
+                    let (o, u) = set_fields(r, pkg.path(), i, f)?;
+                    ops.extend(o);
+                    undo.splice(0..0, u);
+                }
+            }
+            if pkg == Pkg::Wireless && (pmf.is_some() || rekey.is_some()) {
+                // legacy: PMF and the group key live in the interface's security profile
+                let mut profiles: Vec<String> = vec![];
+                for i in &ifs {
+                    let rows = r.run(&Cmd::new("/interface/wireless/print").proplist(&["security-profile"]).query("name", i))?;
+                    let p = rows.first().and_then(|x| x.get("security-profile")).cloned().ok_or_else(|| format!("no Wi-Fi interface {i}"))?;
+                    if !profiles.contains(&p) {
+                        profiles.push(p);
+                    }
+                }
+                for p in &profiles {
+                    let p = ifname(p)?;
+                    let mut f: Vec<(&'static str, Option<String>)> = vec![];
+                    if let Some(m) = &pmf {
+                        f.push(("management-protection", Some(m.clone())));
+                    }
+                    if let Some(k) = &rekey {
+                        f.push(("group-key-update", Some(k.clone())));
+                    }
+                    let (o, u) = set_fields(r, "/interface/wireless/security-profiles", &p, f)?;
+                    ops.extend(o);
+                    undo.splice(0..0, u);
+                    if p == "default" {
+                        warnings.push("The security profile \"default\" may be shared with other interfaces: they change too.".into());
+                    }
+                }
+            }
+            match pmf.as_deref() {
+                Some("required") => warnings.push("With PMF required, older devices that don't support 802.11w can't join. \"Allowed\" protects the devices that can and lets the rest in.".into()),
+                Some("disabled") => warnings.push("WPA3 needs PMF: with PMF off, WPA3 clients can't join. Use \"allowed\" for a WPA2/WPA3 network.".into()),
+                _ => {}
+            }
+            if dtim.is_some_and(|d| d > 3) {
+                warnings.push("A long DTIM period saves phone battery but delays broadcast and multicast traffic (casting, discovery, some calls).".into());
+            }
+            if multicast_unicast == Some(true) {
+                warnings.push("Each client gets its own copy of multicast traffic (IPTV, casting): more reliable, but it uses more airtime when many clients watch the same stream.".into());
+            }
+            if min_rate.is_some_and(|m| m > 1) {
+                warnings.push("Old 802.11b-only devices can no longer join, and devices at the edge of coverage drop sooner and roam to a closer access point.".into());
+            }
+            let title = format!("Wi-Fi tuning on {}", ifs.join(", "));
+            let mut p = plan(title, Risk::Medium, ops, undo);
+            p.warnings.extend(warnings);
+            Ok(p)
+        }
         W::WifiRoaming { interfaces, ft, steering } => {
             if interfaces.is_empty() || interfaces.len() > 8 {
                 return Err("pick 1-8 Wi-Fi interfaces".into());
@@ -1059,6 +1200,49 @@ mod tests {
         assert!(go(json!({"kind": "wifi-roaming", "interfaces": ["wlan1"], "ft": true}), &mut legacy()).unwrap_err().contains("new wifi package"));
         assert!(go(json!({"kind": "wifi-roaming", "interfaces": ["wifi1"]}), &mut f).is_err());
         assert!(go(json!({"kind": "wifi-roaming", "interfaces": ["wifi1"], "ft": true}), &mut no_wifi()).unwrap_err().contains("no Wi-Fi"));
+    }
+
+    #[test]
+    fn tuning_on_the_new_package_sets_pmf_dtim_rekey_and_multicast() {
+        let mut f = new_pkg();
+        f.answers.insert("/interface/wifi/print".into(), Ok(vec![row(&[("name", "wifi1"), ("security.management-protection", "allowed"), ("configuration.dtim-period", "1")])]));
+        let p = go(json!({"kind": "wifi-tuning", "package": "wifi", "interfaces": ["wifi1"], "pmf": "required", "dtim": 3, "group_rekey": "1h", "multicast_unicast": true}), &mut f).unwrap();
+        assert_eq!(p.cli(), [r#"/interface/wifi/set [find name="wifi1"] configuration.multicast-enhance=enabled configuration.dtim-period=3 security.management-protection=required security.group-key-update=1h"#]);
+        assert_eq!(p.undo_cli(), [
+            r#"/interface/wifi/set [find name="wifi1"] configuration.dtim-period=1 security.management-protection=allowed"#,
+            r#"/interface/wifi/unset [find name="wifi1"] value-name=configuration.multicast-enhance"#,
+            r#"/interface/wifi/unset [find name="wifi1"] value-name=security.group-key-update"#,
+        ]);
+        assert!(p.warnings.iter().any(|w| w.contains("802.11w")));
+        let bad = |v: Value, f: &mut Fake| go(v, f).unwrap_err();
+        assert!(bad(json!({"kind": "wifi-tuning", "package": "wifi", "interfaces": ["wifi1"], "min_rate": 6}), &mut f).contains("legacy"));
+        assert!(bad(json!({"kind": "wifi-tuning", "package": "wifi", "interfaces": ["wifi1"], "pmf": "maybe"}), &mut f).contains("PMF"));
+        assert!(bad(json!({"kind": "wifi-tuning", "package": "wifi", "interfaces": ["wifi1"], "dtim": 0}), &mut f).contains("DTIM"));
+        assert!(bad(json!({"kind": "wifi-tuning", "package": "wifi", "interfaces": ["wifi1"]}), &mut f).contains("nothing"));
+        for k in ["10s", "2d", "1w", "h", "", "99999999s", "1h;x"] {
+            assert!(bad(json!({"kind": "wifi-tuning", "package": "wifi", "interfaces": ["wifi1"], "group_rekey": k}), &mut f).contains("rekey"), "{k}");
+        }
+    }
+
+    #[test]
+    fn tuning_on_legacy_uses_the_security_profile_and_rates() {
+        let mut f = legacy();
+        f.answers.insert("/interface/wireless/print".into(), Ok(vec![row(&[("name", "wlan1"), ("security-profile", "home"), ("multicast-helper", "default"), ("basic-rates-a/g", "6Mbps"), ("supported-rates-a/g", "6Mbps,9Mbps,12Mbps,18Mbps,24Mbps,36Mbps,48Mbps,54Mbps"), ("basic-rates-b", "1Mbps"), ("supported-rates-b", "1Mbps,2Mbps,5.5Mbps,11Mbps")])]));
+        f.answers.insert("/interface/wireless/security-profiles/print".into(), Ok(vec![row(&[("name", "home"), ("management-protection", "disabled"), ("group-key-update", "5m")])]));
+        let p = go(json!({"kind": "wifi-tuning", "interfaces": ["wlan1"], "pmf": "allowed", "group_rekey": "1h", "multicast_unicast": true, "min_rate": 12}), &mut f).unwrap();
+        assert_eq!(p.cli(), [
+            r#"/interface/wireless/set [find name="wlan1"] multicast-helper=full basic-rates-b="" supported-rates-b="" basic-rates-a/g=12Mbps supported-rates-a/g=12Mbps,18Mbps,24Mbps,36Mbps,48Mbps,54Mbps"#,
+            r#"/interface/wireless/security-profiles/set [find name="home"] management-protection=allowed group-key-update=1h"#,
+        ]);
+        assert_eq!(p.undo_cli(), [
+            r#"/interface/wireless/security-profiles/set [find name="home"] management-protection=disabled group-key-update=5m"#,
+            r#"/interface/wireless/set [find name="wlan1"] multicast-helper=default basic-rates-b=1Mbps supported-rates-b=1Mbps,2Mbps,5.5Mbps,11Mbps basic-rates-a/g=6Mbps supported-rates-a/g=6Mbps,9Mbps,12Mbps,18Mbps,24Mbps,36Mbps,48Mbps,54Mbps"#,
+        ]);
+        let p = go(json!({"kind": "wifi-tuning", "interfaces": ["wlan1"], "min_rate": 1}), &mut f).unwrap();
+        assert_eq!(p.cli().len(), 4);
+        assert!(p.cli()[0].contains("unset") && p.cli()[0].contains("basic-rates-b"));
+        assert!(go(json!({"kind": "wifi-tuning", "interfaces": ["wlan1"], "dtim": 2}), &mut f).unwrap_err().contains("new wifi package"));
+        assert!(go(json!({"kind": "wifi-tuning", "interfaces": ["wlan1"], "min_rate": 5}), &mut f).unwrap_err().contains("minimum rate"));
     }
 
     #[test]
