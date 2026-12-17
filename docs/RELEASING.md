@@ -51,7 +51,22 @@ The secrets reach only the signing step, which runs only for a release tag. Revo
 in your Apple Developer account if one of them leaks. Check a signed download with
 `spctl --assess --type execute --verbose=2 "tikontrol companion.app"` (it should say `source=Notarized Developer ID`).
 
-Windows signing needs a separate code-signing certificate; the Windows build stays unsigned for now.
+## Signing the Windows companion (optional)
+
+[SignPath Foundation](https://signpath.org) signs open-source projects for free. Its certificate names SignPath
+Foundation as the publisher, and each signed file points to this project. tikontrol fits its rules as far as this
+repository can show: an OSI licence (0BSD), public source, builds made only by GitHub Actions from that source,
+and a [code signing policy](CODE_SIGNING.md). SignPath decides on the application; check their current terms
+before applying.
+
+1. Apply at signpath.org with this repository. Once accepted, SignPath creates the project and its signing policy.
+2. In the repository, add the secret `SIGNPATH_API_TOKEN` (a SignPath CI user's token, under **Settings → Secrets and
+   variables → Actions**) and the variables `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG` and
+   `SIGNPATH_SIGNING_POLICY_SLUG` (same page, **Variables**).
+3. On the next release tag, `release.yml` uploads the unsigned `tikontrol-companion.exe`, SignPath asks the approver
+   to confirm, and the signed file goes into the zip. The job waits up to an hour for that approval.
+
+Without the token the Windows build stays unsigned, as before.
 
 ## Checking a download
 

@@ -12,8 +12,8 @@ permissions:
 
 jobs:
   companion:
-    # Windows is unsigned (SmartScreen asks once). macOS is signed and notarised when the optional MACOS_* and
-    # NOTARY_* secrets exist (docs/RELEASING.md), else unsigned and Gatekeeper asks once (docs/COMPANION.md).
+    # Optional signing (docs/RELEASING.md): Windows through SignPath when SIGNPATH_API_TOKEN exists, macOS with a
+    # Developer ID when the MACOS_* and NOTARY_* secrets exist. Without them the builds are unsigned (docs/COMPANION.md).
     strategy:
       matrix:
         include:
@@ -48,7 +48,7 @@ jobs:
           b=src/companion/target/$TARGET/release
           mkdir pkg && cp src/companion/THIRD_PARTY_LICENSES.txt LICENSE pkg/
           case "$TARGET" in
-            *windows*) cp $b/tikontrol-companion.exe pkg/ && (cd pkg && 7z a ../$FILE .) ;;
+            *windows*) cp $b/tikontrol-companion.exe pkg/ ;;  # signed and zipped by the steps below
             *darwin*)
               a="pkg/tikontrol companion.app/Contents"
               mkdir -p "$a/MacOS" && cp $b/tikontrol-companion "$a/MacOS/"
@@ -63,6 +63,44 @@ jobs:
                 '</dict></plist>' > "$a/Info.plist" ;;  # signed and zipped by the next two steps
             *) cp $b/tikontrol-companion pkg/ && tar -C pkg -czf $FILE . ;;
           esac
+      - name: Is Windows signing set up?
+        id: signpath
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        run: |
+          if [ -n "$TOKEN" ]; then echo "on=true" >> "$GITHUB_OUTPUT"; else echo "::notice::No SIGNPATH_API_TOKEN: the Windows companion stays unsigned"; fi
+      - name: Upload the unsigned exe for SignPath
+        id: unsigned
+        if: steps.signpath.outputs.on == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-windows-exe
+          path: pkg/tikontrol-companion.exe
+          retention-days: 1
+      - name: Sign on SignPath (Windows)
+        # SignPath signs only what this workflow built from the public repository; a person approves each request there
+        if: steps.signpath.outputs.on == 'true'
+        uses: SignPath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed
+      - name: Zip (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          FILE: ${{ matrix.file }}
+        run: |
+          set -eu
+          if [ -f signed/tikontrol-companion.exe ]; then cp signed/tikontrol-companion.exe pkg/; fi
+          (cd pkg && 7z a ../$FILE .)
       - name: Sign and notarise (macOS, when the secrets exist)
         # Secrets reach only this step, as env vars written to files under RUNNER_TEMP, never as arguments or output.
         if: runner.os == 'macOS'
