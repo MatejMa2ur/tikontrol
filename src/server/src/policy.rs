@@ -37,6 +37,7 @@ pub fn writer_name() -> String {
     reader_name().replacen(READER_NAME, WRITER_NAME, 1)
 }
 
+/// One character longer than a reader name: `tikontrol-write` is one longer than `tikontrol-read`.
 fn valid_writer(n: &str) -> bool {
     n.starts_with(WRITER_NAME) && n.len() <= 33 && n.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
@@ -116,7 +117,8 @@ fn ensure_user(r: &mut dyn Router, group: &str, policies: &[&str], name: &str, a
         Some(i) => Cmd::new("/user/set").arg(".id", &i),
         None => Cmd::new("/user/add").arg("name", name),
     };
-    r.run(&user.arg("group", group).arg("address", address).arg("password", password).arg("comment", OWNED))?;
+    // disabled=no: a writer disabled when tikontrol went back to read-only works again
+    r.run(&user.arg("group", group).arg("address", address).arg("password", password).arg("disabled", "no").arg("comment", OWNED))?;
     Ok(())
 }
 
@@ -207,7 +209,7 @@ mod tests {
         f.answers.insert("/user/print".into(), Ok(vec![row(&[(".id", "*5"), ("name", "tikontrol-read")])]));
         ensure_reader(&mut f, "tikontrol-read", "192.0.2.5/32", "pw").unwrap();
         assert_eq!(f.seen[1], ["/user/group/add", "=name=tikontrol-read", "=policy=read,api,test", "=comment=tik: tikontrol"]);
-        assert_eq!(f.seen[3], ["/user/set", "=.id=*5", "=group=tikontrol-read", "=address=192.0.2.5/32", "=password=pw", "=comment=tik: tikontrol"]);
+        assert_eq!(f.seen[3], ["/user/set", "=.id=*5", "=group=tikontrol-read", "=address=192.0.2.5/32", "=password=pw", "=disabled=no", "=comment=tik: tikontrol"]);
     }
 
     #[test]
@@ -215,7 +217,7 @@ mod tests {
         let mut f = Fake::default();
         f.answers.insert("/user/print".into(), Ok(vec![row(&[(".id", "*5"), ("name", "tikontrol-read")])]));
         ensure_reader(&mut f, "tikontrol-read-dev", "192.0.2.9/32", "pw").unwrap();
-        assert_eq!(f.seen[3], ["/user/add", "=name=tikontrol-read-dev", "=group=tikontrol-read", "=address=192.0.2.9/32", "=password=pw", "=comment=tik: tikontrol"]);
+        assert_eq!(f.seen[3], ["/user/add", "=name=tikontrol-read-dev", "=group=tikontrol-read", "=address=192.0.2.9/32", "=password=pw", "=disabled=no", "=comment=tik: tikontrol"]);
         for bad in ["admin", "tikontrol-read x", "tikontrol-READ", "tikontrol-read-a-very-long-name-xx"] {
             assert!(ensure_reader(&mut f, bad, "192.0.2.9/32", "pw").is_err(), "{bad}");
         }
@@ -226,7 +228,7 @@ mod tests {
         let mut f = Fake::default();
         ensure_writer(&mut f, "tikontrol-write", "192.0.2.5/32", "pw").unwrap();
         assert_eq!(f.seen[1], ["/user/group/add", "=name=tikontrol-write", "=policy=read,write,api,test,ftp", "=comment=tik: tikontrol"]);
-        assert_eq!(f.seen[3], ["/user/add", "=name=tikontrol-write", "=group=tikontrol-write", "=address=192.0.2.5/32", "=password=pw", "=comment=tik: tikontrol"]);
+        assert_eq!(f.seen[3], ["/user/add", "=name=tikontrol-write", "=group=tikontrol-write", "=address=192.0.2.5/32", "=password=pw", "=disabled=no", "=comment=tik: tikontrol"]);
         for bad in ["admin", "tikontrol-read", "tikontrol-write x"] {
             assert!(ensure_writer(&mut f, bad, "192.0.2.5/32", "pw").is_err(), "{bad}");
         }

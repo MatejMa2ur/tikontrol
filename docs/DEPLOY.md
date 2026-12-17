@@ -36,7 +36,7 @@ How this proves ownership: instead of the setup token, you prove you own the rou
 
 Fresh router without API-SSL: the page shows the commands that create a certificate and turn on API-SSL (and turn off the plain API). Paste them in a RouterOS terminal and try again.
 
-**Another router** (Settings → Control plane → Sites → Add) works the same way: after compare-the-fingerprint, sign in once with that router's admin account and tikontrol creates its `tikontrol-read` user there. Choosing "Read and write → A stored writer user" also creates `tikontrol-write` (read, write, api, test, ftp; no policy, sensitive, password or reboot) with a random password stored encrypted; going back to read-only this way disables a `tikontrol-write` that tikontrol made. Without an admin account, "Create the users with commands instead" shows the commands to paste.
+**Another router** (Settings → Control plane → Sites → Add) works the same way: after compare-the-fingerprint, sign in once with that router's admin account and tikontrol creates its `tikontrol-read` user there. Choosing "Read and write → A stored writer user" also creates `tikontrol-write` (read, write, api, test, ftp; no policy, sensitive, password or reboot) with a random password stored encrypted; going back to read-only this way disables a `tikontrol-write` that tikontrol made. Changes on another site's router always run as such a stored writer (a MikroTik sign-in goes to the main router). An admin in the `tikontrol-read` or `tikontrol-write` group, or one of those users, is refused, and so is a router already connected as another site. Without an admin account, "Create the users with commands instead" shows the commands to paste.
 
 No admin account at first start: use **the setup token** (fallback).
 
