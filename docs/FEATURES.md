@@ -13,7 +13,7 @@ Clean-room: we copy the behaviour, never the assets.
 **Backing:** `ROS` = RouterOS API on the router · `CMR` = MikroTik CMR server · `tik` = our own logic/DB · `✗` = nothing can back it
 
 <!-- progress:start -->
-**Progress:** 133 ✅ · 153 🟨 · 0 🎨 · 34 ⬜ · 18 ➖ (338 items, 42% done) · 153 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
+**Progress:** 133 ✅ · 154 🟨 · 0 🎨 · 33 ⬜ · 18 ➖ (338 items, 42% done) · 154 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
 <!-- progress:end -->
 
 ---
@@ -386,7 +386,7 @@ before building it. Each row names the RouterOS feature that could back it.
 | WiFi settings | PMF (802.11w): Protected Management Frames, set to required, optional or off (SSID → Tuning; security profile or security.management-protection) 🔌 apply on a real AP and check the router accepts the property name | ROS legacy security-profile `management-protection`; `wifi` `security.management-protection` | 3 | 🟨 |
 | WiFi settings | DTIM period and group rekey interval (SSID → Tuning; DTIM on the wifi package only) 🔌 apply on a real AP and check the router accepts the property name | ROS `wifi` `configuration.dtim-period`, `security.group-key-update`; legacy `group-key-update` (check DTIM on legacy) | 4 | 🟨 |
 | WiFi settings | Proxy ARP (the AP answers ARP for its clients) and UAPSD | ✗ mostly: ROS `arp=proxy-arp` is per interface at L3 and does not do the same thing; I found no UAPSD knob | – | ➖ |
-| WiFi settings | Minimum RSSI per SSID or radio: disconnect clients below a signal level. Today it is only used inside the 2.4 GHz fix. | ROS access-list `signal-range` (+ `allow-signal-out-of-range`) | 3 | ⬜ |
+| WiFi settings | Minimum RSSI per SSID or radio: disconnect clients below a signal level. Per interface in the SSID editor (Advanced: off or -90 to -50 dBm), read from the tik:sigrange:<if> access-list rule; also in the client drawer's 2.4 GHz fix. 🔌 check on both packages that the accept rule with `signal-range` plus the reject rule disconnect weak clients only, and that removing it restores access. | ROS access-list `signal-range` (+ `allow-signal-out-of-range`) | 3 | 🟨 |
 | WiFi settings | WPA2/WPA3-Enterprise SSID with a RADIUS-assigned VLAN (802.1X Wi-Fi). Today RADIUS appears only under Passpoint and Profiles. | ROS `wifi` `security.authentication-types=wpa2-eap,wpa3-eap` + `/interface/wifi/aaa`; legacy `eap-methods=passthrough`; VLAN from RADIUS attributes | 4 | ⬜ |
 | WiFi settings | Wireless meshing / wireless uplink between APs | ROS `wifi` station-bridge/WDS, legacy `station-bridge`/`wds`; CAPsMAN over a wireless backhaul | 4 | ⬜ |
 | Alarm Manager | More alarm triggers: rogue DHCP, IP conflict, loop detected, PoE overload/fault, STP topology change, VPN user connected/disconnected, admin sign-in from a new address, firmware available, rogue AP using our SSID. Tracked today: device offline, WAN down, new client, CPU/RAM. | ROS `/ip/dhcp-server/alert`, ethernet `loop-protect` status, `/interface/ethernet/poe` status, bridge/STP log topics, `/ppp/active`, wireless scan (rogue AP) | 2 | ⬜ |

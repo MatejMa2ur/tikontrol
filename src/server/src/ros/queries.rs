@@ -73,7 +73,7 @@ const QUERIES: &[Q] = &[
     q("addresses", "/ip/address/print", &["address", "interface", "comment"]),
     q("linkQuality", "/interface/wireless/registration-table/print", &["mac-address", "tx-ccq", "p-throughput"]),
     // ponytail: dotted proplist names are unverified over the API (docs/NEXT_STEPS.md)
-    q("wifiNew", "/interface/wifi/print", &["name", "channel.band", "channel.width", "configuration.ssid", "running", "disabled", "master-interface", "configuration.hide-ssid", "datapath.client-isolation", "security.authentication-types", "security.ft", "steering.rrm", "steering.wnm", "interworking", "security.management-protection", "security.group-key-update", "configuration.dtim-period", "configuration.multicast-enhance", "comment"]).arrays(&["security.authentication-types"]),
+    q("wifiNew", "/interface/wifi/print", &["name", "channel.band", "channel.frequency", "channel.width", "configuration.ssid", "running", "disabled", "master-interface", "configuration.hide-ssid", "datapath.client-isolation", "security.authentication-types", "security.ft", "steering.rrm", "steering.wnm", "interworking", "security.management-protection", "security.group-key-update", "configuration.dtim-period", "configuration.multicast-enhance", "comment"]).arrays(&["security.authentication-types"]),
     // Wi-Fi 7: MLO lives on /interface/wifi/network; a radio that can do it reports an ml-group
     q("wifiNetworks", "/interface/wifi/network/print", &["name", "ssid", "mlo", "disabled"]),
     q("wifiRadios", "/interface/wifi/radio/print", &["name", "ml-group"]),

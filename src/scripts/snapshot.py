@@ -34,7 +34,7 @@ Q = {
     "linkQuality": "[/interface/wireless/registration-table/print as-value proplist=mac-address,tx-ccq,p-throughput]",
     "radios": "[/interface/wireless/monitor [find] once as-value]",
     # newer boards use the `wifi` package instead; each router answers one of the two sets
-    "wifiNew": "[/interface/wifi/print as-value proplist=name,channel.band,channel.width,configuration.ssid,running,disabled,master-interface,configuration.hide-ssid,datapath.client-isolation,security.authentication-types,comment]",
+    "wifiNew": "[/interface/wifi/print as-value proplist=name,channel.band,channel.frequency,channel.width,configuration.ssid,running,disabled,master-interface,configuration.hide-ssid,datapath.client-isolation,security.authentication-types,comment]",
     "radiosNew": "[/interface/wifi/monitor [find] once as-value]",
     "stationsNew": "[/interface/wifi/registration-table/print as-value proplist=interface,mac-address,signal,tx-rate,rx-rate,uptime,bytes,last-ip,band,ssid]",
     # --- settings pages (explicit proplists: never keys, passphrases or script bodies) ---

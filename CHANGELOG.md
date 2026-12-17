@@ -26,6 +26,14 @@ still waiting for a test on real hardware.
 - **Hotspot › Vouchers: data quota and speed limit.** A voucher batch can carry a quota (e.g. 1G, download and upload
   together) and a speed limit per device (e.g. 10M/2M, through the batch's own user profile, removed with the
   batch). Not yet checked on real hardware.
+- **WiFi Doctor:** checks the Wi-Fi settings for common mistakes (2.4 GHz at 40 MHz, old WPA, different security
+  per band, WPA3 with protected management frames off, a radio on a DFS channel, overlapping 2.4 GHz channels,
+  802.11b rates still on, an open SSID without client isolation). Findings show in the Dashboard's Health Checks
+  and on Settings → WiFi, where most have a "Review fix" button that goes through Safe apply. Not yet checked on
+  real hardware.
+- **WiFi › Minimum signal** (edit an SSID, Advanced): per interface and on any band, disconnect clients weaker than
+  -90 to -50 dBm, or switch it off. The signal-limit warnings no longer assume 5 GHz. Not yet checked on real
+  hardware.
 - **WiFi › Tuning** (edit an SSID): protected management frames (802.11w), DTIM period (wifi package), group
   rekey interval, multicast to unicast, and a minimum data rate that drops 802.11b (legacy wireless). Only the
   changed settings are sent, each with an exact undo. Not yet checked on real hardware.

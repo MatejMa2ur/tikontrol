@@ -1,0 +1,82 @@
+// Run from the repo root: node --test tests/wifidoctor.test.ts
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { wifiDoctor } from '../src/ui/src/lib/wifidoctor.ts'
+import { normalizeWifi } from '../src/ui/src/lib/hardware.ts'
+
+// a made-up legacy router with every mistake WiFi Doctor knows
+const legacy = {
+  wifi: [
+    { name: 'wlan1', ssid: 'Test net', band: '2ghz-b/g/n', frequency: 'auto', 'channel-width': '20/40mhz-XX', 'security-profile': 'home', 'default-forwarding': true, 'rate-set': 'default', disabled: false },
+    { name: 'wlan2', ssid: 'Test net', band: '5ghz-a/n/ac', frequency: 5500, 'channel-width': '20/40/80/160mhz-XXXXXXXX', 'security-profile': 'strong', 'default-forwarding': true, disabled: false },
+    { name: 'wlan3', ssid: 'Cafe', 'master-interface': 'wlan1', 'security-profile': 'open', 'default-forwarding': true, disabled: false },
+    { name: 'wlan4', ssid: 'Off', band: '2ghz-b/g/n', 'security-profile': 'open', disabled: true },
+  ],
+  radios: [{ channel: '2442/20-Ce/gn(17dBm)' }, { channel: '5500/20-Ceee/ac/DP(23dBm)' }, {}, {}],
+  secProfiles: [
+    { name: 'home', mode: 'dynamic-keys', 'authentication-types': ['wpa2-psk'], 'management-protection': 'disabled' },
+    { name: 'strong', mode: 'dynamic-keys', 'authentication-types': ['wpa2-psk', 'wpa3-psk'], 'management-protection': 'disabled' },
+    { name: 'open', mode: 'none', 'authentication-types': [] },
+  ],
+}
+
+const byId = (f: ReturnType<typeof wifiDoctor>) => Object.fromEntries(f.map((x) => [x.id.split(':')[0], x]))
+
+test('legacy: every check fires with the exact fix intent', () => {
+  const f = wifiDoctor(legacy)
+  const g = byId(f)
+  assert.deepEqual(Object.keys(g).sort(), ['dfs', 'minrate', 'mixed', 'open', 'overlap24', 'pmf', 'width24'])
+  assert.deepEqual(g.width24.fix!.intent, { kind: 'wifi-radio', package: 'wireless', interface: 'wlan1', width: '20mhz' })
+  // monitor says 2442 = channel 7: closest clean one is 6
+  assert.deepEqual(g.overlap24.fix!.intent, { kind: 'wifi-radio', package: 'wireless', interface: 'wlan1', frequency: '2437' })
+  assert.equal(g.dfs.level, 'info') // the SSID is also on 2.4 GHz
+  assert.deepEqual(g.dfs.fix!.intent, { kind: 'wifi-radio', package: 'wireless', interface: 'wlan2', frequency: '5180', width: '20/40/80mhz-XXXX' })
+  assert.deepEqual(g.minrate.fix!.intent, { kind: 'wifi-tuning', package: 'wireless', interfaces: ['wlan1'], min_rate: 6 })
+  assert.deepEqual(g.mixed.fix!.intent, { kind: 'wifi-network', package: 'wireless', interfaces: ['wlan1', 'wlan2'], security: 'wpa2-wpa3' })
+  assert.deepEqual(g.pmf.fix!.intent, { kind: 'wifi-tuning', package: 'wireless', interfaces: ['wlan2'], pmf: 'allowed' })
+  assert.deepEqual(g.open.fix!.intent, { kind: 'wifi-network', package: 'wireless', interfaces: ['wlan3'], isolated: true })
+  // worst first; disabled wlan4 is ignored; every finding links to the Wi-Fi settings
+  assert.equal(f[0].level, 'bad')
+  assert.ok(f.every((x) => x.href === '#/settings/wifi' && !x.title.includes('wlan4')))
+  // normalised input (as data.ts passes it) gives the same answer
+  assert.deepEqual(wifiDoctor(normalizeWifi(legacy)), f)
+})
+
+test('a clean config has no findings', () => {
+  const clean = {
+    wifi: [
+      { name: 'wlan1', ssid: 'Test net', band: '2ghz-g/n', frequency: 2412, 'channel-width': '20mhz', 'security-profile': 'p', 'rate-set': 'default', disabled: false },
+      { name: 'wlan2', ssid: 'Test net', band: '5ghz-a/n/ac', frequency: 'auto', 'channel-width': '20/40/80mhz-XXXX', 'security-profile': 'p', disabled: false },
+      { name: 'wlan3', ssid: 'Guest', 'master-interface': 'wlan1', 'security-profile': 'none', 'default-forwarding': false, disabled: false },
+    ],
+    radios: [{ channel: '2412/20/gn' }, { channel: '5180/20-Ceee/ac' }],
+    secProfiles: [{ name: 'p', mode: 'dynamic-keys', 'authentication-types': ['wpa2-psk', 'wpa3-psk'], 'management-protection': 'allowed' }, { name: 'none', mode: 'none' }],
+  }
+  assert.deepEqual(wifiDoctor(clean), [])
+  assert.deepEqual(wifiDoctor({}), [])
+  assert.deepEqual(wifiDoctor({ wifi: 'no such command' }), [])
+})
+
+test('wifi package: DFS without fallback, old WPA, channel clash, no fix for EAP', () => {
+  const raw = {
+    wifiNew: [
+      { name: 'wifi1', 'channel.band': '5ghz-ax', 'channel.frequency': '5260', 'channel.width': '20/40/80mhz', 'configuration.ssid': 'Five only', 'security.authentication-types': ['wpa-psk', 'wpa2-psk'], disabled: false },
+      { name: 'wifi2', 'channel.band': '2ghz-ax', 'channel.frequency': '2412', 'channel.width': '20mhz', 'configuration.ssid': 'Work', 'security.authentication-types': ['wpa-eap', 'wpa2-eap'], disabled: false },
+      { name: 'wifi3', 'channel.band': '2ghz-ax', 'channel.frequency': '2422', 'channel.width': '20mhz', 'configuration.ssid': 'Other', disabled: false },
+      { name: 'wifi4', 'channel.band': '2ghz-ax', 'configuration.ssid': 'Uplink', comment: 'tik:wifiwan', disabled: false },
+    ],
+  }
+  const g = byId(wifiDoctor(raw))
+  assert.equal(g.dfs.level, 'warn')
+  assert.deepEqual(g.dfs.fix!.intent, { kind: 'wifi-radio', package: 'wifi', interface: 'wifi1', frequency: '5180' })
+  const wpa1 = wifiDoctor(raw).filter((x) => x.id.startsWith('wpa1:'))
+  assert.deepEqual(wpa1.map((x) => [x.id, x.fix?.intent]), [
+    ['wpa1:Five only', { kind: 'wifi-network', package: 'wifi', interfaces: ['wifi1'], security: 'wpa2' }],
+    ['wpa1:Work', undefined],
+  ])
+  assert.equal(g.clash24.title, 'wifi2 and wifi3 share 2.4 GHz airtime')
+  assert.ok(!g.minrate, 'no minimum-rate check on the wifi package')
+  assert.ok(!wifiDoctor(raw).some((x) => x.title.includes('wifi4')), 'the Wi-Fi uplink is not an access point')
+  // a list of frequencies is not a fixed channel
+  assert.ok(!byId(wifiDoctor({ wifiNew: [{ ...raw.wifiNew[0], 'channel.frequency': '5180,5260', 'security.authentication-types': ['wpa2-psk'] }] })).dfs)
+})

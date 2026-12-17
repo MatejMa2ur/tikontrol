@@ -1,7 +1,7 @@
 // Run from the repo root: node --test tests/wifiplus.test.ts
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { freeRadios, nightOptimise, tuningIntent, tuningOf, tuningValid, validRekey, validTime, wifiWan } from '../src/ui/src/lib/wifiplus.ts'
+import { freeRadios, nightOptimise, sigRangeIntent, sigRangeOf, validSig, tuningIntent, tuningOf, tuningValid, validRekey, validTime, wifiWan } from '../src/ui/src/lib/wifiplus.ts'
 
 // a made-up router on the wifi package
 const raw = {
@@ -63,4 +63,21 @@ test('wifi tuning reads the SSID and sends only what changed', () => {
   assert.ok(!tuningValid(t, { ...t, dtim: null as unknown as number }))
   assert.ok(validRekey('30s') && validRekey('1d') && validRekey('90m'))
   assert.ok(!validRekey('10s') && !validRekey('2d') && !validRekey('1w') && !validRekey('h') && !validRekey(''))
+})
+
+test('minimum signal: read from the tik:sigrange rule, intent only when it changes', () => {
+  const raw = { accessList: [
+    { interface: 'wlan2', 'signal-range': '-72..120', authentication: true, comment: 'tik:sigrange:wlan2' },
+    { interface: 'wlan2', authentication: false, comment: 'tik:sigrange:wlan2' },
+    { interface: 'wlan1', 'signal-range': '-60..120', comment: 'someone else' },
+  ] }
+  assert.equal(sigRangeOf(raw, 'wlan2'), -72)
+  assert.equal(sigRangeOf(raw, 'wlan1'), null)
+  assert.equal(sigRangeOf({ accessListNew: [{ 'signal-range': '-80..120', action: 'accept', comment: 'tik:sigrange:wifi1' }] }, 'wifi1'), -80)
+  assert.equal(sigRangeOf({}, 'wlan1'), null)
+  assert.deepEqual(sigRangeIntent('wireless', 'wlan2', -72, -75), { kind: 'wifi-signal-range', package: 'wireless', interface: 'wlan2', min: -75 })
+  assert.deepEqual(sigRangeIntent('wifi', 'wifi1', -72, null), { kind: 'remove-wifi-signal-range', package: 'wifi', interface: 'wifi1' })
+  assert.equal(sigRangeIntent('wifi', 'wifi1', -72, -72), undefined)
+  assert.equal(sigRangeIntent('wifi', 'wifi1', null, -40), undefined)
+  assert.ok(validSig(-90) && validSig(-50) && validSig(null) && !validSig(-91) && !validSig(-49) && !validSig(-70.5))
 })

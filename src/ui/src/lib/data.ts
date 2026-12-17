@@ -11,6 +11,7 @@ import { securityAudit, type Insight } from './security'
 import { uplinkOf } from './topology'
 import { ipv6Status } from './ipv6'
 import { resilience as resilienceOf } from './resilience'
+import { wifiDoctor } from './wifidoctor'
 export type { Kind, Insight }
 
 const files = import.meta.glob('./*.json', { eager: true, import: 'default' }) as Record<string, any>
@@ -261,6 +262,8 @@ const insights: Insight[] = [
   ...(flappers.length
     ? [{ level: 'warn' as const, title: `${flappers.length} device${flappers.length > 1 ? 's' : ''} switching bands`, detail: `${flappers.map((c) => c.name).join(', ')} keep hopping between 2.4 and 5 GHz on the same SSID. Usually weak 5 GHz signal at their location. Open the device to see why and how to fix it.`, ros: '/interface/wireless/registration-table/print', href: flappers.length === 1 ? `#/clients/${flappers[0].mac}` : '#/clients' }]
     : []),
+  // WiFi Doctor (lib/wifidoctor.ts): config mistakes; the fixes are offered on Settings → WiFi
+  ...wifiDoctor(raw),
   ...(router.firmware && router.firmwareUpgrade && router.firmware !== router.firmwareUpgrade
     ? [{ level: 'warn' as const, title: 'RouterBOOT upgrade pending', detail: `Firmware ${router.firmware} → ${router.firmwareUpgrade} is ready and applies on next reboot.`, ros: '/system/routerboard/upgrade' }]
     : []),
