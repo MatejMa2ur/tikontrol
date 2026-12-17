@@ -46,7 +46,7 @@ for t in times:
     minute += rng.randint(1, 45)
     newtime[t] = "2026-01-%02d %02d:%02d:%02d" % (10 + minute // 1440, minute // 60 % 24, minute % 60, rng.randint(0, 59))
 
-KEEP = {"cpu-count", "cpu-frequency", "total-memory", "total-hdd-space", "port", "mtu", "pvid", "distance", "endpoint-port", "registered-clients", "loss"}
+KEEP = {"cpu-count", "cpu-frequency", "total-memory", "total-hdd-space", "port", "mtu", "l2mtu", "max-l2mtu", "pvid", "distance", "endpoint-port", "registered-clients", "loss"}
 RATES = ["144Mbps-20MHz/2S", "300Mbps-40MHz/2S", "433Mbps-80MHz/1S", "866Mbps-80MHz/2S"]
 NAMES = [("sonos|speaker", "Speaker"), ("arch|qemu|vm", "dev-vm"), ("zima|nas|server", "home-server"), ("pc|desktop|laptop", "desktop-pc"), ("gw|hub|bridge", "smart-hub")]
 
@@ -92,6 +92,10 @@ def scrub(x, key=""):
 
 
 d = scrub(d)
+# SFP modules: no real vendor or part number in the sample
+for m in d.get("sfpMon") if isinstance(d.get("sfpMon"), list) else []:
+    if isinstance(m, dict):
+        m.update({k: v for k, v in (("sfp-vendor-name", "Example Optics"), ("sfp-vendor-part-number", "EX-SFP-10G")) if m.get(k)})
 d["identity"] = "Router"
 d["cloud"] = {**d.get("cloud", {}), "public-address": None, "dns-name": None}
 d["clock"] = {"time-zone-name": "Etc/UTC", "date": "2026-01-15", "time": "12:00:00"}

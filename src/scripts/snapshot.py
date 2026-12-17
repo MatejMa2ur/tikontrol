@@ -19,7 +19,7 @@ Q = {
     "cloud": '({"public-address"=[/ip/cloud/get public-address];"dns-name"=[/ip/cloud/get dns-name];"back-to-home-vpn"=[/ip/cloud/get back-to-home-vpn];"ddns-enabled"=[/ip/cloud/get ddns-enabled]})',
     "wanTraffic": "[/interface/monitor-traffic ether1 once as-value]",
     "interfaces": "[/interface/print as-value proplist=name,type,running,disabled,rx-byte,tx-byte,comment,mac-address]",
-    "ethernet": "[/interface/ethernet/print as-value proplist=name,running,disabled]",
+    "ethernet": "[/interface/ethernet/print as-value proplist=name,running,disabled,mtu,l2mtu,max-l2mtu,rx-flow-control,tx-flow-control]",
     "wifi": "[/interface/wireless/print as-value proplist=name,ssid,band,frequency,channel-width,running,disabled,mode,master-interface,security-profile,hide-ssid,default-forwarding,default-ap-tx-limit,default-client-tx-limit,comment]",
     "stations": "[/interface/wireless/registration-table/print as-value proplist=interface,mac-address,signal-strength,tx-rate,rx-rate,uptime,bytes,last-ip]",
     "leases": "[/ip/dhcp-server/lease/print as-value proplist=address,mac-address,host-name,comment,status,dynamic,last-seen,class-id]",
@@ -144,6 +144,9 @@ for name, ip in [("Cloudflare", "1.1.1.1"), ("Google", "8.8.8.8"), ("Quad9", "9.
     loss = re.search(r"packet-loss=(\d+)%", out)
     snap["latency"][name] = {"ms": round(int(m[1] or 0) + int(m[2] or 0) / 1000, 1) if m else None, "loss": int(loss[1]) if loss else None}
 if isinstance(snap.get("etherMon"), list):
+    # SFP cages: transceiver details (no serial number), same fields as the server's sfpMon
+    sfp = ("name", "sfp-module-present", "sfp-type", "sfp-vendor-name", "sfp-vendor-part-number", "sfp-wavelength", "sfp-temperature", "sfp-supply-voltage", "sfp-tx-power", "sfp-rx-power")
+    snap["sfpMon"] = [{k: r.get(k) for k in sfp} for r in snap["etherMon"] if re.search(r"sfp", str(r.get("name")), re.I) or str(r.get("name", "")).lower().startswith("combo")]
     snap["etherMon"] = [{k: r.get(k) for k in ("name", "status", "rate", "full-duplex", "auto-negotiation")} for r in snap["etherMon"]]
 if isinstance(snap.get("poeMon"), list):
     snap["poeMon"] = [{k: r.get(k) for k in ("name", "poe-out-status", "poe-out-voltage", "poe-out-current", "poe-out-power")} for r in snap["poeMon"]]

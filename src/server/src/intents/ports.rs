@@ -6,6 +6,9 @@
 //! sending a command the chip ignores. Settings read their current values so the inverse restores
 //! exactly them; objects we create carry `comment=tik:<kind>:<key>`.
 //!
+//! Jumbo frames and flow control (`set-port-frames`) set `mtu`, `l2mtu` and `rx-/tx-flow-control` on one ethernet port,
+//! each only if the router reported it (the undo puts back exactly what was read); the L2 MTU is capped by `max-l2mtu`.
+//!
 //! Port lock (`lock-port`) is two bridge filter rules tagged `tik:portlock:<port>`: frames entering the port
 //! from any other source MAC are dropped in `forward` (to other bridge ports) and `input` (to the router,
 //! which also covers routed traffic: it is addressed to the bridge MAC). Bridge filter, not `learn=no` and
@@ -44,13 +47,28 @@ enum P {
     SetDiscovery { interface_list: String, #[serde(default)] protocols: Option<Vec<String>>, #[serde(default)] voice_vlan: Option<u16> },
     LockPort { interface: String, mac: String },
     UnlockPort { interface: String },
+    SetPortFrames {
+        interface: String,
+        #[serde(default)]
+        mtu: Option<u16>,
+        #[serde(default)]
+        l2mtu: Option<u16>,
+        #[serde(default)]
+        rx_flow_control: Option<String>,
+        #[serde(default)]
+        tx_flow_control: Option<String>,
+    },
 }
 
 fn lacp() -> String {
     "802.3ad".into()
 }
 
-pub const KINDS: &[&str] = &["set-port-mirror", "remove-port-mirror", "create-bond", "remove-bond", "set-bridge-stp", "set-port-stp", "set-storm-rate", "add-dot1x-port", "remove-dot1x-port", "set-discovery", "lock-port", "unlock-port"];
+pub const KINDS: &[&str] = &["set-port-mirror", "remove-port-mirror", "create-bond", "remove-bond", "set-bridge-stp", "set-port-stp", "set-storm-rate", "add-dot1x-port", "remove-dot1x-port", "set-discovery", "lock-port", "unlock-port", "set-port-frames"];
+const FLOW: &[&str] = &["on", "off", "auto"];
+/// IPv6 needs at least 1280; no ethernet chip MikroTik ships goes past 16 KB (CRS3xx: max-l2mtu 10218).
+const MIN_MTU: u16 = 1280;
+const MAX_L2MTU: u16 = 16000;
 const BOND_MODES: &[&str] = &["802.3ad", "active-backup", "balance-rr", "balance-xor", "balance-tlb", "balance-alb", "broadcast"];
 const STP_MODES: &[&str] = &["none", "stp", "rstp", "mstp"];
 const EDGE: &[&str] = &["auto", "yes", "no", "no-discover", "yes-discover"];
@@ -324,6 +342,7 @@ fn build(i: &P, r: &mut dyn Router) -> Result<Plan, String> {
             p.warnings.push("Bridge filters only see traffic the CPU handles: on ports with hardware offloading, traffic switched between two local ports can bypass the lock; traffic to the router and the internet cannot.".into());
             p
         }
+        SetPortFrames { interface, mtu, l2mtu, rx_flow_control, tx_flow_control } => frames(r, interface, *mtu, *l2mtu, rx_flow_control.as_deref(), tx_flow_control.as_deref())?,
         UnlockPort { interface } => {
             let ifn = ifname(interface)?;
             let c = format!("tik:portlock:{ifn}");
@@ -334,6 +353,65 @@ fn build(i: &P, r: &mut dyn Router) -> Result<Plan, String> {
             plan(format!("Unlock {ifn}"), Risk::Low, vec![remove(BFILTER, &c)], undo)
         }
     })
+}
+
+/// Jumbo frames and flow control on one ethernet port. Only the fields given change; each one must be read from the
+/// router first (feature detection, and the exact value the undo puts back). The MTU fits inside the L2 MTU, and the
+/// L2 MTU inside the port's `max-l2mtu` when RouterOS reports it.
+fn frames(r: &mut dyn Router, interface: &str, mtu: Option<u16>, l2mtu: Option<u16>, rx: Option<&str>, tx: Option<&str>) -> Result<Plan, String> {
+    let n = ifname(interface)?;
+    let rows = print(r, ETHER, &["name", "mtu", "l2mtu", "max-l2mtu", "rx-flow-control", "tx-flow-control"], Some(("name", &n)))?;
+    let was = rows.into_iter().find(|x| x.get("name") == Some(&n)).ok_or_else(|| format!("{n} is not an ethernet port on this router"))?;
+    let num = |k: &str| was.get(k).and_then(|v| v.parse::<u16>().ok());
+    let max = num("max-l2mtu").unwrap_or(MAX_L2MTU).min(MAX_L2MTU);
+    let (mut args, mut back) = (vec![], vec![]);
+    let mut change = |k: &'static str, v: String, args: &mut Vec<(&'static str, String)>| -> Result<(), String> {
+        let old = was.get(k).filter(|o| !o.is_empty()).ok_or_else(|| format!("{n} reports no {k} on this router, so it can't be changed here"))?;
+        if *old != v {
+            args.push((k, v));
+            back.push((k, old.clone()));
+        }
+        Ok(())
+    };
+    if let Some(l2) = l2mtu {
+        if !(MIN_MTU..=max).contains(&l2) {
+            return Err(format!("l2mtu must be {MIN_MTU}-{max} on {n} (its max-l2mtu)"));
+        }
+        if mtu.is_none() && num("mtu").is_some_and(|m| m > l2) {
+            return Err(format!("l2mtu {l2} is below {n}'s MTU: lower the MTU in the same change"));
+        }
+        change("l2mtu", l2.to_string(), &mut args)?;
+    }
+    if let Some(m) = mtu {
+        let cap = l2mtu.or_else(|| num("l2mtu")).unwrap_or(max).min(max);
+        if !(MIN_MTU..=cap).contains(&m) {
+            return Err(format!("mtu must be {MIN_MTU}-{cap} on {n}: no larger than its L2 MTU"));
+        }
+        change("mtu", m.to_string(), &mut args)?;
+    }
+    for (k, v) in [("rx-flow-control", rx), ("tx-flow-control", tx)] {
+        if let Some(v) = v {
+            if !FLOW.contains(&v) {
+                return Err(format!("{k} must be one of {}", FLOW.join(", ")));
+            }
+            change(k, v.to_string(), &mut args)?;
+        }
+    }
+    if args.is_empty() {
+        return Err(format!("nothing to change on {n}"));
+    }
+    let what = args.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join(", ");
+    let jumbo = mtu.is_some_and(|m| m > 1500);
+    let mut p = plan(format!("Port {n}: {what}"), Risk::High, vec![set_on(ETHER, "name", &n, args)], vec![set_on(ETHER, "name", &n, back)]);
+    p.warnings.push(mgmt(&n));
+    p.warnings.push(format!("The link on {n} can drop for a moment while the port takes the new settings."));
+    if jumbo {
+        p.warnings.push("Jumbo frames only help when every device and switch on this network uses the same MTU: a larger frame sent to a device that can't take it is dropped, which shows up as stalled transfers while small requests still work.".into());
+    }
+    if rx == Some("on") || tx == Some("on") {
+        p.warnings.push("Flow control (pause frames) lets one slow device pause the whole port: with a switch behind it, every device there waits too. It also needs the other end to agree.".into());
+    }
+    Ok(p)
 }
 
 /// The inverse of removing the port lock rules tagged `c`: each re-created at the top of its chain, where lock-port
@@ -414,6 +492,56 @@ mod tests {
             assert!(go(bad.clone(), &mut f).is_err(), "{bad}");
         }
         assert!(compile(&json!({"kind":"reboot"}), &mut f).is_none());
+    }
+
+    #[test]
+    fn port_frames_validate_against_the_port_and_undo_exactly() {
+        let mut f = Fake::default();
+        // the fake ignores ?name=, so the intent must pick the row by name itself
+        f.answers.insert(
+            "/interface/ethernet/print".into(),
+            Ok(vec![
+                row(&[("name", "ether1"), ("mtu", "1500"), ("l2mtu", "1592"), ("max-l2mtu", "9796"), ("rx-flow-control", "off"), ("tx-flow-control", "off")]),
+                row(&[("name", "ether2"), ("mtu", "1500"), ("l2mtu", "1598"), ("max-l2mtu", "9216"), ("rx-flow-control", "off"), ("tx-flow-control", "auto")]),
+            ]),
+        );
+        let go = |v: serde_json::Value, f: &mut Fake| compile(&v, f).expect("own kind");
+        let p = go(json!({"kind":"set-port-frames","interface":"ether2","mtu":9000,"l2mtu":9216}), &mut f).unwrap();
+        assert_eq!(p.cli(), [r#"/interface/ethernet/set [find name="ether2"] l2mtu=9216 mtu=9000"#]);
+        assert_eq!(p.undo_cli(), [r#"/interface/ethernet/set [find name="ether2"] l2mtu=1598 mtu=1500"#]);
+        assert_eq!(p.risk, Risk::High);
+        assert!(p.warnings.iter().any(|w| w.contains("reaches the router through ether2")));
+        assert!(p.warnings.iter().any(|w| w.contains("same MTU")));
+        let p = go(json!({"kind":"set-port-frames","interface":"ether2","rx_flow_control":"on","tx_flow_control":"auto"}), &mut f).unwrap();
+        assert_eq!(p.cli(), [r#"/interface/ethernet/set [find name="ether2"] rx-flow-control=on"#], "unchanged fields are left out");
+        assert_eq!(p.undo_cli(), [r#"/interface/ethernet/set [find name="ether2"] rx-flow-control=off"#]);
+        assert!(p.warnings.iter().any(|w| w.contains("pause frames")));
+        // mtu alone is capped by the port's current l2mtu
+        assert!(go(json!({"kind":"set-port-frames","interface":"ether2","mtu":1598}), &mut f).is_ok());
+        assert!(go(json!({"kind":"set-port-frames","interface":"ether2","mtu":1599}), &mut f).unwrap_err().contains("L2 MTU"));
+        assert!(go(json!({"kind":"set-port-frames","interface":"ether2","l2mtu":9217}), &mut f).unwrap_err().contains("9216"));
+        assert!(go(json!({"kind":"set-port-frames","interface":"ether1","l2mtu":9796}), &mut f).is_ok());
+        assert!(go(json!({"kind":"set-port-frames","interface":"ether1","l2mtu":1400}), &mut f).unwrap_err().contains("below"));
+        assert!(go(json!({"kind":"set-port-frames","interface":"ether2","mtu":1500}), &mut f).unwrap_err().contains("nothing to change"));
+        assert!(go(json!({"kind":"set-port-frames","interface":"ether9","mtu":1500}), &mut f).unwrap_err().contains("not an ethernet port"));
+        // a port (or RouterOS) without flow control or max-l2mtu: refused / capped, never guessed
+        let mut bare = Fake::default();
+        bare.answers.insert("/interface/ethernet/print".into(), Ok(vec![row(&[("name", "ether1"), ("mtu", "1500"), ("l2mtu", "1592")])]));
+        assert!(go(json!({"kind":"set-port-frames","interface":"ether1","rx_flow_control":"on"}), &mut bare).unwrap_err().contains("reports no rx-flow-control"));
+        assert!(go(json!({"kind":"set-port-frames","interface":"ether1","l2mtu":16001}), &mut bare).is_err());
+        for bad in [
+            json!({"kind":"set-port-frames","interface":"ether2","mtu":1000}),
+            json!({"kind":"set-port-frames","interface":"ether2","mtu":70000}),
+            json!({"kind":"set-port-frames","interface":"ether2","mtu":9000,"l2mtu":8000}),
+            json!({"kind":"set-port-frames","interface":"ether2","rx_flow_control":"yes"}),
+            json!({"kind":"set-port-frames","interface":"ether2","tx_flow_control":"on\" mtu=1"}),
+            json!({"kind":"set-port-frames","interface":"ether2\"; /system/reboot","mtu":1500}),
+            json!({"kind":"set-port-frames","interface":"ether2"}),
+            json!({"kind":"set-port-frames","interface":"ether2","mtu":"9000"}),
+            json!({"kind":"set-port-frames","interface":"ether2","speed":"1G"}),
+        ] {
+            assert!(go(bad.clone(), &mut f).is_err(), "{bad}");
+        }
     }
 
     #[test]

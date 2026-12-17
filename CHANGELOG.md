@@ -10,6 +10,10 @@ still waiting for a test on real hardware.
 - **Companion:** the release can sign and notarise the macOS app with a Developer ID, and sign the Windows app
   through SignPath Foundation's free open-source signing, each when its optional secrets are set
   (docs/RELEASING.md, docs/CODE_SIGNING.md); without them the builds stay unsigned as before.
+- **Ports:** SFP ports show their transceiver (vendor, part number, wavelength, temperature, optical power) with a
+  warning on weak rx power or a hot module; jumbo frames and flow control per ethernet port through Safe apply
+  (`set-port-frames`, High risk); and a confirmed, one-shot cable test on copper ports (`POST /tools/cable-test`,
+  admin and read-write mode only, the link drops while it runs).
 - **Adding a router in one sign-in:** connecting another router (or reconnecting one) asks for that router's admin
   account once; tikontrol creates its read-only user there, and with "a stored writer user" also a separate
   `tikontrol-write` user, both with random passwords stored encrypted. The admin password is never stored. The
