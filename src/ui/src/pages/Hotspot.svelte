@@ -107,7 +107,8 @@
   const saveBatch = (b: V[]) => {
     const v = b[0]
     const lines = b.map((x) => `/ip/hotspot/user/add name=${x.code} limit-uptime=${x.duration}${v.quota ? ` limit-bytes-total=${v.quota}` : ''}${v.down ? ` profile=tik-voucher-${v.code}` : ''} comment=tik:voucher:${v.code}`)
-    if (v.down) lines.unshift(`/ip/hotspot/user/profile/add name=tik-voucher-${v.code} shared-users=${v.uses} rate-limit=${v.up}/${v.down}`)
+    const st = uprof?.['session-timeout'] ? ` session-timeout=${uprof['session-timeout']}` : ''
+    if (v.down) lines.unshift(`/ip/hotspot/user/profile/add name=tik-voucher-${v.code} shared-users=${v.uses}${st} rate-limit=${v.up}/${v.down}`)
     review(`Create ${b.length} vouchers`, lines, { kind: 'hotspot-vouchers', codes: b.map((x) => x.code), uptime: v.duration, shared_users: v.uses, ...(v.quota ? { quota: v.quota } : {}), ...(v.down ? { down: v.down, up: v.up } : {}) })
   }
 
@@ -186,10 +187,10 @@
     <Section title="Walled garden" desc="Sites and networks guests can reach before they log in, e.g. a payment page or your own website. Everything else waits for the login." ros="/ip/hotspot/walled-garden/print; /ip/hotspot/walled-garden/ip/print">
       <div class="row wg">
         <label for="wg-new" class="small">Allow before login</label>
-        <input id="wg-new" type="text" bind:value={wgText} placeholder="example.net, *.example.net, 198.51.100.0/24 or list:name" aria-describedby="wg-err" aria-invalid={!!wgErr || wgTaken} onkeydown={(e) => e.key === 'Enter' && addGarden()} />
+        <input id="wg-new" type="text" bind:value={wgText} placeholder="example.net, *.example.net, 198.51.100.0/24 or list:name" aria-describedby={wgErr || wgTaken ? 'wg-err' : undefined} aria-invalid={!!wgErr || wgTaken} onkeydown={(e) => e.key === 'Enter' && addGarden()} />
         <button class="btn primary" disabled={typeof wgParsed !== 'object' || wgTaken} onclick={addGarden}><Icon name="plus" size={14} /> Review</button>
       </div>
-      <div id="wg-err" class="muted small" aria-live="polite">{wgErr || (wgTaken ? 'Already in the walled garden.' : '')}</div>
+      <div class="muted small" aria-live="polite">{#if wgErr || wgTaken}<span id="wg-err">{wgErr || 'Already in the walled garden.'}</span>{/if}</div>
       <table><thead><tr><th>Reachable before login</th><th>Type</th><th></th></tr></thead>
         <tbody>{#each garden as g}<tr class="nohover"><td class="mono">{g.what}{#if g.disabled} <span class="muted small">(disabled)</span>{/if}</td><td class="small">{g.type === 'host' ? 'Host' : g.type === 'list' ? 'Address list' : 'Network'}</td>
           <td class="r">{#if g.ours}<button class="btn small" onclick={() => removeGarden(g)} aria-label={`Remove ${g.what} from the walled garden`}>Remove</button>{:else}<span class="muted small">made by hand</span>{/if}</td></tr>
@@ -200,9 +201,9 @@
       {#snippet actions()}
         <input type="number" bind:value={gen.count} min="1" max="100" style="width:70px" aria-label="Number of vouchers" />
         <select bind:value={gen.duration} aria-label="Time per voucher"><option>1h</option><option>1d</option><option>7d</option><option>30d</option></select>
-        <input type="text" bind:value={gen.quota} placeholder="Data, e.g. 1G" style="width:100px" aria-label="Data quota per voucher (download and upload together), empty for none" />
-        <input type="text" bind:value={gen.down} placeholder="↓ 10M" style="width:70px" aria-label="Download speed per device, empty for the portal's limit" />
-        <input type="text" bind:value={gen.up} placeholder="↑ 2M" style="width:70px" aria-label="Upload speed per device, empty for the portal's limit" />
+        <label class="small vl">Data <input type="text" bind:value={gen.quota} placeholder="e.g. 1G" style="width:80px" title="Data per voucher, download and upload together; empty for none" /></label>
+        <label class="small vl">Down <input type="text" bind:value={gen.down} placeholder="10M" style="width:60px" title="Download speed per device; empty for the portal's limit" /></label>
+        <label class="small vl">Up <input type="text" bind:value={gen.up} placeholder="2M" style="width:60px" title="Upload speed per device; empty for the portal's limit" /></label>
         <button class="btn primary" disabled={!!genWhy} onclick={generate}><Icon name="plus" size={14} /> Create</button>
         <button class="btn" disabled={!vouchers.length} onclick={() => print()}>Print</button>
       {/snippet}
@@ -241,6 +242,7 @@
   .two { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 14px; align-items: start; }
   .r { text-align: right; margin-top: 10px; }
   .sub { font-size: 13px; margin: 18px 0 6px; }
+  .vl { display: inline-flex; gap: 4px; align-items: center; }
   .wg { gap: 8px; align-items: center; } .wg input { flex: 1; min-width: 0; }
   .batch { margin-top: 10px; padding: 4px 0; gap: 8px; }
   .preview { display: grid; justify-items: center; gap: 8px; position: sticky; top: 62px; }

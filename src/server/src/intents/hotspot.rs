@@ -239,11 +239,41 @@ fn wg_host(s: &str) -> Result<String, String> {
     let s = s.trim();
     let (star, name) = s.strip_prefix("*.").map_or((false, s), |n| (true, n));
     let n = dns_name(name).map_err(|_| "the host must be a domain name such as example.net or *.example.net".to_string())?;
-    if star && !n.contains('.') {
-        return Err("a wildcard needs a domain under it, e.g. *.example.net".into());
+    // *.net or *.co.uk would let guests reach a whole top-level domain before logging in
+    const SUFFIX: &[&str] = &["ac", "co", "com", "edu", "gov", "go", "ne", "net", "or", "org", "mil", "gob", "nic"];
+    let labels: Vec<&str> = n.split('.').collect();
+    if star && (labels.len() < 2 || (labels.len() == 2 && SUFFIX.contains(&labels[0]))) {
+        return Err("a wildcard needs a whole domain under it, e.g. *.example.net (not *.net or *.co.uk)".into());
     }
     Ok(if star { format!("*.{n}") } else { n })
 }
+
+/// (network, mask) of a CIDR.
+fn span(c: &str) -> Option<(u32, u32)> {
+    let (a, n) = c.split_once('/')?;
+    let (a, n): (Ipv4Addr, u32) = (a.parse().ok()?, n.parse().ok()?);
+    let mask = u32::MAX.checked_shl(32 - n).unwrap_or(0);
+    Some((u32::from(a) & mask, mask))
+}
+
+/// Whether two networks share any address.
+fn overlaps(a: (u32, u32), b: (u32, u32)) -> bool {
+    let m = a.1 & b.1; // the shorter prefix
+    a.0 & m == b.0 & m
+}
+
+/// Ranges guests must never reach before logging in: the LAN side (private, CGNAT, link-local, loopback) and
+/// addresses that aren't unicast on the internet.
+const NOT_PUBLIC: &[(&str, &str)] = &[
+    ("0.0.0.0/8", "this-network"),
+    ("10.0.0.0/8", "private"),
+    ("100.64.0.0/10", "carrier-grade NAT"),
+    ("127.0.0.0/8", "loopback"),
+    ("169.254.0.0/16", "link-local"),
+    ("172.16.0.0/12", "private"),
+    ("192.168.0.0/16", "private"),
+    ("224.0.0.0/3", "multicast or reserved"),
+];
 
 /// A walled-garden address: a network (host bits zero) of /8 or longer, so a typo can't open the whole internet.
 fn wg_net(s: &str) -> Result<String, String> {
@@ -256,8 +286,27 @@ fn wg_net(s: &str) -> Result<String, String> {
     if u32::from(a) & !(u32::MAX.checked_shl(32 - n).unwrap_or(0)) != 0 {
         return Err(format!("{c} is not a network address: use the first address of the range"));
     }
+    let me = span(&c).ok_or("invalid network")?;
+    if let Some((r, what)) = NOT_PUBLIC.iter().find(|(r, _)| span(r).is_some_and(|r| overlaps(me, r))) {
+        return Err(format!("{c} overlaps {r} ({what}): guests would reach your own networks or the router before logging in. Use public addresses only."));
+    }
     Ok(c)
 }
+
+/// The `add` args that recreate a row with the given fields; booleans come back as true/false and are written as yes/no.
+fn row_args(row: &crate::ros::conn::Row, keys: &[&'static str]) -> Vec<(&'static str, String)> {
+    keys.iter().filter_map(|k| row.get(*k).filter(|v| !v.is_empty()).map(|v| (*k, if v == "true" || v == "false" { crate::apply::yn(v == "true") } else { v.clone() }))).collect()
+}
+
+/// Everything tikontrol writes (or a person may have changed) on a walled-garden entry, read back for an exact undo.
+const WG_KEYS: &[&str] = &["server", "path", "dst-port", "src-address", "method", "protocol", "dst-host", "dst-address", "action", "disabled", "comment"];
+const WGIP_KEYS: &[&str] = &["server", "src-address", "dst-address", "dst-address-list", "protocol", "dst-port", "action", "disabled", "comment"];
+/// A voucher batch profile's fields (the ones the tik-guest-xN path copies, plus its own).
+const PROF_KEYS: &[&str] = &["name", "shared-users", "session-timeout", "rate-limit"];
+/// A voucher's fields, never its password.
+/// The guest profile's limits a voucher profile copies.
+const GUEST_COPY: &[&str] = &["session-timeout", "rate-limit"];
+const USER_KEYS: &[&str] = &["name", "server", "mac-address", "limit-uptime", "limit-bytes-total", "limit-bytes-in", "limit-bytes-out", "profile", "disabled", "comment"];
 
 /// The row's walled-garden address as a normalised CIDR (RouterOS may print a /32 without its prefix).
 fn row_net(v: Option<&String>) -> Option<String> {
@@ -377,7 +426,7 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
             // shared-users is a user-profile setting on RouterOS, not a per-user one: a voucher for several devices
             // uses profile tik-guest-xN (made on first use, copying the guest profile's limits).
             // ponytail: profile is left after its vouchers are removed; clean up with the guest hotspot if it matters
-            let guest = rows(r, UPROF, &["session-timeout", "rate-limit"], "name", NAME)?;
+            let guest = rows(r, UPROF, GUEST_COPY, "name", NAME)?;
             let (mut ops, mut undo) = (vec![], vec![]);
             let profile = if let Some(l) = &limit {
                 // its own profile (tik-voucher-<batch>): the speed limit, the guest profile's session timeout, shared-users
@@ -385,9 +434,10 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
                 if !matching(r, UPROF, &[".id", "name"], "name", &p)?.is_empty() {
                     return Err(format!("user profile {p} already exists: remove it first"));
                 }
+                // the same guest-profile fields the tik-guest-xN path copies; the batch's own speed replaces rate-limit
                 let mut a = vec![("name", p.clone()), ("shared-users", shared_users.to_string())];
-                if let Some(t) = guest.first().and_then(|g| g.get("session-timeout")).filter(|v| !v.is_empty()) {
-                    a.push(("session-timeout", t.clone()));
+                if let Some(g) = guest.first() {
+                    a.extend(GUEST_COPY.iter().filter(|k| **k != "rate-limit").filter_map(|k| g.get(*k).filter(|v| !v.is_empty()).map(|v| (*k, v.clone()))));
                 }
                 a.push(("rate-limit", l.clone()));
                 ops.push(Op::add(UPROF, a));
@@ -402,7 +452,7 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
                 if rows(r, UPROF, &[".id"], "name", p)?.is_empty() {
                     let mut a = vec![("name", p.to_string()), ("shared-users", shared_users.to_string())];
                     if let Some(g) = guest.first() {
-                        a.extend(["session-timeout", "rate-limit"].into_iter().filter_map(|k| g.get(k).filter(|v| !v.is_empty()).map(|v| (k, v.clone()))));
+                        a.extend(GUEST_COPY.iter().filter_map(|k| g.get(*k).filter(|v| !v.is_empty()).map(|v| (*k, v.clone()))));
                     }
                     ops.push(Op::add(UPROF, a));
                     undo.push(rm(UPROF, "name", p));
@@ -438,7 +488,7 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
         RemoveHotspotVouchers { batch } => {
             let batch = code(&batch)?;
             let c = format!("tik:voucher:{batch}");
-            let users = readd(r, USER, "comment", &c, &["name", "limit-uptime", "limit-bytes-total", "profile"])?;
+            let users: Vec<Op> = matching(r, USER, USER_KEYS, "comment", &c)?.iter().map(|row| Op::add(USER, row_args(row, USER_KEYS))).collect();
             if users.is_empty() {
                 return Err("no vouchers from that batch".into());
             }
@@ -446,13 +496,14 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
             let (mut ops, mut undo) = (vec![rm(USER, "comment", &c)], vec![]);
             // the batch's own speed-limit profile goes with it, and comes back first on undo
             let p = format!("{VPROF}{batch}");
-            let prof = matching(r, UPROF, &["name", "shared-users", "session-timeout", "rate-limit"], "name", &p)?;
-            if let Some(row) = prof.first() {
+            if let Some(row) = matching(r, UPROF, PROF_KEYS, "name", &p)?.first() {
                 ops.push(rm(UPROF, "name", &p));
-                undo.push(Op::add(UPROF, ["name", "shared-users", "session-timeout", "rate-limit"].into_iter().filter_map(|k| row.get(k).filter(|v| !v.is_empty()).map(|v| (k, v.clone()))).collect()));
+                undo.push(Op::add(UPROF, row_args(row, PROF_KEYS)));
             }
             undo.extend(users);
-            plan(format!("Remove {n} voucher{}", if n == 1 { "" } else { "s" }), Risk::Low, ops, undo)
+            with(plan(format!("Remove {n} voucher{}", if n == 1 { "" } else { "s" }), Risk::Low, ops, undo), &[
+                "A revert puts the vouchers back but not their usage: RouterOS can't restore used time or data, so used vouchers come back with their full time and quota.",
+            ])
         }
         HotspotPage { title, message, color } => {
             let prof = rows(r, HPROF, &["login-by", "html-directory"], "name", NAME)?;
@@ -517,12 +568,19 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
                 (h.clone(), Op::add(WG, vec![("dst-host", h), ("action", "allow".into()), ("comment", c)]), "Guests reach this host's web pages before logging in (HTTP is matched by name; HTTPS by the name the router resolves).")
             } else if !address.trim().is_empty() {
                 let a = wg_net(&address)?;
-                let ex = rows(r, WGIP, &[".id", "dst-address"], "dst-address", &a)?;
-                if ex.iter().any(|row| row_net(row.get("dst-address")).as_deref() == Some(a.as_str())) {
-                    return Err(format!("{a} is already in the walled garden"));
+                let me = span(&a).ok_or("invalid network")?;
+                // every row, compared here: RouterOS prints a /32 without its prefix, so a query by value would miss it
+                let all = r.run(&Cmd::new(&format!("{WGIP}/print")).proplist(&["dst-address"]))?;
+                if let Some(x) = all.iter().filter_map(|row| row_net(row.get("dst-address"))).find(|x| span(x).is_some_and(|x| overlaps(me, x))) {
+                    return Err(format!("{a} overlaps {x}, already in the walled garden"));
+                }
+                // the router's own addresses (its WAN address too) would expose its services to guests who haven't logged in
+                let mine = r.run(&Cmd::new(&format!("{ADDR}/print")).proplist(&["address"]))?;
+                if let Some(x) = mine.iter().filter_map(|row| row.get("address")).find(|x| x.split('/').next().and_then(|h| h.parse::<Ipv4Addr>().ok()).is_some_and(|h| u32::from(h) & me.1 == me.0)) {
+                    return Err(format!("{a} contains the router's own address {x}: guests would reach the router before logging in"));
                 }
                 let c = format!("tik:wg:{a}");
-                (a.clone(), Op::add(WGIP, vec![("dst-address", a), ("action", "accept".into()), ("comment", c)]), "Guests reach these addresses on every port before logging in.")
+                (a.clone(), Op::add(WGIP, vec![("dst-address", a), ("action", "accept".into()), ("comment", c)]), "Guests reach these addresses on every port and protocol before logging in, without the portal's limits: anything they host (a VPN, a proxy) works for anyone on the guest network.")
             } else {
                 let l = ros_name(&address_list)?;
                 if !matching(r, WGIP, &[".id", "dst-address-list"], "dst-address-list", &l)?.is_empty() {
@@ -538,7 +596,11 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
                 }
             }
             let undo = vec![rm(op.path, "comment", &c)];
-            with(plan(format!("Walled garden: allow {key} before login"), Risk::Medium, vec![op], undo), &[warn, "Only the hotspot's guests are affected; your other networks don't go through the walled garden."])
+            let mut p = with(plan(format!("Walled garden: allow {key} before login"), Risk::Medium, vec![op], undo), &[warn, "Only the hotspot's guests are affected; your other networks don't go through the walled garden."]);
+            if let Some(d) = key.strip_prefix("*.") {
+                p.warnings.push(format!("The wildcard allows every name under {d}, including ones someone else may run."));
+            }
+            p
         }
         RemoveWalledGarden { key } => {
             // the key as tikontrol wrote it (a host, a network or a list name), read back from the comment
@@ -548,16 +610,14 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
             }
             let c = format!("tik:wg:{key}");
             let (mut ops, mut undo) = (vec![], vec![]);
-            for (p, keys) in [(WG, &["dst-host", "action", "disabled", "comment"][..]), (WGIP, &["dst-address", "dst-address-list", "action", "disabled", "comment"][..])] {
+            for (p, keys) in [(WG, WG_KEYS), (WGIP, WGIP_KEYS)] {
                 let found = matching(r, p, keys, "comment", &c)?;
                 if found.is_empty() {
                     continue;
                 }
                 ops.push(rm(p, "comment", &c));
-                // put back exactly what was there; booleans come back as true/false and are written as yes/no
-                undo.extend(found.iter().map(|row| {
-                    Op::add(p, keys.iter().filter_map(|k| row.get(*k).filter(|v| !v.is_empty()).map(|v| (*k, if v == "true" || v == "false" { crate::apply::yn(v == "true") } else { v.clone() }))).collect())
-                }));
+                // put back exactly what was there
+                undo.extend(found.iter().map(|row| Op::add(p, row_args(row, keys))));
             }
             if ops.is_empty() {
                 return Err("only walled-garden entries added by tikontrol can be removed here".into());
@@ -682,10 +742,14 @@ mod tests {
         assert!(compile(&json!({"kind": "remove-hotspot-vouchers", "batch": "ABCDE"}), &mut Fake::default()).unwrap().is_err(), "nothing to remove");
         assert!(compile(&json!({"kind": "remove-hotspot-vouchers", "batch": "ab\"]"}), &mut Fake::default()).unwrap().is_err());
         let mut f = Fake::default();
-        f.answers.insert("/ip/hotspot/user/print".into(), Ok(vec![row(&[("name", "ABCDE"), ("limit-uptime", "1d"), ("profile", "tik-guest")])]));
+        f.answers.insert("/ip/hotspot/user/print".into(), Ok(vec![
+            row(&[("name", "ABCDE"), ("server", "all"), ("mac-address", "02:00:00:00:00:01"), ("limit-uptime", "1d"), ("limit-bytes-in", "1048576"), ("limit-bytes-out", "2097152"), ("profile", "tik-guest"), ("disabled", "true"), ("uptime", "3h"), ("comment", "tik:voucher:ABCDE")]),
+            row(&[("name", "OTHER"), ("comment", "by hand")]),
+        ]));
         let p = ok(json!({"kind": "remove-hotspot-vouchers", "batch": "ABCDE"}), &mut f);
         assert_eq!(p.cli(), [r#"/ip/hotspot/user/remove [find comment="tik:voucher:ABCDE"]"#]);
-        assert_eq!(p.undo_cli(), ["/ip/hotspot/user/add name=ABCDE limit-uptime=1d profile=tik-guest comment=tik:voucher:ABCDE"]);
+        assert_eq!(p.undo_cli(), ["/ip/hotspot/user/add name=ABCDE server=all mac-address=02:00:00:00:00:01 limit-uptime=1d limit-bytes-in=1048576 limit-bytes-out=2097152 profile=tik-guest disabled=yes comment=tik:voucher:ABCDE"]);
+        assert!(p.warnings.iter().any(|w| w.contains("full time and quota")), "{:?}", p.warnings);
         assert!(f.seen.iter().flatten().all(|w| !w.contains("password")), "never reads voucher passwords");
     }
 
@@ -770,7 +834,7 @@ mod tests {
         let mut f = Fake::default();
         f.answers.insert("/ip/hotspot/user/profile/print".into(), Ok(vec![row(&[(".id", "*3"), ("name", "tik-voucher-ABCDE")])]));
         assert!(compile(&json!({"kind": "hotspot-vouchers", "codes": ["ABCDE"], "uptime": "1d", "down": "10M", "up": "2M"}), &mut f).unwrap().is_err());
-        for bad in [json!({"quota": "1X"}), json!({"quota": "-1G"}), json!({"quota": "100"}), json!({"quota": "1 G"}), json!({"quota": "200T"}), json!({"down": "10M"}), json!({"down": "10M", "up": "fast"}), json!({"down": "10M;", "up": "2M"})] {
+        for bad in [json!({"quota": "1X"}), json!({"quota": "-1G"}), json!({"quota": "100"}), json!({"quota": "1 G"}), json!({"quota": "200T"}), json!({"down": "10M"}), json!({"down": "10M", "up": "fast"}), json!({"down": "10M;", "up": "2M"}), json!({"down": "00", "up": "2M"}), json!({"down": "10M", "up": "00M"})] {
             let mut v = json!({"kind": "hotspot-vouchers", "codes": ["ABCDE"], "uptime": "1d"});
             v.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
             assert!(compile(&v, &mut Fake::default()).unwrap().is_err(), "{v}");
@@ -782,7 +846,7 @@ mod tests {
     #[test]
     fn removing_a_speed_limited_batch_takes_its_profile() {
         let mut f = Fake::default();
-        f.answers.insert("/ip/hotspot/user/print".into(), Ok(vec![row(&[("name", "ABCDE"), ("limit-uptime", "1d"), ("limit-bytes-total", "1073741824"), ("profile", "tik-voucher-ABCDE")])]));
+        f.answers.insert("/ip/hotspot/user/print".into(), Ok(vec![row(&[("name", "ABCDE"), ("limit-uptime", "1d"), ("limit-bytes-total", "1073741824"), ("profile", "tik-voucher-ABCDE"), ("comment", "tik:voucher:ABCDE")])]));
         f.answers.insert("/ip/hotspot/user/profile/print".into(), Ok(vec![row(&[("name", "tik-guest"), ("rate-limit", "5M/20M")]), row(&[("name", "tik-voucher-ABCDE"), ("shared-users", "2"), ("session-timeout", "1d"), ("rate-limit", "2M/10M")])]));
         let p = ok(json!({"kind": "remove-hotspot-vouchers", "batch": "ABCDE"}), &mut f);
         assert_eq!(p.cli(), [r#"/ip/hotspot/user/remove [find comment="tik:voucher:ABCDE"]"#, r#"/ip/hotspot/user/profile/remove [find name="tik-voucher-ABCDE"]"#]);
@@ -818,6 +882,16 @@ mod tests {
             json!({"kind": "walled-garden", "address": "198.51.100.1/24"}),
             json!({"kind": "walled-garden", "address": "198.51.100.0/33"}),
             json!({"kind": "walled-garden", "address_list": "a;b"}),
+            json!({"kind": "walled-garden", "address": "192.168.88.0/24"}),
+            json!({"kind": "walled-garden", "address": "10.0.0.0/8"}),
+            json!({"kind": "walled-garden", "address": "172.16.5.0/24"}),
+            json!({"kind": "walled-garden", "address": "100.64.0.0/16"}),
+            json!({"kind": "walled-garden", "address": "100.0.0.0/8"}),
+            json!({"kind": "walled-garden", "address": "127.0.0.1"}),
+            json!({"kind": "walled-garden", "address": "169.254.1.0/24"}),
+            json!({"kind": "walled-garden", "address": "224.0.0.0/8"}),
+            json!({"kind": "walled-garden", "host": "*.co.uk"}),
+            json!({"kind": "walled-garden", "host": "*.com.au"}),
             json!({"kind": "walled-garden", "host": "example.net", "action": "deny"}),
         ] {
             assert!(compile(&bad, &mut Fake::default()).unwrap().is_err(), "{bad}");
@@ -831,8 +905,17 @@ mod tests {
         f.answers.insert("/ip/hotspot/walled-garden/ip/print".into(), Ok(vec![row(&[(".id", "*2"), ("dst-address", "203.0.113.7"), ("comment", "by hand")]), row(&[(".id", "*3"), ("dst-address-list", "pay-sites")])]));
         assert!(compile(&json!({"kind": "walled-garden", "host": "example.net"}), &mut f).unwrap().is_err(), "same host by hand");
         assert!(compile(&json!({"kind": "walled-garden", "address": "203.0.113.7/32"}), &mut f).unwrap().is_err(), "a /32 printed without its prefix");
+        assert!(compile(&json!({"kind": "walled-garden", "address": "203.0.113.0/24"}), &mut f).unwrap().is_err(), "overlaps the /32");
+        assert!(f.seen.iter().flatten().all(|w| !w.starts_with("?dst-address=")), "walled-garden/ip is compared in code, not by query: {:?}", f.seen);
         assert!(compile(&json!({"kind": "walled-garden", "address_list": "pay-sites"}), &mut f).unwrap().is_err());
         assert!(compile(&json!({"kind": "walled-garden", "host": "other.example.net"}), &mut f).unwrap().is_ok());
+        // the router's own (WAN) address
+        let mut f = Fake::default();
+        f.answers.insert("/ip/address/print".into(), Ok(vec![row(&[("address", "203.0.113.9/24")])]));
+        assert!(compile(&json!({"kind": "walled-garden", "address": "203.0.113.0/28"}), &mut f).unwrap().is_err());
+        assert!(compile(&json!({"kind": "walled-garden", "address": "203.0.113.16/28"}), &mut f).unwrap().is_ok());
+        let p = ok(json!({"kind": "walled-garden", "host": "*.pay.example.net"}), &mut Fake::default());
+        assert!(p.warnings.iter().any(|w| w.contains("wildcard")));
         // the same key already tagged in the other menu
         let mut f = Fake::default();
         f.answers.insert("/ip/hotspot/walled-garden/ip/print".into(), Ok(vec![row(&[("dst-address-list", "example.net"), ("comment", "tik:wg:example.net")])]));
@@ -848,13 +931,13 @@ mod tests {
     fn removing_a_walled_garden_entry_puts_it_back_on_undo() {
         let mut f = Fake::default();
         f.answers.insert("/ip/hotspot/walled-garden/print".into(), Ok(vec![row(&[("dst-host", "other.example.net"), ("comment", "by hand")])]));
-        f.answers.insert("/ip/hotspot/walled-garden/ip/print".into(), Ok(vec![row(&[("dst-address", "198.51.100.0/24"), ("action", "accept"), ("disabled", "false"), ("comment", "tik:wg:198.51.100.0/24")])]));
+        f.answers.insert("/ip/hotspot/walled-garden/ip/print".into(), Ok(vec![row(&[("server", "tik-guest"), ("src-address", "10.10.10.0/24"), ("dst-address", "198.51.100.0/24"), ("protocol", "tcp"), ("dst-port", "443"), ("action", "accept"), ("disabled", "false"), ("comment", "tik:wg:198.51.100.0/24")])]));
         let p = ok(json!({"kind": "remove-walled-garden", "key": "198.51.100.0/24"}), &mut f);
         assert_eq!(p.cli(), [r#"/ip/hotspot/walled-garden/ip/remove [find comment="tik:wg:198.51.100.0/24"]"#]);
-        assert_eq!(p.undo_cli(), ["/ip/hotspot/walled-garden/ip/add dst-address=198.51.100.0/24 action=accept disabled=no comment=tik:wg:198.51.100.0/24"]);
-        f.answers.insert("/ip/hotspot/walled-garden/print".into(), Ok(vec![row(&[("dst-host", "*.example.net"), ("action", "allow"), ("comment", "tik:wg:*.example.net")])]));
+        assert_eq!(p.undo_cli(), ["/ip/hotspot/walled-garden/ip/add server=tik-guest src-address=10.10.10.0/24 dst-address=198.51.100.0/24 protocol=tcp dst-port=443 action=accept disabled=no comment=tik:wg:198.51.100.0/24"]);
+        f.answers.insert("/ip/hotspot/walled-garden/print".into(), Ok(vec![row(&[("server", "tik-guest"), ("path", "/pay"), ("dst-port", "80"), ("src-address", "10.10.10.5"), ("method", "GET"), ("dst-host", "*.example.net"), ("action", "allow"), ("comment", "tik:wg:*.example.net")])]));
         let p = ok(json!({"kind": "remove-walled-garden", "key": "*.example.net"}), &mut f);
-        assert_eq!(p.undo_cli(), ["/ip/hotspot/walled-garden/add dst-host=*.example.net action=allow comment=tik:wg:*.example.net"]);
+        assert_eq!(p.undo_cli(), ["/ip/hotspot/walled-garden/add server=tik-guest path=/pay dst-port=80 src-address=10.10.10.5 method=GET dst-host=*.example.net action=allow comment=tik:wg:*.example.net"]);
         assert!(crate::apply::revert_script("w", &p).is_ok());
     }
 }
