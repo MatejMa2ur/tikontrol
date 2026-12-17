@@ -273,6 +273,7 @@
 
 {#if bports.length}
   <Section title="Ports by VLAN" desc="Each port's colour is its native VLAN (PVID); dots under a port are the VLANs it carries tagged. Pick a port for details; change it under Ports." ros="/interface/bridge/port/print proplist=interface,pvid,frame-types; /interface/bridge/vlan/print">
+    {#if bridge['vlan-filtering'] !== true && bridge['vlan-filtering'] !== 'true'}<p class="small warn-note" role="note"><Icon name="alert" size={13} /> VLAN filtering off (not enforced) on {bridge.name}: the native VLANs and tagged VLANs below are configured, but the bridge passes every VLAN on every port until filtering is on.</p>{/if}
     <PortMap colour="vlan" choose />
   </Section>
 {/if}
@@ -476,6 +477,7 @@
 {/if}
 
 <style>
+  .warn-note { display: flex; gap: 6px; align-items: center; margin: 0 0 10px; color: var(--warn); }
   .warnc { color: var(--warn); }
   .bad { color: var(--bad); }
   .grow { flex: 1; }

@@ -1,17 +1,17 @@
 <script lang="ts">
   // The router's port side in context (compared with UniFi's device port view): DeviceFace plus a port strip
-  // coloured by link speed, VLAN or PoE, a legend and a detail panel. Pages pass `highlight` to point at the
-  // ports that matter there (a client's port, the WAN) and `onpick` to take over what a pick does.
-  // Comments, identities and client names come from other devices: rendered as Svelte text only, never {@html}.
+  // coloured by link speed, VLAN or PoE, each with a text badge, a legend and a detail panel. Pages pass
+  // `highlight` to point at the ports that matter there (a client's port, the WAN) and `onpick` to take over
+  // what a pick does. Comments, identities and client names come from other devices: Svelte text only, never {@html}.
   import { raw, hw, clients, bps, bytes } from './data'
   import { displayName } from './live.svelte'
-  import { faceOf } from './hardware'
-  import { colourOf, facePorts, portInfo, portLabel, poeOn, shortSpeed, vlanColour, vlansShown, type ColourBy, type PortInfo } from './portmap'
+  import { badge, colourOf, layout, portInfo, portLabel, poeOn, vlansShown, type ColourBy, type PortInfo } from './portmap'
   import DeviceFace from './DeviceFace.svelte'
   import { untrack } from 'svelte'
 
   let {
     highlight = [],
+    wan = false,
     colour = 'link',
     choose = false,
     mini = false,
@@ -21,106 +21,125 @@
     onpick,
   }: {
     highlight?: string[] // port names to point at
-    colour?: ColourBy // what the colours mean
+    wan?: boolean // also point at the WAN port(s), however the WAN is built (PPPoE, VLAN, bond)
+    colour?: ColourBy // the view to start with
     choose?: boolean // let the user switch link / VLAN / PoE
     mini?: boolean // compact, for drawers and cards
-    still?: boolean // no buttons and no panel (inside a link, e.g. a Topology node)
+    still?: boolean // no buttons, legend or panel (inside a link, e.g. a Topology node)
     selected?: string | null // the port a page has open (shown pressed)
     caption?: string // what the highlight means, for the legend ("This client's port")
     onpick?: (name: string) => void // a page's own action; without it a pick opens the detail panel
   } = $props()
 
+  // Not reactive on purpose: `raw` is a plain module variable, and when load() swaps in a new snapshot
+  // App.svelte re-mounts the page ({#key version}), so this is computed again.
   const ports: PortInfo[] = portInfo(raw)
+  const { ether, other, rows } = layout(ports)
   const hasPoe = ports.some((p) => p.poe)
   const hasVlan = ports.some((p) => p.bridge)
+  const notEnforced = ports.some((p) => p.bridge && p.filtering === false)
   let by = $state<ColourBy>(untrack(() => colour)) // the page's starting view; the user's choice wins after that
   let open = $state<string | null>(null)
   const current = $derived(selected ?? open)
   const detail = $derived(onpick ? null : ports.find((p) => p.name === open) ?? null)
+  const lit = $derived(new Set([...highlight, ...(wan ? ports.filter((p) => p.wan).map((p) => p.name) : [])]))
 
+  let root = $state<HTMLElement>()
+  const btns: Record<string, HTMLButtonElement> = {}
   function pick(name: string) {
     if (still) return
     if (onpick) onpick(name)
     else open = open === name ? null : name
   }
-  // DeviceFace's per-port props (ports, onpick) land with its model catalogue; spread so this compiles either way
-  const face: any = $derived({
-    ...faceOf(hw),
-    ports: facePorts(ports, by, [...highlight, ...(current ? [current] : [])]),
-    ...(still ? {} : { onpick: pick }),
+  function close() {
+    const n = open
+    open = null
+    if (n) btns[n]?.focus()
+  }
+  // Escape closes the panel (and only the panel: the drawer around it listens on window)
+  $effect(() => {
+    const el = root
+    if (!el) return
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape' && open) { e.stopPropagation(); close() } }
+    el.addEventListener('keydown', key)
+    return () => el.removeEventListener('keydown', key)
   })
+
   const clientOf = (mac: string) => clients.find((c) => c.mac === mac)
-  const vlans = $derived(vlansShown(ports))
-  const sub = (p: PortInfo) =>
-    by === 'vlan' ? (p.bridge ? `VLAN ${p.pvid}` : p.wan ? 'WAN' : '—')
-    : by === 'poe' ? (p.poe ? (poeOn(p) ? `${p.poe.watts ?? '?'} W` : 'off') : '—')
-    : p.state === 'up' ? shortSpeed(p.speed) ?? 'up' : p.state === 'disabled' ? 'off' : '—'
+  const vlans = vlansShown(ports)
+  const trunks = ports.filter((p) => p.tagged.length)
   const poeText = (p: PortInfo) => p.poe ? `${(p.poe.status ?? p.poe.mode).replace(/-/g, ' ')}${poeOn(p) && p.poe.watts != null ? ` · ${p.poe.watts} W` : ''}` : ''
 </script>
 
-<div class="pm" class:mini>
-  <div class="face"><DeviceFace {...face} /></div>
+{#snippet port(p: PortInfo)}
+  {@const hi = lit.has(p.name)}
+  {@const c = colourOf(p, by)}
+  <li>
+    {#if still}
+      <span class="port" class:hi><span class="sw {p.state}" class:none={c === 'none'} style="--c:{c === 'none' ? 'transparent' : c}"></span></span>
+    {:else}
+      <button class="port" class:hi class:sfp={p.sfp} bind:this={btns[p.name]} aria-pressed={current === p.name} aria-label={portLabel(p, hi)} title={portLabel(p, hi)} onclick={() => pick(p.name)}>
+        <span class="sw {p.state}" class:none={c === 'none'} style="--c:{c === 'none' ? 'transparent' : c}"></span>
+        <span class="n">{p.label}</span>
+        <span class="s">{badge(p, by)}</span>
+        {#if p.bond && !mini}<span class="s">Bond {p.bond}</span>{/if}
+      </button>
+    {/if}
+  </li>
+{/snippet}
+
+{#if ports.length}
+<div class="pm" class:mini bind:this={root}>
+  <div class="face"><DeviceFace onselect={still ? undefined : pick} /></div>
 
   {#if choose && !still && (hasVlan || hasPoe)}
-    <div class="seg" role="radiogroup" aria-label="Colour ports by">
-      {#each [['link', 'Link'], ['vlan', 'VLAN'], ...(hasPoe ? [['poe', 'PoE']] : [])] as [id, label]}
-        <button role="radio" aria-checked={by === id} class:on={by === id} onclick={() => (by = id as ColourBy)}>{label}</button>
+    <div class="seg" role="group" aria-label="Colour ports by">
+      {#each [['link', 'Link'], ...(hasVlan ? [['vlan', 'VLAN']] : []), ...(hasPoe ? [['poe', 'PoE']] : [])] as [id, label]}
+        <button aria-pressed={by === id} class:on={by === id} onclick={() => (by = id as ColourBy)}>{label}</button>
       {/each}
     </div>
   {/if}
 
-  <ul class="strip" aria-label="Ports of {hw.board ?? 'the router'}">
-    {#each ports as p (p.name)}
-      {@const hi = highlight.includes(p.name)}
-      <li>
-        {#if still}
-          <span class="port" class:hi title={portLabel(p, hi)}>
-            <span class="sw {p.state}" style="--c:{colourOf(p, by)}"></span>
-            <span class="n">{p.index + 1}</span>
-          </span>
-        {:else}
-          <button class="port" class:hi aria-pressed={current === p.name} aria-label={portLabel(p, hi)} onclick={() => pick(p.name)}>
-            <span class="sw {p.state}" style="--c:{colourOf(p, by)}">{#if p.wan}<b>W</b>{/if}</span>
-            <span class="n">{p.index + 1}</span>
-            {#if !mini}<span class="s">{sub(p)}</span>{/if}
-            {#if by === 'vlan' && p.tagged.length}
-              <span class="tags" aria-hidden="true">{#each p.tagged.slice(0, 4) as v}<i style="background:{vlanColour(v)}"></i>{/each}{#if p.tagged.length > 4}<em>+{p.tagged.length - 4}</em>{/if}</span>
-            {/if}
-          </button>
-        {/if}
-      </li>
-    {/each}
-  </ul>
+  <div class="strips">
+    {#if ether.length}<ul class="strip" class:two={rows === 2} aria-label="Ethernet ports">{#each ether as p (p.name)}{@render port(p)}{/each}</ul>{/if}
+    {#if other.length}<ul class="strip" class:two={rows === 2} aria-label="SFP and other ports">{#each other as p (p.name)}{@render port(p)}{/each}</ul>{/if}
+  </div>
 
   {#if !still}
+    {#if by === 'vlan' && trunks.length}
+      <p class="tiny tagline">Tagged: {trunks.map((p) => `Port ${p.label}: ${p.tagged.join(', ')}`).join(' · ')}</p>
+    {/if}
     <div class="legend tiny muted">
       {#if by === 'vlan'}
-        {#each vlans.slice(0, mini ? 6 : 12) as v}<span><i class="key" class:tag={v.tagged} style="--c:{v.colour}"></i>VLAN {v.id}{v.tagged ? ' (tagged)' : ''}</span>{/each}
-        {#if ports.some((p) => p.wan)}<span><i class="key" style="--c:var(--accent)"></i>WAN</span>{/if}
+        {#each vlans.slice(0, mini ? 6 : 12) as v}<span><i class="key" class:tag={v.tagged} style="--c:{v.colour}"></i>VLAN {v.id}{v.tagged ? ' (tagged only)' : ''}</span>{/each}
+        {#if ports.some((p) => p.wan && !p.bridge)}<span><i class="key" style="--c:var(--accent)"></i>WAN</span>{/if}
         {#if !vlans.length}<span>No bridge VLANs</span>{/if}
+        {#if notEnforced}<span class="warn-text">VLAN filtering off (not enforced)</span>{/if}
       {:else if by === 'poe'}
-        <span><i class="key" style="--c:var(--warn)"></i>Powering a device</span><span><i class="key" style="--c:#8a8f98"></i>PoE off / idle</span><span><i class="key" style="--c:var(--line)"></i>No PoE</span>
+        <span><i class="key" style="--c:var(--warn)"></i>Powering a device</span><span><i class="key" style="--c:#737880"></i>PoE off or idle</span><span><i class="key none"></i>No PoE</span>
       {:else}
-        <span><i class="key" style="--c:var(--ok)"></i>1 Gbps</span><span><i class="key" style="--c:var(--accent)"></i>Multi-gig</span><span><i class="key" style="--c:var(--warn)"></i>10/100 Mbps</span><span><i class="key" style="--c:#8a8f98"></i>No link</span><span><i class="key off"></i>Disabled</span>
+        <span><i class="key" style="--c:var(--ok)"></i>1 Gbps</span><span><i class="key" style="--c:var(--accent)"></i>Multi-gig</span><span><i class="key" style="--c:var(--warn)"></i>10/100 Mbps</span><span><i class="key none"></i>No link</span><span><i class="key off"></i>Disabled</span>
       {/if}
-      {#if highlight.length}<span><i class="key ring"></i>{caption || 'Highlighted'}</span>{/if}
+      {#if lit.size}<span><i class="key ring"></i>{caption || 'Highlighted'}</span>{/if}
     </div>
   {/if}
 
   {#if detail}
     {@const p = detail}
-    <section class="detail" aria-label="Port {p.index + 1} details" aria-live="polite">
+    <section class="detail" aria-label="Port {p.label} details">
       <header class="row">
-        <b>Port {p.index + 1} · {p.name}</b>{#if p.defaultName !== p.name}<span class="muted small">({p.defaultName})</span>{/if}
-        <button class="btn ghost small close" aria-label="Close port details" onclick={() => (open = null)}>✕</button>
+        <b>Port {p.label}{p.label !== p.name ? ` · ${p.name}` : ''}</b>{#if p.defaultName !== p.name && p.label !== p.defaultName}<span class="muted small">({p.defaultName})</span>{/if}
+        <button class="btn ghost small close" aria-label="Close port details" onclick={close}>✕</button>
       </header>
       {#if p.comment}<p class="small muted cmt">{p.comment}</p>{/if}
       <dl>
         <dt>Link</dt><dd>{p.state === 'disabled' ? 'Disabled' : p.state === 'up' ? `Up${p.speed ? ` · ${p.speed}${p.duplex ? ` ${p.duplex} duplex` : ''}` : ''}` : 'No link'}</dd>
         <dt>Role</dt><dd>{p.wan ? 'Internet (WAN)' : p.bridge ? `LAN (${p.bridge})` : 'Not in a bridge'}</dd>
+        {#if p.bond}<dt>Bond</dt><dd>Bond {p.bond}</dd>{/if}
         {#if p.bridge}
           <dt>Native VLAN</dt><dd>{p.pvid}{p.frameTypes ? ` · ${p.frameTypes.replace(/-/g, ' ')}` : ''}</dd>
           <dt>Tagged</dt><dd>{p.tagged.length ? p.tagged.join(', ') : 'None'}</dd>
+          {#if p.filtering === false}<dt>VLANs</dt><dd class="warn-text">VLAN filtering off (not enforced): the bridge passes every VLAN on every port</dd>{/if}
         {/if}
         {#if p.poe}<dt>PoE out</dt><dd>{poeText(p)}</dd>{/if}
         {#if p.rxBps != null}<dt>Now</dt><dd class="mono">↓ {bps(p.wan ? p.rxBps : p.txBps ?? 0)} / ↑ {bps(p.wan ? p.txBps ?? 0 : p.rxBps)}</dd>{/if}
@@ -138,6 +157,7 @@
     </section>
   {/if}
 </div>
+{/if}
 
 <style>
   .pm { display: grid; gap: 8px; }
@@ -146,32 +166,35 @@
   .seg { display: inline-flex; justify-self: start; border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; }
   .seg button { padding: 3px 10px; background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 12px; }
   .seg button.on { background: var(--panel2); color: var(--text); font-weight: 600; }
+  .seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .strips { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: start; }
   .strip { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+  .strip.two { display: grid; grid-template-rows: repeat(2, auto); grid-auto-flow: column; }
   .mini .strip { gap: 4px; }
   .port { display: grid; justify-items: center; gap: 2px; min-width: 34px; padding: 4px 3px; border-radius: 8px; border: 1px solid transparent; background: none; color: var(--text); cursor: pointer; font: inherit; }
   span.port { cursor: default; min-width: 0; padding: 1px; }
   .port:hover { background: var(--panel2); }
   .port[aria-pressed='true'] { border-color: var(--accent); background: var(--panel2); }
   .port:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  .sw { width: 24px; height: 18px; border-radius: 3px 3px 6px 6px; background: var(--c); border: 1px solid #0003; display: grid; place-items: center; }
+  .sw { width: 24px; height: 18px; border-radius: 3px 3px 6px 6px; background: var(--c); border: 1px solid var(--muted); }
+  .sfp .sw { width: 28px; height: 12px; border-radius: 2px; }
   .mini .sw { width: 18px; height: 14px; }
   span.port .sw { width: 12px; height: 9px; }
-  .sw.down { background: color-mix(in srgb, var(--c) 35%, transparent); border-color: var(--muted); }
+  .sw.none { background: none; }
   .sw.disabled { background: none; border: 1.5px dashed var(--muted); }
-  .sw b { font-size: 9px; color: #fff; text-shadow: 0 0 2px #000; }
   .hi .sw { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--accent); }
-  .n { font-size: 11px; font-weight: 600; }
-  span.port .n { display: none; }
-  .s { font-size: 10.5px; color: var(--muted); }
-  .tags { display: flex; gap: 2px; align-items: center; }
-  .tags i { width: 6px; height: 6px; border-radius: 50%; display: block; }
-  .tags em { font-size: 9px; font-style: normal; color: var(--muted); }
+  .n { font-size: 11px; font-weight: 600; max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .s { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+  .mini .s { font-size: 9.5px; }
+  .tagline { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+  .warn-text { color: var(--warn); }
   .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; }
   .legend span { display: inline-flex; align-items: center; gap: 5px; }
-  .key { width: 10px; height: 10px; border-radius: 2px; background: var(--c); display: inline-block; }
+  .key { width: 10px; height: 10px; border-radius: 2px; background: var(--c); border: 1px solid var(--muted); display: inline-block; box-sizing: border-box; }
   .key.tag { background: none; border: 2px solid var(--c); }
+  .key.none { background: none; }
   .key.off { background: none; border: 1.5px dashed var(--muted); }
-  .key.ring { background: none; box-shadow: 0 0 0 2px var(--accent); }
+  .key.ring { background: none; border: 0; box-shadow: 0 0 0 2px var(--accent); }
   .detail { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 10px 12px; background: var(--panel); }
   .detail header { gap: 8px; }
   .close { margin-left: auto; }

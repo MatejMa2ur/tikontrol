@@ -195,7 +195,7 @@
           {#each all as n}
             <a class="node {n.kind}" href={n.href} style="left:{n.x}px;top:{n.y}px" class:dim={lit && !lit.has(n.id)} class:hit={q && match(n)}
               onmouseenter={() => (hover = n.id)} onmouseleave={() => (hover = null)} onclick={() => (hover = null)}>
-              {#if n.id === 'gw'}<span class="ic gwface"><PortMap mini still /></span>
+              {#if n.id === 'gw'}<div class="ic gwface" aria-hidden="true"><PortMap mini still /></div>
               {:else}<span class="ic {n.level ?? ''}"><Icon name={n.icon} size={n.kind === 'client' ? 18 : 22} /></span>{/if}
               <b>{n.label}</b>
               {#if n.sub}<small>{n.sub}</small>{/if}

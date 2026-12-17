@@ -1,7 +1,7 @@
 // Run from the repo root: node --test tests/portmap.test.ts
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { colourOf, facePorts, portInfo, portLabel, portOfMac, shortSpeed, speedClass, vlanColour, vlanIds, vlansShown } from '../src/ui/src/lib/portmap.ts'
+import { badge, caseLabel, colourOf, facePorts, layout, NEUTRAL, PALETTE, portInfo, portLabel, portOfMac, shortSpeed, speedClass, vlanColour, vlanIds, vlansShown, wanPorts } from '../src/ui/src/lib/portmap.ts'
 
 // fictional router: ether1 WAN, ether2 access VLAN 20, ether3 trunk, ether4 disabled, ether5 no link with PoE out
 const raw = {
@@ -41,7 +41,8 @@ const raw = {
     { 'mac-address': '02:00:00:00:00:FF', 'on-interface': 'uplink', local: true },
     { 'mac-address': '02:00:00:00:00:03', 'on-interface': 'wlan1', local: false },
   ],
-  neighbors: [{ interface: 'uplink,bridge', identity: 'Switch <script>' }, { interface: 'ether9', identity: 'elsewhere' }],
+  neighbors: [{ interface: 'uplink,bridge', identity: 'Switch <script>' }, { interface: 'ether9', identity: 'elsewhere' }, { interface: 'uplink' }],
+  bridges: [{ name: 'bridge', 'vlan-filtering': false }],
 }
 
 test('vlanIds expands lists and ranges and drops junk', () => {
@@ -69,7 +70,11 @@ test('portInfo reads state, speed, WAN, VLANs, PoE, MACs and neighbours', () => 
   assert.equal(up.defaultName, 'ether3')
   assert.deepEqual(up.tagged, [10, 20, 40, 41, 42]) // disabled VLAN 99 is not carried
   assert.deepEqual(up.macs, ['02:00:00:00:00:02'])
-  assert.deepEqual(up.neighbors, ['Switch <script>'])
+  assert.deepEqual(up.neighbors, ['Switch <script>']) // the row with no identity, MAC or address is skipped
+  assert.equal(up.label, '3') // the case prints the default-name's number
+  assert.equal(desk.label, '2')
+  assert.equal(desk.filtering, false)
+  assert.equal(wan.filtering, undefined)
   assert.equal(off.speed, undefined)
   assert.equal(five.speed, undefined)
   assert.equal(five.pvid, 30)
@@ -98,9 +103,9 @@ test('speeds and colours', () => {
   assert.equal(speedClass('10Gbps'), 'multi')
   assert.equal(vlanColour(1), vlanColour(undefined))
   assert.notEqual(vlanColour(10), vlanColour(11))
-  assert.equal(vlanColour(10), vlanColour(18)) // palette wraps
+  assert.equal(vlanColour(10), vlanColour(22)) // palette wraps after 12; the ID is always printed too
   const [wan, desk, , off] = portInfo(raw)
-  assert.equal(colourOf(off, 'link'), 'var(--line)')
+  assert.equal(colourOf(off, 'link'), 'none')
   assert.equal(colourOf(desk, 'link'), 'var(--warn)')
   assert.equal(colourOf(desk, 'vlan'), vlanColour(20))
   assert.equal(colourOf(wan, 'vlan'), 'var(--accent)')
@@ -119,6 +124,75 @@ test('facePorts keys by default-name and marks highlights', () => {
 test('labels and legend', () => {
   const ps = portInfo(raw)
   assert.equal(portLabel(ps[0]), 'Port 1 (ether1), link up, 1Gbps, internet (WAN)')
-  assert.match(portLabel(ps[2], true), /tagged 10 20 40 41 42.*highlighted$/)
+  assert.match(portLabel(ps[1]), /VLAN 20 \(VLAN filtering off, not enforced\)/)
+  assert.match(portLabel(ps[2], true), /tagged 10, 20, 40, 41, 42.*highlighted$/)
   assert.deepEqual(vlansShown(ps).map((v) => [v.id, v.tagged]), [[1, false], [20, false], [30, false], [10, true], [40, true], [41, true], [42, true]])
+})
+
+// WCAG 1.4.11: fills need 3:1 against the light panel (#ffffff) and the darkest dark panels
+const lum = (h: string) => { const c = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] }
+const ratio = (a: string, b: string) => { const [x, y] = [lum(a), lum(b)].sort((m, n) => m - n); return (y + 0.05) / (x + 0.05) }
+test('palette and neutral keep 3:1 in both themes', () => {
+  for (const c of [...PALETTE, NEUTRAL]) for (const bg of ['#ffffff', '#000000', '#141517', '#1e2833', '#121a1c']) assert.ok(ratio(c, bg) >= 3, `${c} on ${bg}: ${ratio(c, bg).toFixed(2)}`)
+})
+
+test('badges give a text cue for every view', () => {
+  const [wan, desk, , off, five] = portInfo(raw)
+  assert.equal(badge(wan, 'link'), 'WAN')
+  assert.equal(badge(desk, 'link'), '100M')
+  assert.equal(badge(desk, 'vlan'), 'V20')
+  assert.equal(badge(desk, 'poe'), '4.2 W')
+  assert.equal(badge(five, 'poe'), 'PoE off')
+  assert.equal(badge(off, 'vlan'), 'off')
+})
+
+test('wanPorts follows PPPoE and VLAN WANs down to their Ethernet port', () => {
+  const eth = [{ name: 'ether1' }, { name: 'ether2' }, { name: 'ether3' }, { name: 'ether4' }]
+  assert.deepEqual([...wanPorts({ ethernet: eth, pppoe: [{ name: 'pppoe-out1', interface: 'vlan7' }], vlans: [{ name: 'vlan7', interface: 'ether2' }] })], ['ether2'])
+  assert.deepEqual([...wanPorts({ ethernet: eth, pppoe: [{ name: 'pppoe-out1', interface: 'ether2', disabled: true }], wan: [{ interface: 'ether1' }] })], ['ether1'])
+  // bond as WAN: both slaves
+  assert.deepEqual([...wanPorts({ ethernet: eth, wan: [{ interface: 'bond1' }], bonds: [{ name: 'bond1', slaves: ['ether3', 'ether4'] }] })], ['ether3', 'ether4'])
+  // no DHCP/PPPoE client: the default route, by gateway subnet, by gw%iface or by interface name
+  const routes = (gateway: string) => [{ 'dst-address': '0.0.0.0/0', gateway, active: true }, { 'dst-address': '0.0.0.0/0', gateway: '198.51.100.1', active: false }]
+  const addresses = [{ address: '192.0.2.10/24', interface: 'ether3' }, { address: '198.51.100.2/24', interface: 'ether4' }]
+  assert.deepEqual([...wanPorts({ ethernet: eth, routes: routes('192.0.2.1'), addresses })], ['ether3'])
+  assert.deepEqual([...wanPorts({ ethernet: eth, routes: routes('192.0.2.1%ether2'), addresses })], ['ether2'])
+  assert.deepEqual([...wanPorts({ ethernet: eth, routes: routes('vlan9'), vlans: [{ name: 'vlan9', interface: 'ether4' }] })], ['ether4'])
+  // last: the WAN interface list
+  assert.deepEqual([...wanPorts({ ethernet: eth, listMembers: [{ list: 'LAN', interface: 'bridge' }, { list: 'WAN', interface: 'ether4' }] })], ['ether4'])
+  assert.deepEqual([...wanPorts({ ethernet: eth })], [])
+  // loops end
+  assert.deepEqual([...wanPorts({ ethernet: eth, wan: [{ interface: 'v1' }], vlans: [{ name: 'v1', interface: 'v2' }, { name: 'v2', interface: 'v1' }] })], [])
+})
+
+test('bond slaves take the bond\'s bridge port, VLANs and MACs', () => {
+  const ps = portInfo({
+    ethernet: [{ name: 'ether1', running: true }, { name: 'ether2', running: true }, { name: 'ether3', running: true }],
+    bonds: [{ name: 'bond1', slaves: 'ether2,ether3' }],
+    bridges: [{ name: 'bridge', 'vlan-filtering': true }],
+    bridgePorts: [{ bridge: 'bridge', interface: 'bond1', pvid: 10 }],
+    bridgeVlans: [{ bridge: 'bridge', 'vlan-ids': '20', tagged: 'bond1' }],
+    bridgeHosts: [{ 'mac-address': '02:00:00:00:00:09', 'on-interface': 'bond1' }],
+  })
+  assert.equal(ps[0].bond, undefined)
+  for (const p of ps.slice(1)) {
+    assert.equal(p.bond, 'bond1')
+    assert.equal(p.pvid, 10)
+    assert.equal(p.filtering, true)
+    assert.deepEqual(p.tagged, [20])
+    assert.deepEqual(p.macs, ['02:00:00:00:00:09'])
+  }
+  assert.match(portLabel(ps[1]), /bond bond1/)
+})
+
+test('layout: ether by number, two rows past 8, SFP after by name', () => {
+  const eth = [...Array.from({ length: 10 }, (_, i) => ({ name: `ether${10 - i}` })), { name: 'sfp-sfpplus2' }, { name: 'sfp-sfpplus1' }]
+  const l = layout(portInfo({ ethernet: eth }))
+  assert.equal(l.rows, 2)
+  assert.deepEqual(l.ether.map((p) => p.label), ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'])
+  assert.deepEqual(l.other.map((p) => p.label), ['sfp-sfpplus1', 'sfp-sfpplus2'])
+  assert.ok(l.other.every((p) => p.sfp))
+  assert.equal(layout(portInfo(raw)).rows, 1)
+  assert.equal(caseLabel('ether3', 'uplink'), '3')
+  assert.equal(caseLabel('sfp1', 'sfp1'), 'sfp1')
 })

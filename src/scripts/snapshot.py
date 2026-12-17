@@ -88,7 +88,7 @@ Q = {
     # never the RADIUS secret
     "radius": "[/radius/print as-value proplist=address,service,comment,disabled]",
     "discovery": "[/ip/neighbor/discovery-settings/get]",
-    "bridgeVlans": "[/interface/bridge/vlan/print as-value proplist=bridge,vlan-ids,tagged,untagged]",
+    "bridgeVlans": "[/interface/bridge/vlan/print as-value proplist=bridge,vlan-ids,tagged,untagged,current-tagged,current-untagged,disabled,dynamic]",
     "listMembers": "[/interface/list/member/print as-value proplist=list,interface]",
     "netwatch": "[/tool/netwatch/print as-value proplist=host,status,interval,type,comment]",
     "loggingRules": "[/system/logging/print as-value proplist=topics,action,disabled]",
