@@ -34,6 +34,11 @@ still waiting for a test on real hardware.
 - **WiFi › Minimum signal** (edit an SSID, Advanced): per interface and on any band, disconnect clients weaker than
   -90 to -50 dBm, or switch it off. The signal-limit warnings no longer assume 5 GHz. Not yet checked on real
   hardware.
+- **Two-step sign-in (MFA)** for tikontrol accounts, optional (Settings → Control Plane): scan a QR code with any
+  TOTP authenticator app, confirm with a code, and keep the 8 one-time recovery codes shown once. Signing in then
+  asks for the 6-digit code after the password; the password alone opens no session. Codes can't be reused, wrong
+  codes count against the sign-in rate limit, and turning MFA on signs out your other sessions and remembered
+  browsers. The key is stored encrypted like router passwords. MikroTik-account sign-ins are not affected.
 - **WiFi › Tuning** (edit an SSID): protected management frames (802.11w), DTIM period (wifi package), group
   rekey interval, multicast to unicast, and a minimum data rate that drops 802.11b (legacy wireless). Only the
   changed settings are sent, each with an exact undo. Not yet checked on real hardware.

@@ -52,6 +52,26 @@ Read and write has two options, both needing an explicit confirmation:
 - **The admin who is logged in (recommended).** Changes run as the MikroTik account you signed in with. Its password stays in memory for your session only (30 minutes idle, 12 hours at most), so tikontrol stores no write password at all. Local tikontrol accounts can then only view.
 - **A stored writer user.** A second, separate `tikontrol-write` user, stored encrypted, which lets local accounts make changes. Treat that password like the admin password.
 
+## Two-step sign-in (MFA)
+
+tikontrol accounts can add a second factor in Settings → Control Plane → *Two-step sign-in*: enter your password,
+scan the QR code with an authenticator app (TOTP: SHA-1, 6 digits, 30 seconds), type the code it shows, and store
+the 8 recovery codes, which are shown only once. From then on:
+
+- Signing in asks for the code after the password. The password step opens no session: it sets a 5-minute,
+  HttpOnly cookie (`tik_m`) that only the code step accepts. 3 wrong codes end that attempt; wrong codes count
+  against the same per-address and global limits as wrong passwords, plus 10 per account in 15 minutes.
+- A code is accepted once (the last used time step is stored), within one 30-second step either side, so keep the
+  phone's clock right. A recovery code works instead of a code, once each.
+- The key is encrypted at rest with the same key file as router passwords (`mfa:<name>` bound in); recovery codes
+  are stored as SHA-256. Neither is shown again.
+- Turning MFA on ends your other sessions and "keep me signed in" browsers. Turning it off needs your password and
+  a code or recovery code. A new password keeps MFA.
+
+MikroTik-account sign-ins are checked by the router and have no MFA here. Locked out with no recovery code left?
+Another tikontrol admin can remove and re-add your account; as the only admin, stop tikontrol, delete the `"mfa"`
+entry of your account in `state.json` in the data folder, and start it again.
+
 ## Trusted HTTPS
 
 Without `TIK_TLS_CERT`/`TIK_TLS_KEY`, tikontrol works like mkcert:

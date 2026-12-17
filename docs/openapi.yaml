@@ -178,7 +178,35 @@ paths:
       security: []
       summary: 'Sign in with a local tikontrol account or, when no local account has that name, a MikroTik account checked live against the router (write policy → admin, otherwise viewer). Public, rate limited per IP and globally'
       requestBody: { content: { application/json: { schema: { type: object, required: [name, password], properties: { name: { type: string }, password: { type: string }, remember: { type: boolean, description: "Keep this browser signed in for 30 days (separate tik_r cookie, survives restarts; logout ends it)" } } } } } }
-      responses: { '200': { description: 'sets the session cookie; body has user, role, csrf and mikrotik: true for a MikroTik-account session' }, '401': { description: wrong credentials }, '429': { description: rate limited } }
+      responses: { '200': { description: 'sets the session cookie; body has user, role, csrf and mikrotik: true for a MikroTik-account session. When the local account has MFA on, the body is { mfa: true } and no session is opened: only a pending cookie (tik_m, HttpOnly, SameSite=Strict, Path=/api/v1/login, 5 minutes) for /api/v1/login/mfa, and the rate limiter is not reset' }, '401': { description: wrong credentials }, '429': { description: rate limited } }
+  /api/v1/login/mfa:
+    post:
+      security: []
+      summary: 'Second sign-in step for a local account with MFA: a 6-digit TOTP code (RFC 6238, SHA-1, 30 s, ±1 step, each step accepted once) or a one-time recovery code. Needs the tik_m cookie from /api/v1/login. Public, same-origin; wrong codes count against the login rate limiter, a pending sign-in allows 3 wrong codes, an account 10 per 15 minutes'
+      requestBody: { content: { application/json: { schema: { type: object, required: [code], properties: { code: { type: string, maxLength: 64 } } } } } }
+      responses: { '200': { description: 'sets the session cookie (and tik_r when remember was asked), clears tik_m; body has user, role, csrf and recoveryLeft (number, only after a recovery code)' }, '401': { description: wrong code, or the pending sign-in is missing or expired }, '429': { description: rate limited } }
+  /api/v1/admins/mfa:
+    get:
+      summary: The signed-in account's MFA state. local is false for MikroTik-account and API-key sessions (they have no MFA here)
+      responses: { '200': { description: '{ local, enabled, recoveryLeft (number or null) }' } }
+  /api/v1/admins/mfa/start:
+    post:
+      security: [{ session: [], csrf: [] }]
+      summary: 'Start TOTP enrolment for your own tikontrol account. Needs your password (rate limited like sign-in). Returns a new random 20-byte key once, as an otpauth:// URI (issuer tikontrol, account = your name) and as base32 text; it is kept in memory for 10 minutes and stored (encrypted) only after /confirm'
+      requestBody: { content: { application/json: { schema: { type: object, required: [password], properties: { password: { type: string } } } } } }
+      responses: { '200': { description: '{ uri, secret }' }, '403': { description: wrong password }, '409': { description: MFA already on, or not a tikontrol account }, '429': { description: rate limited } }
+  /api/v1/admins/mfa/confirm:
+    post:
+      security: [{ session: [], csrf: [] }]
+      summary: Turn MFA on with a code from the new authenticator. Ends every other session and "keep me signed in" browser of the account; this browser gets a new session (new csrf)
+      requestBody: { content: { application/json: { schema: { type: object, required: [code], properties: { code: { type: string } } } } } }
+      responses: { '200': { description: '{ recovery: [8 one-time codes, shown only now], user, role, csrf }; sets a new session cookie' }, '403': { description: wrong code }, '409': { description: no enrolment started or it expired }, '429': { description: rate limited } }
+  /api/v1/admins/mfa/disable:
+    post:
+      security: [{ session: [], csrf: [] }]
+      summary: Turn MFA off. Needs your password and a current code (or a recovery code)
+      requestBody: { content: { application/json: { schema: { type: object, required: [password, code], properties: { password: { type: string }, code: { type: string } } } } } }
+      responses: { '200': { description: ok }, '403': { description: wrong password or code }, '409': { description: MFA is off, or not a tikontrol account }, '429': { description: rate limited } }
   /api/v1/logout:
     post: { security: [{ session: [], csrf: [] }], summary: End the session, responses: { '200': { description: ok } } }
   /api/v1/me:

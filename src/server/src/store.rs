@@ -102,6 +102,20 @@ pub struct Admin {
     pub salt: String,
     pub hash: String,
     pub role: Role,
+    /// optional second factor (mfa.rs); absent in state files written before it existed
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mfa: Option<Mfa>,
+}
+
+/// A local account's TOTP second factor. Never sent to the browser after enrolment.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Mfa {
+    /// the 20-byte TOTP key as hex, sealed with label "mfa:<name>"
+    pub secret: String,
+    /// last accepted time step: a code (or an older one) is never accepted twice
+    pub last_step: u64,
+    /// SHA-256 of each unused recovery code; a used code is removed
+    pub recovery: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]

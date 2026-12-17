@@ -46,7 +46,7 @@ pub fn new_admin(name: &str, pw: &str, role: Role) -> Result<Admin, String> {
     }
     check_password_policy(pw)?;
     let salt = random_bytes::<16>();
-    Ok(Admin { name: name.into(), salt: hex(&salt), hash: hex(&derive(&salt, pw)), role })
+    Ok(Admin { name: name.into(), salt: hex(&salt), hash: hex(&derive(&salt, pw)), role, mfa: None })
 }
 
 /// Verifies a login. Unknown users still pay the full hashing cost, so timing doesn't reveal names.

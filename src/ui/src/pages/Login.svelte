@@ -7,33 +7,55 @@
   let remember = $state(localStorage.getItem('tik.remember') !== 'false')
   let error = $state('')
   let busy = $state(false)
+  // second step for a tikontrol account with MFA: the server holds the sign-in in an HttpOnly cookie
+  let step = $state<'password' | 'code'>('password')
+  let code = $state('')
+  let codeInput = $state<HTMLInputElement | null>(null)
+  $effect(() => { if (step === 'code') codeInput?.focus() })
   async function submit(e: SubmitEvent) {
     e.preventDefault()
     busy = true
     error = ''
     try {
-      await api('/login', { method: 'POST', body: { name, password, remember } })
+      if (step === 'password') {
+        const r = await api<{ mfa?: boolean }>('/login', { method: 'POST', body: { name, password, remember } })
+        password = ''
+        if (r?.mfa) { step = 'code'; return }
+      } else {
+        const r = await api<{ recoveryLeft?: number | null }>('/login/mfa', { method: 'POST', body: { code: code.trim() } })
+        if (typeof r?.recoveryLeft === 'number') alert(`You signed in with a recovery code. ${r.recoveryLeft} left: set up MFA again in Settings → System if your authenticator is lost.`)
+      }
       localStorage.setItem('tik.remember', String(remember))
       location.reload()
     } catch (err) {
       error = (err as Error).message
       password = ''
+      code = ''
+      // the pending sign-in expired or ran out of tries: back to the password
+      if (step === 'code' && /password again/.test(error)) step = 'password'
     } finally {
       busy = false
     }
   }
+  function back() { step = 'password'; code = ''; error = '' }
 </script>
 
 <main class="auth">
   <form class="card" onsubmit={submit}>
     <div class="logo" aria-hidden="true">tik</div>
     <h1>Sign in to tikontrol</h1>
-    <p class="muted small">Sign in with your <b>MikroTik username and password</b>, the same as in WinBox. Your router group decides what you can do. If the router is unreachable, use tikontrol's local account instead.</p>
-    <label>Username<input type="text" autocomplete="username" bind:value={name} required maxlength="64" /></label>
-    <label>Password<input type="password" autocomplete="current-password" bind:value={password} required maxlength="256" /></label>
-    {#if error}<p class="err" role="alert">{error}</p>{/if}
-    <label class="keep"><input type="checkbox" bind:checked={remember} /> Keep me signed in on this browser for 30 days <span class="muted small">(also across updates; Sign out ends it)</span></label>
-    <button class="btn primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
+    {#if step === 'password'}<p class="muted small">Sign in with your <b>MikroTik username and password</b>, the same as in WinBox. Your router group decides what you can do. If the router is unreachable, use tikontrol's local account instead.</p>{/if}
+    {#if step === 'password'}
+      <label>Username<input type="text" autocomplete="username" bind:value={name} required maxlength="64" /></label>
+      <label>Password<input type="password" autocomplete="current-password" bind:value={password} required maxlength="256" /></label>
+    {:else}
+      <p class="small">Enter the 6-digit code from your authenticator app for <b>{name}</b>. Lost it? Use one of your recovery codes instead.</p>
+      <label>Code<input bind:this={codeInput} type="text" inputmode="numeric" autocomplete="one-time-code" bind:value={code} required maxlength="24" spellcheck="false" aria-describedby={error ? 'login-err' : undefined} /></label>
+    {/if}
+    <div aria-live="assertive" aria-atomic="true">{#if error}<p class="err" id="login-err">{error}</p>{/if}</div>
+    {#if step === 'password'}<label class="keep"><input type="checkbox" bind:checked={remember} /> Keep me signed in on this browser for 30 days <span class="muted small">(also across updates; Sign out ends it)</span></label>{/if}
+    <button class="btn primary" disabled={busy}>{busy ? 'Signing in…' : step === 'code' ? 'Verify' : 'Sign in'}</button>
+    {#if step === 'code'}<button type="button" class="btn" onclick={back}>Back</button>{/if}
     <details class="small">
       <summary>Certificate warning? Trust this tikontrol</summary>
       <TrustCa />
