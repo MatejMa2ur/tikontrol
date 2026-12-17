@@ -770,6 +770,8 @@ fn grants_access(v: &Value) -> bool {
             let widen = m.get("kind").and_then(Value::as_str) == Some("wireguard-peer-access") && m.get("internet_only").and_then(Value::as_bool) != Some(true);
             // turning DNS protection off weakens parental filtering: what a steered assistant would propose
             let weaken = m.get("kind").and_then(Value::as_str).is_some_and(|k| matches!(k, "remove-safe-search" | "remove-force-local-dns"))
+                // a VPN kill switch turned off lets routed devices leak onto the normal connection
+                || (m.get("kind").and_then(Value::as_str) == Some("vpn-kill-switch") && m.get("enabled").and_then(Value::as_bool) != Some(true))
                 || (m.get("kind").and_then(Value::as_str) == Some("safe-search") && m.get("youtube").and_then(Value::as_str) != Some("strict"));
             fwd || widen || weaken || m.get("kind").and_then(Value::as_str).is_some_and(|k| ACCESS_KINDS.contains(&k)) || m.values().any(grants_access)
         }
@@ -1067,6 +1069,9 @@ mod tests {
         assert!(!grants_access(&json!({ "kind": "dns-policy", "name": "nas.lan", "type": "CNAME", "value": "files.lan" })));
         assert!(grants_access(&json!({ "kind": "remove-force-local-dns" })));
         assert!(grants_access(&json!({ "kind": "batch", "title": "t", "intents": [{ "kind": "remove-safe-search" }] })));
+        assert!(grants_access(&json!({ "kind": "vpn-kill-switch", "name": "vpn1", "enabled": false })));
+        assert!(grants_access(&json!({ "kind": "vpn-kill-switch", "name": "vpn1" })));
+        assert!(!grants_access(&json!({ "kind": "vpn-kill-switch", "name": "vpn1", "enabled": true })));
         assert!(!grants_access(&json!({ "kind": "force-local-dns" })));
         assert!(!grants_access(&json!({ "kind": "safe-search", "youtube": "strict" })));
         assert!(grants_access(&json!({ "kind": "safe-search", "youtube": "off" })));

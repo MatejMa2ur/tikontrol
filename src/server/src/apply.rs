@@ -429,8 +429,12 @@ pub fn compile(i: &Intent, current: &mut dyn Router) -> Result<Plan, String> {
             if rows.is_empty() {
                 return Err("only port forwards created by tikontrol can be removed here".into());
             }
-            let undo = rows.iter().map(|r| Op::add(NAT, keys.iter().map(|k| (*k, r.get(*k).cloned().unwrap_or_default())).filter(|(_, v)| !v.is_empty()).chain([("comment", c.clone())]).collect())).collect();
-            p(format!("Remove port forward {protocol} {port}"), Risk::Low, vec![Op::on(NAT, "remove", "comment", &c, vec![])], undo)
+            let mut undo: Vec<Op> = rows.iter().map(|r| Op::add(NAT, keys.iter().map(|k| (*k, r.get(*k).cloned().unwrap_or_default())).filter(|(_, v)| !v.is_empty()).chain([("comment", c.clone())]).collect())).collect();
+            // its NAT loopback goes with it (removed first, restored after the forward), so none is left pointing nowhere
+            let (mut ops, back) = crate::intents::nat::loopback_removal(current, protocol, *port)?;
+            ops.push(Op::on(NAT, "remove", "comment", &c, vec![]));
+            undo.extend(back);
+            p(format!("Remove port forward {protocol} {port}"), Risk::Low, ops, undo)
         }
         StaticRoute { dst, gateway, distance } => {
             let (dst, gw) = (cidr(dst)?, ipv4(gateway)?);
