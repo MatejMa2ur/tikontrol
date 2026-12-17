@@ -19,6 +19,18 @@ export const releases: Release[] = [
       { icon: 'bell', title: 'Logs, alarms and admin', text: 'Traffic logging, a syslog forwarder, new alarms, finer roles, scheduled speed tests and off-router backups.' },
     ],
   },
+  {
+    version: '0.1.0',
+    date: '2026-12-16',
+    items: [
+      { icon: 'download', title: 'Install in one paste', text: 'A RouterOS App installer for routers that run containers, or a small server of your own.' },
+      { icon: 'lock', title: 'Read-only by default', text: 'tikontrol reads through its own limited router user; nothing changes until you allow writes.' },
+      { icon: 'check', title: 'Safe apply', text: 'Every change is previewed, confirmed in your browser and undone automatically if you lose access.' },
+      { icon: 'dashboard', title: 'Dashboard and clients', text: 'Clients, devices, topology, traffic and events from your router in one place.' },
+      { icon: 'settings', title: 'Wi-Fi, networks and security', text: 'SSIDs, networks and VLANs, port forwards, firewall and routing settings.' },
+      { icon: 'vpn', title: 'VPN and assistants', text: 'WireGuard with a QR code per device, and read-only AI assistant tools over MCP.' },
+    ],
+  },
 ]
 
 type V = [number, number, number]
@@ -49,4 +61,12 @@ export function cardFor(current: string, lastSeen: string | null, list: Release[
   if (!c || !s || cmp(c, s) <= 0 || line(c) === line(s)) return null
   return list.filter((r) => { const v = parse(r.version); return !!v && line(v) !== line(s) && cmp(v, s) > 0 && cmp(v, c) <= 0 })
     .sort((a, b) => cmp(parse(b.version)!, parse(a.version)!))[0] ?? null
+}
+
+/** The cards of releases older than `current`'s own card, newest first, for "Earlier releases" in Settings. */
+export function earlier(current: string, list: Release[] = releases): Release[] {
+  const own = latest(current, list), c = parse(current)
+  if (!c) return []
+  return list.filter((r) => r !== own && !!parse(r.version) && cmp(parse(r.version)!, c) <= 0)
+    .sort((a, b) => cmp(parse(b.version)!, parse(a.version)!))
 }

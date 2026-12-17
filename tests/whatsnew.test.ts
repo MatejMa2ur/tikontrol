@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { cardFor, latest, parse, releases, type Release } from '../src/ui/src/lib/whatsnew.ts'
+import { cardFor, earlier, latest, parse, releases, type Release } from '../src/ui/src/lib/whatsnew.ts'
 
 const card = (version: string): Release => ({ version, date: '2026-01-01', items: [] })
 const list = [card('2.0.0'), card('1.0.0'), card('0.3.0'), card('0.2.0')]
@@ -76,4 +76,15 @@ test('the real entries are well-formed and newest first', () => {
     if (prev) assert.ok(p[0] < prev[0] || (p[0] === prev[0] && p[1] < prev[1]), 'newest first')
     prev = p
   }
+})
+
+test('earlier lists older cards, newest first, without the current one', () => {
+  assert.deepEqual(earlier('1.0.2', list).map(v), ['0.3.0', '0.2.0'])
+  assert.deepEqual(earlier('0.2.0', list).map(v), [])
+  assert.deepEqual(earlier('nonsense', list), [])
+})
+
+test('a browser coming from 0.1.0 sees the 0.2 card', () => {
+  assert.equal(v(cardFor('0.2.0', '0.1.0')), '0.2.0')
+  assert.equal(v(cardFor('0.2.3', '0.1.0')), '0.2.0')
 })

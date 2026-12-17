@@ -2,7 +2,7 @@
   // The "What's new" card (lib/whatsnew.ts): shown once after an upgrade to a new major release, and from
   // Settings → System → About. The version it was shown for is stored only when the card is closed, so a reload
   // before pressing Continue shows it again.
-  import { cardFor, latest, type Release } from '../whatsnew'
+  import { cardFor, earlier, latest, type Release } from '../whatsnew'
   import { VERSION } from '../version'
 
   const KEY = 'tik.whatsNewSeen'
@@ -20,6 +20,8 @@
   }
   /** The current version's card for Settings, or null before the first major release has one. */
   export const currentCard = () => latest(VERSION)
+  /** Older releases' cards, newest first. */
+  export const earlierCards = () => earlier(VERSION)
 </script>
 
 <script lang="ts">
