@@ -17,11 +17,14 @@ fn valid_path(p: &str) -> bool {
         && p.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"/-".contains(&b))
 }
 
-/// Attribute names: `name`, `mac-address`, `channel.band`, `.id`.
+/// Attribute names: `name`, `mac-address`, `channel.band`, `.id`, `basic-rates-a/g` (a `/` only inside a name).
 pub fn valid_key(k: &str) -> bool {
     !k.is_empty()
         && k.len() < 64
-        && k.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-._".contains(&b))
+        && k.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-._/".contains(&b))
+        && !k.starts_with('/')
+        && !k.ends_with('/')
+        && !k.contains("//")
         && k != "."
 }
 
@@ -133,6 +136,14 @@ pub fn cli_quote(v: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_may_hold_a_slash_only_inside() {
+        assert!(valid_key("basic-rates-a/g") && valid_key("channel.band"));
+        for k in ["/ip", "a/", "a//b", "", ".", "A", "a=b", "a b"] {
+            assert!(!valid_key(k), "{k}");
+        }
+    }
 
     #[test]
     fn builds_words() {

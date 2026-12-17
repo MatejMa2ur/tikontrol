@@ -34,3 +34,38 @@ export function nightOptimise(raw: any): { on: boolean; time: string; disabled: 
   const t = String(s?.['start-time'] ?? '').slice(0, 5)
   return { on: !!s, time: validTime(t) ? t : '03:30', disabled: on(s?.disabled) }
 }
+
+/** Fine-tuning of one SSID (server: wifi-tuning). Read from the SSID's first interface (and its security profile on legacy). */
+export type Tuning = { pmf: string; dtim: number; rekey: string; mcast: boolean; minRate: number }
+export const MIN_RATES = [1, 6, 12, 24] as const
+/** 30s to 1d, like the server */
+export function validRekey(s: string): boolean {
+  const m = /^(\d{1,5})([smhd])$/.exec(s)
+  if (!m) return false
+  const secs = +m[1] * { s: 1, m: 60, h: 3600, d: 86400 }[m[2] as 's']
+  return secs >= 30 && secs <= 86400
+}
+
+export function tuningOf(raw: any, legacy: boolean, iface: string): Tuning {
+  if (legacy) {
+    const w = list(raw?.wifi).find((x) => x?.name === iface) ?? {}
+    const sp = list(raw?.secProfiles).find((x) => x?.name === w['security-profile']) ?? {}
+    const b = list(w['supported-rates-b'])
+    const ag = parseInt(String(list(w['basic-rates-a/g'])[0] ?? ''), 10)
+    return { pmf: String(sp['management-protection'] || 'disabled'), dtim: 1, rekey: String(sp['group-key-update'] || '5m'), mcast: w['multicast-helper'] === 'full', minRate: w['supported-rates-b'] !== undefined && !b.length && (MIN_RATES as readonly number[]).includes(ag) ? ag : 1 }
+  }
+  const w = list(raw?.wifiNew).find((x) => x?.name === iface) ?? {}
+  const d = parseInt(String(w['configuration.dtim-period'] ?? ''), 10)
+  return { pmf: String(w['security.management-protection'] || 'allowed'), dtim: d > 0 ? d : 1, rekey: String(w['security.group-key-update'] || '1h'), mcast: w['configuration.multicast-enhance'] === 'enabled', minRate: 1 }
+}
+
+/** The wifi-tuning intent for what changed, or undefined when nothing did. */
+export function tuningIntent(pkg: 'wireless' | 'wifi', interfaces: string[], was: Tuning, now: Tuning): Record<string, unknown> | undefined {
+  const i: Record<string, unknown> = {}
+  if (now.pmf !== was.pmf) i.pmf = now.pmf
+  if (pkg === 'wifi' && now.dtim !== was.dtim) i.dtim = now.dtim
+  if (now.rekey !== was.rekey) i.group_rekey = now.rekey
+  if (now.mcast !== was.mcast) i.multicast_unicast = now.mcast
+  if (pkg === 'wireless' && now.minRate !== was.minRate) i.min_rate = now.minRate
+  return Object.keys(i).length ? { kind: 'wifi-tuning', package: pkg, interfaces, ...i } : undefined
+}

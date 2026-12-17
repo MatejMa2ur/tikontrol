@@ -9,7 +9,7 @@
   import Modal from '../../lib/ui/Modal.svelte'
   import Qr from '../../lib/ui/Qr.svelte'
   import { cmr, loadCmr } from '../../lib/cmr.svelte'
-  import { nightOptimise, validTime } from '../../lib/wifiplus'
+  import { nightOptimise, validTime, tuningOf, tuningIntent, validRekey, MIN_RATES, type Tuning } from '../../lib/wifiplus'
 
   const legacy = hw.wifiPackage !== 'wifi'
   const pkg = legacy ? 'wireless' : 'wifi'
@@ -41,7 +41,9 @@
   let qr = $state<Ssid | null>(null)
   let qrPass = $state('')
 
-  function open(i: number) { editIdx = i; edit = i < 0 ? { ...fromRouter({ ssid: '', radios: phys.map((r) => ({ name: r.name, band: r.band, running: true })), clients: 0 }), name: '' } : structuredClone($state.snapshot(list[i])) }
+  // PMF, DTIM, rekey, multicast to unicast, minimum rate (server: wifi-tuning), read from the SSID's first interface
+  let tune = $state<Tuning | null>(null), tuneWas: Tuning | null = null
+  function open(i: number) { tuneWas = i >= 0 && list[i].ifaces[0] ? tuningOf(raw, legacy, list[i].ifaces[0]) : null; tune = tuneWas && { ...tuneWas }; editIdx = i; edit = i < 0 ? { ...fromRouter({ ssid: '', radios: phys.map((r) => ({ name: r.name, band: r.band, running: true })), clients: 0 }), name: '' } : structuredClone($state.snapshot(list[i])) }
   // Safe apply intents (server: src/server/src/intents/wifi.rs). One intent per review.
   function intentFor(s: Ssid): Intent | undefined {
     if (editIdx < 0) { const m = phys.find((r) => s.bands.includes(r.band)); return m && s.password.length >= 8 ? { kind: 'wifi-guest', package: pkg, master: m.name, ssid: s.name, passphrase: s.password } : undefined }
@@ -74,6 +76,10 @@
   function reviewSchedule(s: Ssid) {
     const r = s.ifaces[0]
     if (r) { const i: Intent = { kind: 'wifi-schedule', package: pkg, interface: r, on: s.from, off: s.to }; review(`Wi-Fi schedule for ${s.name}`, cmds(i), i) }
+  }
+  const tuneIntent = $derived(edit && tune && tuneWas ? tuningIntent(pkg, edit.ifaces, tuneWas, tune) : undefined)
+  function reviewTuning(s: Ssid) {
+    if (tuneIntent) review(`Wi-Fi tuning for ${s.name}`, cmds(tuneIntent as Intent), tuneIntent as Intent)
   }
   // 802.11r (ft) and 802.11k/v (steering) per SSID, new wifi package only (server: wifi-roaming)
   function reviewRoaming(s: Ssid) {
@@ -252,6 +258,15 @@
           <Field label="Network type"><select bind:value={pp.type}>{#each ['private', 'private-with-guest', 'public-free', 'public-chargeable', 'personal-device'] as t}<option value={t}>{t}</option>{/each}</select><Toggle bind:checked={pp.internet} label="Internet" /></Field>
         {/if}
         {#if !legacy && (edit.passpoint || list[editIdx].passpoint)}<Field label=""><button class="btn small" onclick={() => reviewPasspoint(edit!)}>Review Passpoint</button></Field>{/if}
+        {#if tune}
+          <h4 class="sub">Tuning</h4>
+          <Field label="Protected management frames (802.11w)" help={legacy ? 'Set on the security profile, which other SSIDs may share' : 'WPA3 needs it; "Allowed" lets older devices in too'}><select bind:value={tune.pmf}><option value="disabled">Off</option><option value="allowed">Allowed</option><option value="required">Required</option></select></Field>
+          <Field label="DTIM period" na={legacy ? NEW_PKG : undefined} help="Beacons between broadcast deliveries: higher saves phone battery, lower suits casting and calls"><input type="number" min="1" max="15" bind:value={tune.dtim} disabled={legacy} /></Field>
+          <Field label="Group rekey interval" help="How often the broadcast key changes, 30s to 1d (e.g. 1h)"><input type="text" bind:value={tune.rekey} maxlength="6" aria-invalid={!validRekey(tune.rekey)} /></Field>
+          <Field label="Multicast to unicast" help="Sends multicast (IPTV, casting) to each client separately: more reliable on busy Wi-Fi"><Toggle bind:checked={tune.mcast} label="Multicast to unicast" /></Field>
+          <Field label="Minimum data rate" na={legacy ? undefined : 'Not available on the wifi package'} help="Higher drops old 802.11b devices and makes clients at the edge roam sooner"><select bind:value={tune.minRate} disabled={!legacy}>{#each MIN_RATES as m}<option value={m}>{m === 1 ? 'All rates (default)' : `${m} Mbps`}</option>{/each}</select></Field>
+          <Field label=""><button class="btn small" disabled={!tuneIntent || !validRekey(tune.rekey) || !(tune.dtim >= 1 && tune.dtim <= 15)} onclick={() => reviewTuning(edit!)}>Review tuning</button></Field>
+        {/if}
       {/if}
       <Field label="MLO (WiFi 7)" na={mloOk ? undefined : hw.wifiStandard === 'WiFi 7' ? 'No radio reports a multi-link group (needs wifi-qcom-be or wifi-mediatek and a recent RouterOS)' : 'Needs WiFi 7 hardware (e.g. hAP be³)'}>
         {#each wifiNets as n}<label class="chk"><input type="checkbox" checked={n.mlo !== false} onchange={(e) => review(`${(e.target as HTMLInputElement).checked ? 'Enable' : 'Disable'} MLO on ${n.name}`, [`/interface/wifi/network/set [find name="${n.name}"] mlo=${(e.target as HTMLInputElement).checked ? 'yes' : 'no'}`], { kind: 'wifi-mlo', network: n.name, enabled: (e.target as HTMLInputElement).checked })} /> {n.name}</label>{:else}<Toggle checked={false} disabled label="MLO" />{/each}
@@ -272,6 +287,7 @@
 <style>
   .r { text-align: right; margin-top: 10px; }
   .btn.small { padding: 3px 9px; }
+  .sub { margin: 14px 0 4px; font-size: 13px; }
   .chk { display: inline-flex; gap: 5px; align-items: center; margin-left: 10px; }
   .chk.na { opacity: .45; }
   details { margin-top: 6px; }

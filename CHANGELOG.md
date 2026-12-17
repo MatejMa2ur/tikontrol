@@ -15,6 +15,9 @@ still waiting for a test on real hardware.
   commands-by-hand way stays available.
 
 ### Added
+- **WiFi › Tuning** (edit an SSID): protected management frames (802.11w), DTIM period (wifi package), group
+  rekey interval, multicast to unicast, and a minimum data rate that drops 802.11b (legacy wireless). Only the
+  changed settings are sent, each with an exact undo. Not yet checked on real hardware.
 - **VPN:** "Internet only" per device in Connect a device: the device gets the internet and the router's DNS, and
   reaches nothing at home (no LAN devices, VLANs, tunnels, router settings or other VPN devices): it may only forward
   out of the WAN interface list. The rules go with the peer, and an existing device can be switched either way from

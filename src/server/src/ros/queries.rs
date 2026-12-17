@@ -60,7 +60,7 @@ const QUERIES: &[Q] = &[
     one("cloud", "/ip/cloud/print", &["public-address", "dns-name", "back-to-home-vpn", "ddns-enabled"]),
     q("interfaces", "/interface/print", &["name", "type", "running", "disabled", "rx-byte", "tx-byte", "comment", "mac-address"]),
     q("ethernet", "/interface/ethernet/print", &["name", "running", "disabled", "mac-address", "orig-mac-address"]),
-    q("wifi", "/interface/wireless/print", &["name", "ssid", "band", "frequency", "channel-width", "running", "disabled", "mode", "master-interface", "security-profile", "hide-ssid", "default-forwarding", "default-ap-tx-limit", "default-client-tx-limit", "comment"]),
+    q("wifi", "/interface/wireless/print", &["name", "ssid", "band", "frequency", "channel-width", "running", "disabled", "mode", "master-interface", "security-profile", "hide-ssid", "default-forwarding", "default-ap-tx-limit", "default-client-tx-limit", "multicast-helper", "basic-rates-b", "supported-rates-b", "basic-rates-a/g", "supported-rates-a/g", "comment"]).arrays(&["basic-rates-b", "supported-rates-b", "basic-rates-a/g", "supported-rates-a/g"]),
     q("stations", "/interface/wireless/registration-table/print", &["interface", "mac-address", "signal-strength", "tx-rate", "rx-rate", "uptime", "bytes", "last-ip"]),
     q("leases", "/ip/dhcp-server/lease/print", &["address", "mac-address", "host-name", "comment", "status", "dynamic", "last-seen", "class-id", "expires-after", "server"]),
     q("arp", "/ip/arp/print", &["address", "mac-address", "interface", "status"]),
@@ -72,7 +72,7 @@ const QUERIES: &[Q] = &[
     q("addresses", "/ip/address/print", &["address", "interface", "comment"]),
     q("linkQuality", "/interface/wireless/registration-table/print", &["mac-address", "tx-ccq", "p-throughput"]),
     // ponytail: dotted proplist names are unverified over the API (docs/NEXT_STEPS.md)
-    q("wifiNew", "/interface/wifi/print", &["name", "channel.band", "channel.width", "configuration.ssid", "running", "disabled", "master-interface", "configuration.hide-ssid", "datapath.client-isolation", "security.authentication-types", "security.ft", "steering.rrm", "steering.wnm", "interworking", "comment"]).arrays(&["security.authentication-types"]),
+    q("wifiNew", "/interface/wifi/print", &["name", "channel.band", "channel.width", "configuration.ssid", "running", "disabled", "master-interface", "configuration.hide-ssid", "datapath.client-isolation", "security.authentication-types", "security.ft", "steering.rrm", "steering.wnm", "interworking", "security.management-protection", "security.group-key-update", "configuration.dtim-period", "configuration.multicast-enhance", "comment"]).arrays(&["security.authentication-types"]),
     // Wi-Fi 7: MLO lives on /interface/wifi/network; a radio that can do it reports an ml-group
     q("wifiNetworks", "/interface/wifi/network/print", &["name", "ssid", "mlo", "disabled"]),
     q("wifiRadios", "/interface/wifi/radio/print", &["name", "ml-group"]),
@@ -142,7 +142,7 @@ const QUERIES: &[Q] = &[
     q("loggingRules", "/system/logging/print", &["topics", "action", "disabled"]).arrays(&["topics"]),
     q("neighbors", "/ip/neighbor/print", &["interface", "address", "mac-address", "identity", "platform", "board", "version", "uptime", "interface-name"]),
     // no wpa/wpa2 pre-shared keys
-    q("secProfiles", "/interface/wireless/security-profiles/print", &["name", "mode", "authentication-types", "management-protection"]).arrays(&["authentication-types"]),
+    q("secProfiles", "/interface/wireless/security-profiles/print", &["name", "mode", "authentication-types", "management-protection", "group-key-update"]).arrays(&["authentication-types"]),
     q("accessList", "/interface/wireless/access-list/print", &["mac-address", "interface", "signal-range", "authentication", "forwarding", "vlan-id", "comment"]),
     // optional: boards without sensors return nothing (or an error) for this key
     q("health", "/system/health/print", &["name", "value", "type"]),
