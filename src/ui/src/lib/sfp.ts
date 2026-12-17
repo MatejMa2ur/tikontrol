@@ -2,8 +2,12 @@
 // The sfp-* values come from `/interface/ethernet/monitor once` (server key `sfpMon`, SFP cages only); vendor and part
 // number come from the module, so they are only ever shown as text.
 
-/** SFP, SFP+, SFP28, QSFP cages and combo ports: sfp1, sfp-sfpplus1, sfp28-1, qsfp28-1-1, combo1 (as the server's is_sfp). */
-export const isSfp = (name: string) => /sfp/i.test(name) || /^combo/i.test(name)
+/** SFP, SFP+, SFP28, QSFP cages and combo ports by default-name (sfp1, sfp-sfpplus1, sfp28-1, qsfp28-1-1, combo1), as the
+ *  server's is_sfp. Ports can be renamed, so the name only counts when the router reports no default-name. */
+export const isSfp = (name: string, defaultName?: unknown) => {
+  const n = typeof defaultName === 'string' && defaultName ? defaultName : name
+  return /sfp/i.test(n) || /^combo/i.test(n)
+}
 
 /** Low optical power: below about -20 dBm most receivers are near their limit (dirty or bent fibre, wrong module). */
 export const RX_LOW_DBM = -20

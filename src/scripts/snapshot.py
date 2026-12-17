@@ -19,7 +19,7 @@ Q = {
     "cloud": '({"public-address"=[/ip/cloud/get public-address];"dns-name"=[/ip/cloud/get dns-name];"back-to-home-vpn"=[/ip/cloud/get back-to-home-vpn];"ddns-enabled"=[/ip/cloud/get ddns-enabled]})',
     "wanTraffic": "[/interface/monitor-traffic ether1 once as-value]",
     "interfaces": "[/interface/print as-value proplist=name,type,running,disabled,rx-byte,tx-byte,comment,mac-address]",
-    "ethernet": "[/interface/ethernet/print as-value proplist=name,running,disabled,mtu,l2mtu,max-l2mtu,rx-flow-control,tx-flow-control]",
+    "ethernet": "[/interface/ethernet/print as-value proplist=name,running,disabled,default-name,mtu,l2mtu,max-l2mtu,rx-flow-control,tx-flow-control]",
     "wifi": "[/interface/wireless/print as-value proplist=name,ssid,band,frequency,channel-width,running,disabled,mode,master-interface,security-profile,hide-ssid,default-forwarding,default-ap-tx-limit,default-client-tx-limit,comment]",
     "stations": "[/interface/wireless/registration-table/print as-value proplist=interface,mac-address,signal-strength,tx-rate,rx-rate,uptime,bytes,last-ip]",
     "leases": "[/ip/dhcp-server/lease/print as-value proplist=address,mac-address,host-name,comment,status,dynamic,last-seen,class-id]",
@@ -146,7 +146,9 @@ for name, ip in [("Cloudflare", "1.1.1.1"), ("Google", "8.8.8.8"), ("Quad9", "9.
 if isinstance(snap.get("etherMon"), list):
     # SFP cages: transceiver details (no serial number), same fields as the server's sfpMon
     sfp = ("name", "sfp-module-present", "sfp-type", "sfp-vendor-name", "sfp-vendor-part-number", "sfp-wavelength", "sfp-temperature", "sfp-supply-voltage", "sfp-tx-power", "sfp-rx-power")
-    snap["sfpMon"] = [{k: r.get(k) for k in sfp} for r in snap["etherMon"] if re.search(r"sfp", str(r.get("name")), re.I) or str(r.get("name", "")).lower().startswith("combo")]
+    dn = {e.get("name"): e.get("default-name") or e.get("name") for e in snap.get("ethernet") or [] if isinstance(e, dict)}
+    is_sfp = lambda n: bool(re.search(r"sfp", str(n), re.I)) or str(n).lower().startswith("combo")
+    snap["sfpMon"] = [{k: r.get(k) for k in sfp} for r in snap["etherMon"] if is_sfp(dn.get(r.get("name"), r.get("name")))]
     snap["etherMon"] = [{k: r.get(k) for k in ("name", "status", "rate", "full-duplex", "auto-negotiation")} for r in snap["etherMon"]]
 if isinstance(snap.get("poeMon"), list):
     snap["poeMon"] = [{k: r.get(k) for k in ("name", "poe-out-status", "poe-out-voltage", "poe-out-current", "poe-out-power")} for r in snap["poeMon"]]

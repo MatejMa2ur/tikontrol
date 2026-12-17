@@ -402,8 +402,40 @@ fn frames(r: &mut dyn Router, interface: &str, mtu: Option<u16>, l2mtu: Option<u
     }
     let what = args.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join(", ");
     let jumbo = mtu.is_some_and(|m| m > 1500);
-    let mut p = plan(format!("Port {n}: {what}"), Risk::High, vec![set_on(ETHER, "name", &n, args)], vec![set_on(ETHER, "name", &n, back)]);
+    // one set per field group, ordered so the MTU always fits the L2 MTU in between: raising sets l2mtu first, lowering
+    // mtu first. The undo runs the same steps backwards with the old values, which is the right order for its direction.
+    let pick = |v: &[(&'static str, String)], ks: &[&str]| -> Vec<(&'static str, String)> { v.iter().filter(|(k, _)| ks.contains(k)).cloned().collect() };
+    let raising = args.iter().zip(&back).find(|((k, _), _)| *k == "l2mtu").is_some_and(|((_, new), (_, old))| new.parse::<u16>().ok() > old.parse::<u16>().ok());
+    let steps: &[&[&str]] = if raising { &[&["l2mtu"], &["mtu"], &["rx-flow-control", "tx-flow-control"]] } else { &[&["mtu"], &["l2mtu"], &["rx-flow-control", "tx-flow-control"]] };
+    let (mut ops, mut undo) = (vec![], vec![]);
+    for ks in steps {
+        let (a, b) = (pick(&args, ks), pick(&back, ks));
+        if !a.is_empty() {
+            ops.push(set_on(ETHER, "name", &n, a));
+            undo.insert(0, set_on(ETHER, "name", &n, b));
+        }
+    }
+    let sizing = args.iter().any(|(k, _)| *k == "mtu" || *k == "l2mtu");
+    let mut notes = vec![];
+    if sizing {
+        let bridge = print(r, BPORT, &["interface", "bridge"], Some(("interface", &n)))?.into_iter().find(|x| x.get("interface") == Some(&n)).and_then(|x| x.get("bridge").cloned());
+        let vlans = print(r, "/interface/vlan", &["name", "interface"], None)?;
+        let tagged = vlans.iter().any(|v| v.get("interface").is_some_and(|i| *i == n || Some(i) == bridge.as_ref()));
+        if tagged {
+            // a VLAN tag adds 4 bytes: a full-size tagged frame must still fit the L2 MTU
+            match (mtu.or_else(|| num("mtu")), l2mtu.or_else(|| num("l2mtu"))) {
+                (Some(m), Some(l2)) if u32::from(l2) < u32::from(m) + 4 => return Err(format!("{n} carries VLANs: its L2 MTU must be at least the MTU + 4 ({} or more)", u32::from(m) + 4)),
+                (Some(_), Some(_)) => {}
+                _ => notes.push(format!("{n} carries VLANs and RouterOS didn't report both its MTU and L2 MTU: keep the L2 MTU at least 4 bytes above the MTU or tagged frames are dropped.")),
+            }
+        }
+        if let Some(b) = &bridge {
+            notes.push(format!("{n} is a port of bridge {b}: a bridge with auto-mtu follows its smallest port, so lowering the MTU here lowers it for the whole LAN, including the address you manage the router on."));
+        }
+    }
+    let mut p = plan(format!("Port {n}: {what}"), Risk::High, ops, undo);
     p.warnings.push(mgmt(&n));
+    p.warnings.extend(notes);
     p.warnings.push(format!("The link on {n} can drop for a moment while the port takes the new settings."));
     if jumbo {
         p.warnings.push("Jumbo frames only help when every device and switch on this network uses the same MTU: a larger frame sent to a device that can't take it is dropped, which shows up as stalled transfers while small requests still work.".into());
@@ -507,8 +539,9 @@ mod tests {
         );
         let go = |v: serde_json::Value, f: &mut Fake| compile(&v, f).expect("own kind");
         let p = go(json!({"kind":"set-port-frames","interface":"ether2","mtu":9000,"l2mtu":9216}), &mut f).unwrap();
-        assert_eq!(p.cli(), [r#"/interface/ethernet/set [find name="ether2"] l2mtu=9216 mtu=9000"#]);
-        assert_eq!(p.undo_cli(), [r#"/interface/ethernet/set [find name="ether2"] l2mtu=1598 mtu=1500"#]);
+        // raising: l2mtu first, then mtu; the undo lowers mtu first, then l2mtu
+        assert_eq!(p.cli(), [r#"/interface/ethernet/set [find name="ether2"] l2mtu=9216"#, r#"/interface/ethernet/set [find name="ether2"] mtu=9000"#]);
+        assert_eq!(p.undo_cli(), [r#"/interface/ethernet/set [find name="ether2"] mtu=1500"#, r#"/interface/ethernet/set [find name="ether2"] l2mtu=1598"#]);
         assert_eq!(p.risk, Risk::High);
         assert!(p.warnings.iter().any(|w| w.contains("reaches the router through ether2")));
         assert!(p.warnings.iter().any(|w| w.contains("same MTU")));
@@ -522,6 +555,23 @@ mod tests {
         assert!(go(json!({"kind":"set-port-frames","interface":"ether2","l2mtu":9217}), &mut f).unwrap_err().contains("9216"));
         assert!(go(json!({"kind":"set-port-frames","interface":"ether1","l2mtu":9796}), &mut f).is_ok());
         assert!(go(json!({"kind":"set-port-frames","interface":"ether1","l2mtu":1400}), &mut f).unwrap_err().contains("below"));
+        // lowering a jumbo port: mtu first, then l2mtu; the undo raises l2mtu first, then mtu
+        let mut j = Fake::default();
+        j.answers.insert("/interface/ethernet/print".into(), Ok(vec![row(&[("name", "ether3"), ("mtu", "9000"), ("l2mtu", "9216"), ("max-l2mtu", "9216"), ("rx-flow-control", "off"), ("tx-flow-control", "off")])]));
+        let p = go(json!({"kind":"set-port-frames","interface":"ether3","mtu":1500,"l2mtu":1598,"tx_flow_control":"auto"}), &mut j).unwrap();
+        assert_eq!(p.cli(), [r#"/interface/ethernet/set [find name="ether3"] mtu=1500"#, r#"/interface/ethernet/set [find name="ether3"] l2mtu=1598"#, r#"/interface/ethernet/set [find name="ether3"] tx-flow-control=auto"#]);
+        assert_eq!(p.undo_cli(), [r#"/interface/ethernet/set [find name="ether3"] tx-flow-control=off"#, r#"/interface/ethernet/set [find name="ether3"] l2mtu=9216"#, r#"/interface/ethernet/set [find name="ether3"] mtu=9000"#]);
+        assert!(!p.warnings.iter().any(|w| w.contains("bridge")));
+        // a bridge port with VLANs on the bridge: warned about the bridge, and the L2 MTU must leave room for the tag
+        j.answers.insert("/interface/bridge/port/print".into(), Ok(vec![row(&[("interface", "ether9"), ("bridge", "other")]), row(&[("interface", "ether3"), ("bridge", "bridge1")])]));
+        j.answers.insert("/interface/vlan/print".into(), Ok(vec![row(&[("name", "vlan20"), ("interface", "bridge1")])]));
+        let p = go(json!({"kind":"set-port-frames","interface":"ether3","mtu":1500,"l2mtu":1598}), &mut j).unwrap();
+        assert!(p.warnings.iter().any(|w| w.contains("bridge bridge1") && w.contains("whole LAN")));
+        assert!(go(json!({"kind":"set-port-frames","interface":"ether3","mtu":9000,"l2mtu":9002}), &mut j).unwrap_err().contains("9004"));
+        assert!(go(json!({"kind":"set-port-frames","interface":"ether3","mtu":9212}), &mut j).is_ok());
+        assert!(go(json!({"kind":"set-port-frames","interface":"ether3","mtu":9213}), &mut j).unwrap_err().contains("MTU + 4"));
+        // flow control alone doesn't read bridges or VLANs
+        assert!(go(json!({"kind":"set-port-frames","interface":"ether3","rx_flow_control":"on"}), &mut j).unwrap().warnings.iter().all(|w| !w.contains("bridge1")));
         assert!(go(json!({"kind":"set-port-frames","interface":"ether2","mtu":1500}), &mut f).unwrap_err().contains("nothing to change"));
         assert!(go(json!({"kind":"set-port-frames","interface":"ether9","mtu":1500}), &mut f).unwrap_err().contains("not an ethernet port"));
         // a port (or RouterOS) without flow control or max-l2mtu: refused / capped, never guessed

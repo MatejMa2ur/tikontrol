@@ -34,7 +34,7 @@
     const others = ports.map((x) => x.name).filter((n) => n !== p)
     const e = eth(p), n = (v: unknown) => (Number.isFinite(Number(v)) && v !== '' && v != null ? Number(v) : undefined)
     framesWas = { mtu: n(e.mtu), l2mtu: n(e.l2mtu), rx: e['rx-flow-control'] ?? undefined, tx: e['tx-flow-control'] ?? undefined }
-    fr = { mtu: framesWas.mtu ?? 1500, l2mtu: framesWas.l2mtu ?? 1598, rx: framesWas.rx ?? 'off', tx: framesWas.tx ?? 'off' }
+    fr = { mtu: framesWas.mtu ?? 1500, l2mtu: framesWas.l2mtu ?? maxL2(p) ?? 1598, rx: framesWas.rx ?? 'off', tx: framesWas.tx ?? 'off' }
     cable = { open: false, agree: false, busy: false, error: '', rows: null }
     a = { mirrorTo: sw['mirror-target'] && sw['mirror-target'] !== 'none' ? sw['mirror-target'] : others.at(-1) ?? '', bondWith: others[0] ?? '', bondMode: '802.3ad', edge: bp?.edge ?? 'auto', bpduGuard: !!bp?.['bpdu-guard'], storm: swp(p)?.['storm-rate'] ?? 100 }
     edit = p
@@ -89,7 +89,8 @@
   const drops = $derived(drops24h(pev.list, nowS))
   const when = (t: number) => new Date(t * 1000).toLocaleString()
   // SFP cages: transceiver details from `sfpMon` (lib/sfp.ts); vendor and part number come from the module: text only
-  const sfpOf = (p: string) => (isSfp(p) ? sfpInfo(list(raw.sfpMon).find((x) => x?.name === p)) : null)
+  const sfpPort = (p: string) => isSfp(p, eth(p)['default-name'])
+  const sfpOf = (p: string) => (sfpPort(p) ? sfpInfo(list(raw.sfpMon).find((x) => x?.name === p)) : null)
   // jumbo frames and flow control (set-port-frames): only the fields the router reported are offered
   let framesWas = $state<Partial<Frames>>({})
   let fr = $state<Frames>({ mtu: 1500, l2mtu: 1598, rx: 'off', tx: 'off' })
@@ -166,7 +167,7 @@
         {:else}<span class="muted small">Needs exactly one device seen on this port ({seen.length} now)</span>{/if}
       </Field>
     {/if}
-    {#if edit && isSfp(edit)}
+    {#if edit && sfpPort(edit)}
       {@const t = sfpOf(edit)}
       <div class="hist">
         <b class="small">Transceiver</b>
@@ -247,7 +248,7 @@
           <p class="small bad" aria-live="polite">{frErr}</p>
         </Field>
       {/if}
-      {#if edit && !isSfp(edit)}
+      {#if edit && !/sfp/i.test(String(eth(edit)['default-name'] || edit))}
         <Field label="Cable test" help="Checks the copper pairs for faults and their distance (if the port's chip supports it)">
           {#if !cable.open}<button class="btn" onclick={() => (cable.open = true)}>Cable test…</button>
           {:else}
