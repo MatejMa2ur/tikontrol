@@ -564,6 +564,7 @@ fn build(x: V, r: &mut dyn Router) -> Result<Plan, String> {
                 let mut p = plan(format!("Kill switch for VPN client {n}"), Risk::Medium, vec![add], vec![rm("/ip/route", &ks)]);
                 p.warnings.push(format!("Devices routed through {n} lose internet whenever the tunnel is down (disabled, or its route gone) instead of using your normal connection. The rest of the network isn't affected."));
                 p.warnings.push("WireGuard has no link state: a tunnel whose provider stops answering still looks up, and its traffic is dropped either way.".into());
+                p.warnings.push("IPv4 only: the VPN client routes IPv4, so devices with IPv6 still reach the internet over IPv6 on your normal connection (the main table). Turn IPv6 off for them, or on that network, if that matters.".into());
                 Ok(p)
             } else {
                 if rows.is_empty() {

@@ -49,10 +49,15 @@ fn wan() -> String {
 
 const KINDS: &[&str] = &["source-nat", "one-to-one-nat", "hairpin-nat", "remove-nat"];
 pub(crate) const NAT: &str = "/ip/firewall/nat";
-/// What an inverse restores (plus `comment`). `disabled` is written back as yes/no.
-const FIELDS: &[&str] = &["chain", "action", "protocol", "src-address", "dst-address", "dst-address-type", "dst-port", "in-interface-list", "out-interface-list", "to-addresses", "to-ports", "disabled"];
-/// Router services a hairpin on the router's own address would take over from the LAN.
-const ROUTER_PORTS: &[u16] = &[53, 67, 123];
+/// What an inverse restores (plus `comment`): every matcher a tik rule could carry, also ones changed by hand in
+/// RouterOS, so a removed rule comes back exactly. `disabled` and `log` are written back as yes/no.
+const FIELDS: &[&str] = &[
+    "chain", "action", "protocol", "src-address", "dst-address", "src-address-list", "dst-address-list", "src-address-type", "dst-address-type", "src-port", "dst-port", "in-interface", "in-interface-list",
+    "out-interface", "out-interface-list", "ipsec-policy", "connection-mark", "routing-mark", "packet-mark", "to-addresses", "to-ports", "log", "log-prefix", "disabled",
+];
+const FLAGS: &[&str] = &["disabled", "log"];
+/// Ports the router itself answers on the LAN, whatever is configured: DNS, DHCP, NTP.
+const ROUTER_PORTS: &[(&str, u16, &str)] = &[("udp", 53, "DNS"), ("tcp", 53, "DNS"), ("udp", 67, "DHCP"), ("udp", 123, "NTP")];
 
 pub fn compile(v: &Value, r: &mut dyn Router) -> Option<Result<Plan, String>> {
     let kind = v.get("kind")?.as_str()?;
@@ -76,6 +81,27 @@ fn table(r: &mut dyn Router) -> Result<Vec<Row>, String> {
 /// `place-before` the first rule of `chain`, so ours is matched before it.
 fn first_of(rows: &[Row], chain: &str) -> Option<(&'static str, String)> {
     rows.iter().find(|x| get(x, "chain") == chain).and_then(|x| x.get(".id")).map(|id| ("place-before", id.clone()))
+}
+
+/// Where a new srcnat rule goes: after the leading `accept` rules (an IPsec bypass must stay first) and, unless it
+/// is one itself, after the 1:1 NAT rules (a device with its own public address keeps it); before everything else.
+fn srcnat_slot(rows: &[Row], after_nat1: bool) -> Option<(&'static str, String)> {
+    rows.iter()
+        .filter(|x| get(x, "chain") == "srcnat")
+        .find(|x| !(get(x, "action") == "accept" || (after_nat1 && get(x, "comment").starts_with("tik:nat1:"))))
+        .and_then(|x| x.get(".id"))
+        .map(|id| ("place-before", id.clone()))
+}
+
+/// An address or network as RouterOS may print it ("192.0.2.9" or "10.0.30.7/24") → "a.b.c.d/n" network form.
+fn norm(s: &str) -> String {
+    cidr(s).map(|c| network(&c)).unwrap_or_else(|_| s.to_string())
+}
+
+/// Not reachable from the internet: private, CGNAT, loopback, link-local, multicast, broadcast, "this network".
+fn not_public(a: Ipv4Addr) -> bool {
+    let cgnat = (u32::from(a) & 0xffc0_0000) == 0x6440_0000;
+    a.is_private() || cgnat || a.is_loopback() || a.is_link_local() || a.is_multicast() || a.is_broadcast() || a.octets()[0] == 0 || a.octets()[0] >= 240
 }
 
 fn add(mut args: Vec<(&'static str, String)>, before: Option<(&'static str, String)>, c: &str) -> Op {
@@ -104,16 +130,58 @@ fn list_exists(r: &mut dyn Router, name: &str) -> Result<(), String> {
     }
 }
 
-/// The router's own IPv4 addresses (with their prefix).
-fn router_addresses(r: &mut dyn Router) -> Result<Vec<(Ipv4Addr, u32)>, String> {
-    Ok(print(r, "/ip/address", &["address", "disabled"], None)?
+/// The router's own IPv4 addresses (with their prefix and interface).
+fn router_addresses(r: &mut dyn Router) -> Result<Vec<(Ipv4Addr, u32, String)>, String> {
+    Ok(print(r, "/ip/address", &["address", "interface", "disabled"], None)?
         .iter()
         .filter(|x| get(x, "disabled") != "true")
         .filter_map(|x| {
             let (a, n) = get(x, "address").split_once('/')?;
-            Some((a.parse().ok()?, n.parse().ok()?))
+            Some((a.parse().ok()?, n.parse().ok()?, get(x, "interface").to_string()))
         })
         .collect())
+}
+
+/// Ports (protocol, port, what) the router answers on, which a NAT loopback on its own addresses would take over.
+/// Menus a router doesn't have (no package, older RouterOS) read as nothing.
+fn router_ports(r: &mut dyn Router) -> Result<Vec<(String, u16, String)>, String> {
+    let mut out: Vec<(String, u16, String)> = ROUTER_PORTS.iter().map(|(p, n, w)| (p.to_string(), *n, w.to_string())).collect();
+    let on = |x: &Row| get(x, "disabled") != "true" && get(x, "enabled") != "false" && get(x, "enabled") != "no";
+    let num = |x: &Row, k: &str| get(x, k).parse::<u16>().ok();
+    let mut opt = |path: &str, props: &[&str]| print(r, path, props, None).unwrap_or_default();
+    for x in opt("/ip/service", &["name", "port", "disabled"]).iter().filter(|x| on(x)) {
+        out.extend(num(x, "port").map(|n| ("tcp".into(), n, format!("{} service", get(x, "name")))));
+    }
+    for x in opt("/interface/wireguard", &["name", "listen-port", "disabled"]).iter().filter(|x| on(x)) {
+        out.extend(num(x, "listen-port").map(|n| ("udp".into(), n, format!("WireGuard {}", get(x, "name")))));
+    }
+    for (path, what) in [("/ip/proxy", "web proxy"), ("/ip/socks", "SOCKS proxy"), ("/interface/sstp-server/server", "SSTP server")] {
+        for x in opt(path, &["enabled", "port"]).iter().filter(|x| get(x, "enabled") == "true" || get(x, "enabled") == "yes") {
+            out.extend(num(x, "port").map(|n| ("tcp".into(), n, what.into())));
+        }
+    }
+    for x in opt("/interface/ovpn-server/server", &["name", "enabled", "disabled", "port", "protocol"]).iter().filter(|x| matches!(get(x, "enabled"), "true" | "yes") || (get(x, "enabled").is_empty() && get(x, "disabled") == "false")) {
+        let p = if get(x, "protocol") == "udp" { "udp" } else { "tcp" };
+        out.extend(num(x, "port").map(|n| (p.into(), n, "OpenVPN server".into())));
+    }
+    if opt("/interface/l2tp-server/server", &["enabled"]).iter().any(|x| get(x, "enabled") == "true" || get(x, "enabled") == "yes") {
+        out.extend([1701, 500, 4500].map(|n| ("udp".to_string(), n, "L2TP/IPsec server".to_string())));
+    }
+    if opt("/tool/bandwidth-server", &["enabled"]).iter().any(|x| get(x, "enabled") == "true" || get(x, "enabled") == "yes") {
+        out.extend(["tcp", "udp"].map(|p| (p.to_string(), 2000, "bandwidth test server".to_string())));
+    }
+    if opt("/ip/upnp", &["enabled"]).iter().any(|x| get(x, "enabled") == "true" || get(x, "enabled") == "yes") {
+        out.extend([("udp", 1900), ("tcp", 2828)].map(|(p, n)| (p.to_string(), n, "UPnP".to_string())));
+    }
+    Ok(out)
+}
+
+/// Ops removing port forward `tik:pf:<proto>:<port>`'s NAT loopback pair, and their exact inverse (for remove-port-forward).
+pub(crate) fn loopback_removal(r: &mut dyn Router, protocol: &str, port: u16) -> Result<(Vec<Op>, Vec<Op>), String> {
+    let rows = table(r)?;
+    let tags = [format!("tik:hairpin:{protocol}:{port}:out"), format!("tik:hairpin:{protocol}:{port}:in")];
+    let present: Vec<&String> = tags.iter().filter(|t| rows.iter().any(|x| get(x, "comment") == t.as_str())).collect();
+    Ok((present.iter().map(|t| rm(t)).collect(), present.iter().rev().flat_map(|t| restore(&rows, t)).collect()))
 }
 
 fn contains(net: &str, ip: Ipv4Addr) -> bool {
@@ -136,7 +204,7 @@ fn restore(rows: &[Row], c: &str) -> Vec<Op> {
     rows.iter()
         .filter(|x| ours(x))
         .map(|x| {
-            let args = FIELDS.iter().filter(|k| !get(x, k).is_empty()).map(|k| (*k, if *k == "disabled" { crate::apply::yn(get(x, k) == "true" || get(x, k) == "yes") } else { get(x, k).to_string() })).collect();
+            let args = FIELDS.iter().filter(|k| !get(x, k).is_empty()).map(|k| (*k, if FLAGS.contains(k) { crate::apply::yn(get(x, k) == "true" || get(x, k) == "yes") } else { get(x, k).to_string() })).collect();
             add(args, anchor.clone(), c)
         })
         .collect()
@@ -155,15 +223,19 @@ fn build(x: N, r: &mut dyn Router) -> Result<Plan, String> {
                 None
             } else {
                 let a = ipv4(&to_address)?;
-                if !router_addresses(r)?.iter().any(|(x, _)| *x == a) {
+                let Some((_, _, iface)) = router_addresses(r)?.into_iter().find(|(x, _, _)| *x == a) else {
                     return Err(format!("{a} is not an address of this router: source NAT can only use the router's own addresses"));
+                };
+                let members = print(r, "/interface/list/member", &["list", "interface"], Some(("list", &out)))?;
+                if !members.iter().any(|m| get(m, "list") == out && get(m, "interface") == iface) {
+                    return Err(format!("{a} is on {iface}, which is not in the {out} list: traffic leaving through {out} can't use it"));
                 }
                 Some(a.to_string())
             };
             let rows = table(r)?;
             let c = format!("tik:snat:{s}");
             refuse_existing(&rows, &c)?;
-            if let Some(o) = rows.iter().find(|x| get(x, "chain") == "srcnat" && get(x, "src-address") == s && get(x, "out-interface-list") == out && !get(x, "comment").starts_with("tik:")) {
+            if let Some(o) = rows.iter().find(|x| get(x, "chain") == "srcnat" && norm(get(x, "src-address")) == s && get(x, "out-interface-list") == out && !get(x, "comment").starts_with("tik:")) {
                 return Err(format!("a source NAT rule for {s} out of {out} already exists ({}): change it in RouterOS", if get(o, "comment").is_empty() { "no comment" } else { "has a comment" }));
             }
             let mut args = vec![("chain", "srcnat".into()), ("src-address", s.clone()), ("out-interface-list", out.clone())];
@@ -171,11 +243,11 @@ fn build(x: N, r: &mut dyn Router) -> Result<Plan, String> {
                 Some(a) => args.extend([("action", "src-nat".into()), ("to-addresses", a.clone())]),
                 None => args.push(("action", "masquerade".into())),
             }
-            let op = add(args, first_of(&rows, "srcnat"), &c);
+            let op = add(args, srcnat_slot(&rows, true), &c);
             let what = to.as_ref().map_or("the outgoing interface's address".to_string(), |a| a.clone());
             let risk = if out == "WAN" { Risk::Medium } else { Risk::High };
             let mut p = plan(format!("Source NAT {s} out of {out} as {what}"), risk, vec![op], vec![rm(&c)]);
-            p.warnings.push(format!("Traffic from {s} leaving through the {out} list is sent as {what}. It goes before your other source NAT rules."));
+            p.warnings.push(format!("Traffic from {s} leaving through the {out} list is sent as {what}. It goes before your other source NAT rules, after IPsec bypass rules and 1:1 NAT."));
             if out != "WAN" {
                 p.warnings.push(format!("High risk: {out} is not the WAN list. NAT on a LAN or VPN list hides devices' real addresses from each other and can break access to them; it reverts by itself unless you keep it."));
             }
@@ -196,24 +268,28 @@ fn build(x: N, r: &mut dyn Router) -> Result<Plan, String> {
             if !ia.is_private() {
                 return Err("the internal side must be a private LAN address".into());
             }
-            if ea.is_private() || contains(&en, ia) || contains(&inn, ea) {
+            if not_public(ea) || contains(&en, ia) || contains(&inn, ea) {
                 return Err("the external side must be a public address, separate from the internal one".into());
             }
             list_exists(r, &out)?;
             let own = router_addresses(r)?;
-            if own.iter().any(|(a, _)| contains(&en, *a)) {
+            let ipn: u32 = ip.parse().unwrap_or(32);
+            if !own.iter().any(|(a, n, _)| *n <= ipn && contains(&network(&format!("{a}/{n}")), ia)) {
+                return Err(format!("{inn} is in none of the router's networks"));
+            }
+            if own.iter().any(|(a, _, _)| contains(&en, *a)) {
                 return Err(format!("{en} includes an address of this router: every port on it (VPN, management) would go to {inn} and cut access. Use a spare address from your ISP"));
             }
             let rows = table(r)?;
             let (cin, cout) = (format!("tik:nat1:{en}:in"), format!("tik:nat1:{en}:out"));
             refuse_existing(&rows, &cin)?;
             refuse_existing(&rows, &cout)?;
-            if rows.iter().any(|x| get(x, "chain") == "dstnat" && get(x, "dst-address") == en) || rows.iter().any(|x| get(x, "chain") == "srcnat" && get(x, "src-address") == inn && get(x, "action") != "masquerade") {
+            if rows.iter().any(|x| get(x, "chain") == "dstnat" && norm(get(x, "dst-address")) == en) || rows.iter().any(|x| get(x, "chain") == "srcnat" && norm(get(x, "src-address")) == inn && get(x, "action") != "masquerade") {
                 return Err(format!("another NAT rule already uses {en} or {inn}: change it in RouterOS"));
             }
             let ops = vec![
                 add(vec![("chain", "dstnat".into()), ("dst-address", en.clone()), ("action", "netmap".into()), ("to-addresses", inn.clone())], first_of(&rows, "dstnat"), &cin),
-                add(vec![("chain", "srcnat".into()), ("src-address", inn.clone()), ("out-interface-list", out.clone()), ("action", "netmap".into()), ("to-addresses", en.clone())], first_of(&rows, "srcnat"), &cout),
+                add(vec![("chain", "srcnat".into()), ("src-address", inn.clone()), ("out-interface-list", out.clone()), ("action", "netmap".into()), ("to-addresses", en.clone())], srcnat_slot(&rows, false), &cout),
             ];
             let mut p = plan(format!("1:1 NAT {en} ↔ {inn}"), Risk::High, ops, vec![rm(&cout), rm(&cin)]);
             p.warnings.push(format!("High risk: every port of {en} reaches {inn} from the internet, unless the forward firewall blocks it. Only map devices that are kept up to date."));
@@ -233,21 +309,18 @@ fn build(x: N, r: &mut dyn Router) -> Result<Plan, String> {
                 p if p.parse::<u16>().is_ok() => p.to_string(),
                 _ => return Err("the port forward has no single device port".into()),
             };
-            if ROUTER_PORTS.contains(&port) {
-                return Err(format!("port {port} is one the router answers on the LAN: NAT loopback on it would take it over"));
-            }
-            let services = print(r, "/ip/service", &["name", "port", "disabled"], None)?;
-            if let Some(s) = services.iter().find(|x| get(x, "disabled") != "true" && get(x, "port") == port.to_string()) {
-                return Err(format!("port {port} is the router's {} service: NAT loopback on it would cut that from the LAN", get(s, "name")));
+            if let Some((_, _, what)) = router_ports(r)?.into_iter().find(|(p, n, _)| *p == protocol && *n == port) {
+                return Err(format!("{protocol} port {port} is the router's {what}: NAT loopback on it would cut that from the LAN"));
             }
             list_exists(r, "LAN")?;
-            let subnet = router_addresses(r)?.into_iter().map(|(a, n)| network(&format!("{a}/{n}"))).find(|n| contains(n, host)).ok_or(format!("{host} is in none of the router's networks"))?;
+            let subnet = router_addresses(r)?.into_iter().map(|(a, n, _)| network(&format!("{a}/{n}"))).find(|n| contains(n, host)).ok_or(format!("{host} is in none of the router's networks"))?;
             let (cin, cout) = (format!("tik:hairpin:{protocol}:{port}:in"), format!("tik:hairpin:{protocol}:{port}:out"));
-            refuse_existing(&rows, &cin)?;
-            refuse_existing(&rows, &cout)?;
+            if rows.iter().any(|x| get(x, "comment") == cin || get(x, "comment") == cout) {
+                return Err(format!("an older NAT loopback for {protocol} {port} is still there: remove it first"));
+            }
             let ops = vec![
                 add(vec![("chain", "dstnat".into()), ("in-interface-list", "LAN".into()), ("dst-address-type", "local".into()), ("protocol", protocol.clone()), ("dst-port", port.to_string()), ("action", "dst-nat".into()), ("to-addresses", host.to_string()), ("to-ports", to_port.clone())], first_of(&rows, "dstnat"), &cin),
-                add(vec![("chain", "srcnat".into()), ("src-address", subnet.clone()), ("dst-address", host.to_string()), ("protocol", protocol.clone()), ("dst-port", to_port.clone()), ("action", "masquerade".into())], first_of(&rows, "srcnat"), &cout),
+                add(vec![("chain", "srcnat".into()), ("src-address", subnet.clone()), ("dst-address", host.to_string()), ("protocol", protocol.clone()), ("dst-port", to_port.clone()), ("action", "masquerade".into())], srcnat_slot(&rows, true), &cout),
             ];
             let mut p = plan(format!("NAT loopback for {protocol} {port} → {host}:{to_port}"), Risk::High, ops, vec![rm(&cout), rm(&cin)]);
             p.warnings.push(format!("High risk: from the LAN, {protocol} port {port} on any of the router's own addresses now goes to {host}. Anything the router itself serves on that port is no longer reachable from the LAN."));
@@ -302,6 +375,8 @@ mod tests {
         let mut r = R::default();
         r.0.insert("/interface/list/print".into(), vec![row(&[("name", "WAN")]), row(&[("name", "LAN")])]);
         r.0.insert("/ip/address/print".into(), vec![row(&[("address", "192.168.88.1/24"), ("interface", "bridge")]), row(&[("address", "198.51.100.2/24"), ("interface", "ether1")])]);
+        r.0.insert("/interface/list/member/print".into(), vec![row(&[("list", "WAN"), ("interface", "ether1")]), row(&[("list", "LAN"), ("interface", "bridge")])]);
+        r.0.insert("/interface/wireguard/print".into(), vec![row(&[("name", "wg-tik"), ("listen-port", "13231"), ("disabled", "false")])]);
         r.0.insert("/ip/service/print".into(), vec![row(&[("name", "www"), ("port", "80")]), row(&[("name", "www-ssl"), ("port", "443"), ("disabled", "true")])]);
         r.0.insert("/ip/firewall/nat/print".into(), nat);
         r
@@ -405,6 +480,73 @@ mod tests {
         for bad in ["defconf: masquerade", "tik:pf:tcp:8443", "tik:snat:10.9.9.0/24"] {
             assert!(compile_value(&json!({"kind": "remove-nat", "comment": bad}), &mut r).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn srcnat_rules_go_after_ipsec_bypass_and_one_to_one() {
+        let nat = vec![
+            row(&[(".id", "*1"), ("chain", "srcnat"), ("action", "accept"), ("ipsec-policy", "out,ipsec"), ("comment", "defconf: accept ipsec")]),
+            row(&[(".id", "*2"), ("chain", "srcnat"), ("action", "netmap"), ("src-address", "192.168.88.30"), ("to-addresses", "203.0.113.10/32"), ("comment", "tik:nat1:203.0.113.10/32:out")]),
+            row(&[(".id", "*3"), ("chain", "srcnat"), ("action", "masquerade"), ("out-interface-list", "WAN"), ("comment", "defconf: masquerade")]),
+            row(&[(".id", "*4"), ("chain", "dstnat"), ("action", "dst-nat"), ("protocol", "tcp"), ("dst-port", "8443"), ("to-addresses", "192.168.88.20"), ("to-ports", "443"), ("comment", "tik:pf:tcp:8443")]),
+        ];
+        let mut r = router(nat);
+        let p = compile_value(&json!({"kind": "source-nat", "src": "10.0.30.0/24"}), &mut r).unwrap();
+        assert!(p.cli()[0].contains("place-before=*3"), "{:?}", p.cli());
+        let p = compile_value(&json!({"kind": "hairpin-nat", "protocol": "tcp", "port": 8443}), &mut r).unwrap();
+        assert!(p.cli()[1].contains("place-before=*3"), "{:?}", p.cli());
+        let p = compile_value(&json!({"kind": "one-to-one-nat", "external": "203.0.113.11", "internal": "192.168.88.31"}), &mut r).unwrap();
+        assert!(p.cli()[1].contains("place-before=*2"), "1:1 goes after the bypass, before other 1:1 rules: {:?}", p.cli());
+        // "192.168.88.30" printed without a prefix still conflicts with 192.168.88.30/32
+        assert!(compile_value(&json!({"kind": "one-to-one-nat", "external": "203.0.113.12", "internal": "192.168.88.30"}), &mut r).is_err());
+    }
+
+    #[test]
+    fn source_nat_address_must_be_on_the_out_list() {
+        let mut r = router(defconf());
+        let e = compile_value(&json!({"kind": "source-nat", "src": "10.0.30.0/24", "to_address": "192.168.88.1"}), &mut r).unwrap_err();
+        assert!(e.contains("not in the WAN list"), "{e}");
+    }
+
+    #[test]
+    fn one_to_one_needs_a_public_outside_and_a_router_subnet_inside() {
+        let mut r = router(defconf());
+        for ext in ["100.64.1.1", "127.0.0.2", "224.0.0.9", "0.1.2.3", "169.254.0.9", "255.255.255.255"] {
+            assert!(compile_value(&json!({"kind": "one-to-one-nat", "external": ext, "internal": "192.168.88.30"}), &mut r).is_err(), "{ext}");
+        }
+        assert!(compile_value(&json!({"kind": "one-to-one-nat", "external": "203.0.113.10", "internal": "10.9.9.9"}), &mut r).unwrap_err().contains("none of the router's networks"));
+    }
+
+    #[test]
+    fn hairpin_spares_every_router_port_of_the_same_protocol() {
+        let mut nat = defconf();
+        nat.push(row(&[(".id", "*5"), ("chain", "dstnat"), ("action", "dst-nat"), ("protocol", "udp"), ("dst-port", "13231"), ("to-addresses", "192.168.88.20"), ("comment", "tik:pf:udp:13231")]));
+        nat.push(row(&[(".id", "*6"), ("chain", "dstnat"), ("action", "dst-nat"), ("protocol", "udp"), ("dst-port", "80"), ("to-addresses", "192.168.88.20"), ("comment", "tik:pf:udp:80")]));
+        let mut r = router(nat);
+        assert!(compile_value(&json!({"kind": "hairpin-nat", "protocol": "udp", "port": 13231}), &mut r).unwrap_err().contains("WireGuard"));
+        assert!(compile_value(&json!({"kind": "hairpin-nat", "protocol": "udp", "port": 80}), &mut r).is_ok(), "www is TCP only");
+        r.0.insert("/ip/upnp/print".into(), vec![row(&[("enabled", "true")])]);
+        r.0.insert("/ip/proxy/print".into(), vec![row(&[("enabled", "true"), ("port", "8443")])]);
+        assert!(compile_value(&json!({"kind": "hairpin-nat", "protocol": "tcp", "port": 8443}), &mut r).unwrap_err().contains("web proxy"));
+    }
+
+    #[test]
+    fn removing_a_port_forward_takes_its_loopback_along_and_back() {
+        let mut nat = defconf();
+        nat.push(row(&[(".id", "*7"), ("chain", "dstnat"), ("action", "dst-nat"), ("in-interface-list", "LAN"), ("dst-address-type", "local"), ("protocol", "tcp"), ("dst-port", "8443"), ("to-addresses", "192.168.88.20"), ("to-ports", "443"), ("comment", "tik:hairpin:tcp:8443:in")]));
+        nat.push(row(&[(".id", "*8"), ("chain", "srcnat"), ("action", "masquerade"), ("src-address", "192.168.88.0/24"), ("dst-address", "192.168.88.20"), ("protocol", "tcp"), ("dst-port", "443"), ("log", "true"), ("comment", "tik:hairpin:tcp:8443:out")]));
+        let mut r = router(nat);
+        let p = compile_value(&json!({"kind": "remove-port-forward", "protocol": "tcp", "port": 8443}), &mut r).unwrap();
+        assert_eq!(p.cli(), [r#"/ip/firewall/nat/remove [find comment="tik:hairpin:tcp:8443:out"]"#, r#"/ip/firewall/nat/remove [find comment="tik:hairpin:tcp:8443:in"]"#, r#"/ip/firewall/nat/remove [find comment="tik:pf:tcp:8443"]"#]);
+        let u = p.undo_cli();
+        assert_eq!(u.len(), 3);
+        assert!(u[0].contains("comment=tik:pf:tcp:8443"), "{u:?}");
+        assert!(u[1].contains("dst-address-type=local") && u[1].ends_with("comment=tik:hairpin:tcp:8443:in"), "{u:?}");
+        assert!(u[2].contains("log=yes") && u[2].ends_with("comment=tik:hairpin:tcp:8443:out"), "extra fields come back: {u:?}");
+        // a stale half pair blocks a new loopback until removed
+        let mut nat = defconf();
+        nat.push(row(&[(".id", "*7"), ("chain", "dstnat"), ("action", "dst-nat"), ("comment", "tik:hairpin:tcp:8443:in")]));
+        assert!(compile_value(&json!({"kind": "hairpin-nat", "protocol": "tcp", "port": 8443}), &mut router(nat)).unwrap_err().contains("older"));
     }
 
     #[test]

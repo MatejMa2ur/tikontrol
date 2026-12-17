@@ -5,7 +5,7 @@
   import Section from '../../lib/ui/Section.svelte'
   import Field from '../../lib/ui/Field.svelte'
   import Toggle from '../../lib/ui/Toggle.svelte'
-  import { natRows, loopbackCandidates, sourceNat, oneToOne } from '../../lib/nat'
+  import { natRows, loopbackCandidates, sourceNat, oneToOne, natPreview, type NatIntent } from '../../lib/nat'
 
   const nat: any[] = raw.nat ?? []
   const routes: any[] = raw.routes ?? []
@@ -33,19 +33,16 @@
   const oneI = $derived(oneToOne(one.ext, one.int))
   let loop = $state('')
   function addSnat() {
-    if (typeof snatI === 'string') return
-    const i = snatI as { src: string; out_list: string; to_address: string }
-    review(`Source NAT ${i.src}`, [`/ip/firewall/nat/add chain=srcnat src-address=${i.src} out-interface-list=${i.out_list} action=${i.to_address ? `src-nat to-addresses=${i.to_address}` : 'masquerade'} place-before=… comment=tik:snat:${i.src}`], snatI)
+    if (typeof snatI !== 'string') review(`Source NAT ${(snatI as { src: string }).src}`, natPreview(snatI), snatI)
   }
   function addOne() {
-    if (typeof oneI === 'string') return
-    const i = oneI as { external: string; internal: string }
-    review(`1:1 NAT ${i.external}`, [`/ip/firewall/nat/add chain=dstnat dst-address=${i.external} action=netmap to-addresses=${i.internal} place-before=… comment=tik:nat1:${i.external}:in`, `/ip/firewall/nat/add chain=srcnat src-address=${i.internal} out-interface-list=WAN action=netmap to-addresses=${i.external} place-before=… comment=tik:nat1:${i.external}:out`], oneI)
+    if (typeof oneI !== 'string') review(`1:1 NAT ${(oneI as { external: string }).external}`, natPreview(oneI), oneI)
   }
   function addLoop() {
     const c = loops.find(([p, n]) => `${p}:${n}` === loop)
     if (!c) return
-    review(`NAT loopback ${c[0]} ${c[1]}`, [`/ip/firewall/nat/add chain=dstnat in-interface-list=LAN dst-address-type=local protocol=${c[0]} dst-port=${c[1]} action=dst-nat to-addresses=${c[2]} … comment=tik:hairpin:${c[0]}:${c[1]}:in`, `/ip/firewall/nat/add chain=srcnat dst-address=${c[2]} action=masquerade … comment=tik:hairpin:${c[0]}:${c[1]}:out`], { kind: 'hairpin-nat', protocol: c[0], port: c[1] })
+    const i: NatIntent = { kind: 'hairpin-nat', protocol: c[0], port: c[1] }
+    review(`NAT loopback ${c[0]} ${c[1]}`, natPreview(i, c), i)
   }
   let rt = $state({ dst: '', gw: '' })
   let dns = $state({ name: '', ip: '' })

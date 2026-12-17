@@ -1,7 +1,7 @@
 // Run from the repo root: node --test tests/nat.test.ts
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { cidr, natRows, removeOf, loopbackCandidates, sourceNat, oneToOne } from '../src/ui/src/lib/nat.ts'
+import { cidr, natRows, removeOf, loopbackCandidates, sourceNat, oneToOne, natPreview } from '../src/ui/src/lib/nat.ts'
 
 test('cidr normalises to the network and rejects junk', () => {
   assert.equal(cidr('10.0.30.7/24'), '10.0.30.0/24')
@@ -37,8 +37,11 @@ test('loopback is offered once per tikontrol port forward', () => {
     { comment: 'tik:pf:udp:51000', 'to-addresses': '192.168.88.21' },
     { comment: 'tik:hairpin:tcp:8443:in' },
     { comment: 'someone else' },
+    { comment: 'tik:hairpin:tcp:8443:out' },
   ]
-  assert.deepEqual(loopbackCandidates(nat), [['udp', 51000, '192.168.88.21']])
+  assert.deepEqual(loopbackCandidates(nat), [['udp', 51000, '192.168.88.21', '51000']])
+  // a stale half pair doesn't hide the forward
+  assert.deepEqual(loopbackCandidates(nat.slice(0, 1).concat([{ comment: 'tik:hairpin:tcp:8443:in' }])).length, 1)
 })
 
 test('forms become intents or a reason', () => {
@@ -48,4 +51,13 @@ test('forms become intents or a reason', () => {
   assert.equal(typeof sourceNat('10.0.30.0/24', 'WAN', 'router'), 'string')
   assert.deepEqual(oneToOne('203.0.113.10', '192.168.88.30'), { kind: 'one-to-one-nat', external: '203.0.113.10/32', internal: '192.168.88.30/32', out_list: 'WAN' })
   assert.equal(typeof oneToOne('203.0.113.8/29', '192.168.88.0/28'), 'string')
+})
+
+test('previews match what the server adds', () => {
+  const i = sourceNat('10.0.30.0/24', 'WAN', '198.51.100.2')
+  assert.notEqual(typeof i, 'string')
+  assert.deepEqual(natPreview(i as any), ['/ip/firewall/nat/add chain=srcnat src-address=10.0.30.0/24 out-interface-list=WAN action=src-nat to-addresses=198.51.100.2 place-before=… comment=tik:snat:10.0.30.0/24'])
+  const h = natPreview({ kind: 'hairpin-nat', protocol: 'tcp', port: 8443 }, ['tcp', 8443, '192.168.88.20', '443'])
+  assert.match(h[0], /dst-port=8443 action=dst-nat to-addresses=192\.168\.88\.20 to-ports=443 /)
+  assert.match(h[1], /dst-address=192\.168\.88\.20 protocol=tcp dst-port=443 action=masquerade /)
 })

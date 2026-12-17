@@ -47,13 +47,32 @@ export function natRows(nat: any[]): NatRow[] {
   })
 }
 
-/** Port forwards made by tikontrol that have no NAT loopback yet: `[protocol, port, device]`. */
-export function loopbackCandidates(nat: any[]): ['tcp' | 'udp', number, string][] {
+/** Port forwards made by tikontrol without a complete NAT loopback: `[protocol, port, device, device port]`.
+ *  A half pair left behind still offers the forward (the server then asks to remove the old half first). */
+export function loopbackCandidates(nat: any[]): ['tcp' | 'udp', number, string, string][] {
   const comments = new Set(nat.map((r) => str(r?.comment)))
   return nat.flatMap((r) => {
     const m = /^tik:pf:(tcp|udp):(\d{1,5})$/.exec(str(r?.comment))
-    return m && !comments.has(`tik:hairpin:${m[1]}:${m[2]}:in`) ? [[m[1] as 'tcp' | 'udp', +m[2], str(r['to-addresses'])] as ['tcp' | 'udp', number, string]] : []
+    const done = m && comments.has(`tik:hairpin:${m[1]}:${m[2]}:in`) && comments.has(`tik:hairpin:${m[1]}:${m[2]}:out`)
+    return m && !done ? [[m[1] as 'tcp' | 'udp', +m[2], str(r['to-addresses']), str(r['to-ports']) || m[2]] as ['tcp' | 'udp', number, string, string]] : []
   })
+}
+
+/** The commands the server will run for a NAT intent, for the review dialog (placement shown as `place-before=…`). */
+export function natPreview(i: NatIntent, fwd?: [string, number, string, string]): string[] {
+  const add = '/ip/firewall/nat/add'
+  switch (i.kind) {
+    case 'source-nat':
+      return [`${add} chain=srcnat src-address=${i.src} out-interface-list=${i.out_list} ${i.to_address ? `action=src-nat to-addresses=${i.to_address}` : 'action=masquerade'} place-before=… comment=tik:snat:${i.src}`]
+    case 'one-to-one-nat':
+      return [`${add} chain=dstnat dst-address=${i.external} action=netmap to-addresses=${i.internal} place-before=… comment=tik:nat1:${i.external}:in`, `${add} chain=srcnat src-address=${i.internal} out-interface-list=${i.out_list} action=netmap to-addresses=${i.external} place-before=… comment=tik:nat1:${i.external}:out`]
+    case 'hairpin-nat': {
+      const [, , host = '', to = String(i.port)] = fwd ?? []
+      return [`${add} chain=dstnat in-interface-list=LAN dst-address-type=local protocol=${i.protocol} dst-port=${i.port} action=dst-nat to-addresses=${host} to-ports=${to} place-before=… comment=tik:hairpin:${i.protocol}:${i.port}:in`, `${add} chain=srcnat src-address=(the device's subnet) dst-address=${host} protocol=${i.protocol} dst-port=${to} action=masquerade place-before=… comment=tik:hairpin:${i.protocol}:${i.port}:out`]
+    }
+    case 'remove-nat':
+      return [`/ip/firewall/nat/remove [find comment="${i.comment}"]`]
+  }
 }
 
 /** Source NAT form → intent, or why not. `to` empty means masquerade. */
