@@ -18,7 +18,9 @@ still waiting for a test on real hardware.
   reachable and the MikroTik devices nearby. Releases attach builds for each OS.
 - **Security › DNS protection:** SafeSearch for Google (every country domain), Bing and DuckDuckGo, with YouTube
   Restricted Mode off, moderate or strict; and "Stop DNS bypass", which answers DNS sent to other servers from the
-  router and blocks DNS over TLS and well-known DNS-over-HTTPS resolvers for devices on the LAN list.
+  router and blocks DNS over TLS and well-known DNS-over-HTTPS resolvers for devices on the LAN list (IPv4). A LAN
+  DNS server the router itself uses (Pi-hole, AdGuard Home) and resolvers that DHCP hands out keep working; it is
+  refused when another NAT rule already handles DNS. An assistant (MCP) can't propose turning either off.
 - Profiles from Connect a device carry tikontrol's address as a comment, so the companion needs no typing.
 
 ## [0.1.0] - 2026-12-16

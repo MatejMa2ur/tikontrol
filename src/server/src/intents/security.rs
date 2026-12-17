@@ -592,12 +592,15 @@ fn build(i: &S, r: &mut dyn Router) -> Result<Plan, String> {
                 ops.extend(YOUTUBE_NAMES.iter().map(|n| cname(n, t)));
             }
             let mut undo = vec![remove(STATIC, SAFE)];
-            undo.extend(rebuild(r, STATIC, STATIC_FIELDS, SAFE)?);
+            undo.extend(anchored(r, STATIC, None, STATIC_FIELDS, SAFE)?);
             // records for the same names made outside tikontrol: a CNAME can't share its name with them
             let names: Vec<&str> = SAFE_NAMES.iter().map(|(n, _)| *n).chain(if yt.is_some() { YOUTUBE_NAMES.to_vec() } else { vec![] }).collect();
-            let clash: Vec<String> = print(r, STATIC, &["name", "comment"], None)?
+            // an exact name, or a block of a parent domain (tik:app:youtube.com, match-subdomain) that would answer first
+            let covers = |n: &str, m: &str, sub: bool| n.eq_ignore_ascii_case(m) || (sub && m.to_ascii_lowercase().ends_with(&format!(".{}", n.to_ascii_lowercase())));
+            let clash: Vec<String> = print(r, STATIC, &["name", "match-subdomain", "comment"], None)?
                 .iter()
-                .filter(|x| x.get("comment").is_none_or(|c| !c.starts_with("tik:safesearch")) && x.get("name").is_some_and(|n| names.iter().any(|m| n.eq_ignore_ascii_case(m))))
+                .filter(|x| x.get("comment").is_none_or(|c| !c.starts_with("tik:safesearch")))
+                .filter(|x| x.get("name").is_some_and(|n| names.iter().any(|m| covers(n, m, x.get("match-subdomain").is_some_and(|v| v == "true" || v == "yes")))))
                 .filter_map(|x| x.get("name").cloned())
                 .collect();
             let level = match youtube.as_str() { "off" => "YouTube unrestricted", "moderate" => "YouTube moderate", _ => "YouTube strict" };
@@ -609,7 +612,7 @@ fn build(i: &S, r: &mut dyn Router) -> Result<Plan, String> {
             p
         }
         RemoveSafeSearch {} => {
-            let undo = rebuild(r, STATIC, STATIC_FIELDS, SAFE)?;
+            let undo = anchored(r, STATIC, None, STATIC_FIELDS, SAFE)?;
             if undo.is_empty() {
                 return Err("SafeSearch is not on".into());
             }
@@ -617,30 +620,70 @@ fn build(i: &S, r: &mut dyn Router) -> Result<Plan, String> {
         }
         ForceLocalDns {} => {
             let on = |r: &mut dyn Router, path| -> Result<bool, String> { Ok(print(r, path, &["comment"], Some(("comment", GUARD)))?.iter().any(|x| x.get("comment").is_some_and(|v| v == GUARD))) };
-            if on(r, NAT)? || on(r, FILTER)? {
-                return Err("Stop DNS bypass is already on".into());
+            if on(r, NAT)? || on(r, FILTER)? || on(r, ALIST)? {
+                return Err("Stop DNS bypass is already on (or partly: turn it off first)".into());
             }
             if print(r, "/interface/list", &["name"], Some(("name", "LAN")))?.iter().all(|x| x.get("name").is_none_or(|n| n != "LAN")) {
                 return Err("this needs the LAN interface list (RouterOS default setup) to know which devices to guard".into());
             }
-            let remote = print(r, "/ip/dns", &["allow-remote-requests"], None)?;
-            if !remote.first().and_then(|x| x.get("allow-remote-requests")).is_some_and(|v| v == "true" || v == "yes") {
+            let dns = print(r, "/ip/dns", &["allow-remote-requests", "servers", "dynamic-servers"], None)?;
+            let dns = dns.first().cloned().unwrap_or_default();
+            if !dns.get("allow-remote-requests").is_some_and(|v| v == "true" || v == "yes") {
                 return Err("the router doesn't answer DNS for devices (/ip/dns allow-remote-requests is off): turn that on first".into());
             }
-            let lan = |mut a: Vec<(&'static str, String)>| {
+            // a DNS server on the LAN (Pi-hole, AdGuard Home) that the router itself asks: its own questions out must
+            // not be sent back to the router, or every lookup goes round in a loop
+            let upstream: Vec<std::net::Ipv4Addr> = ["servers", "dynamic-servers"]
+                .iter()
+                .filter_map(|k| dns.get(*k))
+                .flat_map(|v| v.split(',').map(str::trim).filter_map(|a| a.parse::<std::net::Ipv4Addr>().ok()).collect::<Vec<_>>())
+                .filter(|a| a.is_private())
+                .collect();
+            let exempt: Vec<String> = upstream.iter().map(ToString::to_string).fold(vec![], |mut v, a| { if !v.contains(&a) { v.push(a) } v });
+            // resolvers DHCP hands out on purpose (a family-safe resolver per network): left alone
+            let router_ips: Vec<String> = print(r, "/ip/address", &["address"], None)?.iter().filter_map(|x| x.get("address").and_then(|a| a.split('/').next()).map(String::from)).collect();
+            let mut allowed: Vec<String> = vec![];
+            for n in print(r, "/ip/dhcp-server/network", &["dns-server"], None)? {
+                for d in n.get("dns-server").map(|v| v.split(',').map(str::trim).map(String::from).collect::<Vec<_>>()).unwrap_or_default() {
+                    if d.parse::<std::net::Ipv4Addr>().is_ok() && !router_ips.contains(&d) && !exempt.contains(&d) && !allowed.contains(&d) {
+                        allowed.push(d);
+                    }
+                }
+            }
+            // a port forward or redirect for DNS made elsewhere would be overridden by ours
+            let other53 = print(r, NAT, &["chain", "dst-port", "comment"], Some(("chain", "dstnat")))?
+                .iter()
+                .any(|x| x.get("chain").is_some_and(|c| c == "dstnat") && x.get("dst-port").is_some_and(|p| p.split(',').any(|q| q.trim() == "53")) && x.get("comment").is_none_or(|c| !c.starts_with("tik:dnsguard")));
+            if other53 {
+                return Err("the router already has a destination NAT rule for DNS (port 53): Stop DNS bypass would override it, so it is not turned on".into());
+            }
+            let guard = |mut a: Vec<(&'static str, String)>, dst_allowed: bool| {
                 a.insert(1, ("in-interface-list", "LAN".to_string()));
+                if !exempt.is_empty() {
+                    a.insert(2, ("src-address-list", "!tik-dns-exempt".to_string()));
+                }
+                if dst_allowed && !allowed.is_empty() {
+                    a.push(("dst-address-list", "!tik-dns-allowed".to_string()));
+                }
                 a
             };
+            let entry = |list: &str, a: &str| Op::add(ALIST, vec![("list", list.to_string()), ("address", a.to_string()), ("comment", GUARD.to_string())]);
             let nat_first = first_rule(r, NAT, "dstnat")?;
             let fw_first = first_rule(r, FILTER, "forward")?;
-            let mut ops: Vec<Op> = DOH_RESOLVERS.iter().map(|a| Op::add(ALIST, vec![("list", DOH_LIST.to_string()), ("address", a.to_string()), ("comment", GUARD.to_string())])).collect();
+            let mut ops: Vec<Op> = DOH_RESOLVERS.iter().filter(|a| !allowed.iter().any(|x| x == *a)).map(|a| entry(DOH_LIST, a)).collect();
+            ops.extend(exempt.iter().map(|a| entry("tik-dns-exempt", a)));
+            ops.extend(allowed.iter().map(|a| entry("tik-dns-allowed", a)));
             for proto in ["udp", "tcp"] {
-                let a = lan(vec![("chain", "dstnat".into()), ("protocol", proto.into()), ("dst-port", "53".into()), ("dst-address-type", "!local".into()), ("action", "redirect".into()), ("to-ports", "53".into())]);
+                let mut a = guard(vec![("chain", "dstnat".into()), ("protocol", proto.into()), ("dst-port", "53".into()), ("dst-address-type", "!local".into())], true);
+                a.extend([("action", "redirect".to_string()), ("to-ports", "53".into())]);
                 ops.push(Op::add(NAT, tagged(a, GUARD, &nat_first)));
             }
-            for (proto, extra) in [("tcp", vec![("dst-port", "853".to_string())]), ("udp", vec![("dst-port", "853".into())]), ("tcp", vec![("dst-address-list", DOH_LIST.into()), ("dst-port", "443".into())]), ("udp", vec![("dst-address-list", DOH_LIST.into()), ("dst-port", "443".into())])] {
-                let mut a = lan(vec![("chain", "forward".into()), ("protocol", proto.into())]);
-                a.extend(extra);
+            for (proto, doh) in [("tcp", false), ("udp", false), ("tcp", true), ("udp", true)] {
+                let mut a = guard(vec![("chain", "forward".into()), ("protocol", proto.into())], !doh);
+                if doh {
+                    a.push(("dst-address-list", DOH_LIST.into()));
+                }
+                a.push(("dst-port", if doh { "443" } else { "853" }.into()));
                 if proto == "tcp" {
                     a.extend([("action", "reject".to_string()), ("reject-with", "tcp-reset".into())]);
                 } else {
@@ -653,17 +696,31 @@ fn build(i: &S, r: &mut dyn Router) -> Result<Plan, String> {
             let undo = vec![remove(STATIC, GUARD), remove(FILTER, GUARD), remove(NAT, GUARD), remove(ALIST, GUARD)];
             let mut p = plan("Stop DNS bypass".into(), Risk::Medium, ops, undo);
             p.warnings.push("Devices on the LAN list can only use the router for DNS: questions sent to any other DNS server are answered by the router instead, and DNS over TLS and well-known DNS-over-HTTPS servers are blocked.".into());
-            p.warnings.push("Not complete: apps can hide DNS inside any HTTPS connection or a VPN, and IPv6 DNS is not redirected.".into());
+            if !exempt.is_empty() {
+                p.warnings.push(format!("The router asks {} for DNS, so that device may still ask its own servers.", exempt.join(", ")));
+            }
+            if !allowed.is_empty() {
+                p.warnings.push(format!("DHCP hands out {} as DNS server, so devices may still use {}.", allowed.join(", "), if allowed.len() == 1 { "it" } else { "them" }));
+            }
+            // networks with a router address that aren't on the LAN list are not guarded
+            let members: Vec<String> = print(r, "/interface/list/member", &["list", "interface"], None)?.iter().filter(|m| m.get("list").is_some_and(|l| l == "LAN" || l == "WAN")).filter_map(|m| m.get("interface").cloned()).collect();
+            let mut outside: Vec<String> = print(r, "/ip/address", &["interface"], None)?.iter().filter_map(|x| x.get("interface").cloned()).filter(|i| !members.contains(i)).collect();
+            outside.sort();
+            outside.dedup();
+            if !outside.is_empty() {
+                p.warnings.push(format!("Not guarded, not on the LAN list: {}.", outside.join(", ")));
+            }
+            p.warnings.push("Not complete: IPv6 is not covered at all (DNS and DNS over HTTPS over IPv6 still get through), and apps can hide DNS inside any HTTPS connection or a VPN.".into());
             p.warnings.push("Pages and apps of those DNS providers on the same addresses (e.g. the 1.1.1.1 website) stop working from the LAN.".into());
             p
         }
         RemoveForceLocalDns {} => {
-            let nat_fields = &["chain", "in-interface-list", "protocol", "dst-port", "dst-address-type", "action", "to-ports"];
-            let fw_fields = &["chain", "in-interface-list", "protocol", "dst-port", "dst-address-list", "action", "reject-with"];
+            let nat_fields = &["chain", "in-interface-list", "src-address-list", "protocol", "dst-port", "dst-address-type", "dst-address-list", "action", "to-ports"];
+            let fw_fields = &["chain", "in-interface-list", "src-address-list", "protocol", "dst-address-list", "dst-port", "action", "reject-with"];
             let mut undo = rebuild(r, ALIST, &["list", "address"], GUARD)?;
             undo.extend(anchored(r, NAT, Some(("chain", "dstnat")), nat_fields, GUARD)?);
             undo.extend(rebuild_in_place(r, "forward", fw_fields, GUARD)?);
-            undo.extend(rebuild(r, STATIC, STATIC_FIELDS, GUARD)?);
+            undo.extend(anchored(r, STATIC, None, STATIC_FIELDS, GUARD)?);
             if undo.is_empty() {
                 return Err("Stop DNS bypass is not on".into());
             }
@@ -947,7 +1004,8 @@ mod tests {
         let cli = p.cli();
         assert_eq!(cli[0], r#"/ip/dns/static/remove [find comment="tik:safesearch"]"#);
         assert!(cli.contains(&"/ip/dns/static/add name=www.google.com type=CNAME cname=forcesafesearch.google.com comment=tik:safesearch".to_string()));
-        assert!(cli.iter().any(|c| c.contains("regexp=") && c.contains("google")), "{cli:?}");
+        assert_eq!(GOOGLE_CC, r"^(www\.)?google\.([a-z][a-z]|com?\.[a-z][a-z])$");
+        assert!(cli.contains(&format!("/ip/dns/static/add regexp={} type=CNAME cname=forcesafesearch.google.com comment=tik:safesearch", crate::ros::cmd::cli_quote(GOOGLE_CC))), "{cli:?}");
         assert!(cli.iter().any(|c| c.contains("name=www.youtube.com") && c.contains("cname=restrictmoderate.youtube.com")));
         assert_eq!(p.undo_cli(), [r#"/ip/dns/static/remove [find comment="tik:safesearch"]"#]);
         // YouTube off leaves it alone; strict uses restrict.youtube.com
@@ -970,40 +1028,97 @@ mod tests {
         assert!(go(json!({"kind":"remove-safe-search"}), &mut fake()).is_err());
     }
 
+    fn guard_ready() -> Fake {
+        let mut f = fake();
+        f.answers.insert("/interface/list/print".into(), Ok(vec![row(&[("name", "LAN")])]));
+        f.answers.insert("/ip/dns/print".into(), Ok(vec![row(&[("allow-remote-requests", "yes"), ("servers", "9.9.9.9")])]));
+        f.answers.insert("/ip/firewall/filter/print".into(), Ok(vec![row(&[(".id", "*7"), ("chain", "forward")])]));
+        f.answers.insert("/ip/firewall/nat/print".into(), Ok(vec![row(&[(".id", "*3"), ("chain", "dstnat"), ("dst-port", "8080")])]));
+        f.answers.insert("/ip/address/print".into(), Ok(vec![row(&[("address", "192.168.88.1/24"), ("interface", "bridge")])]));
+        f.answers.insert("/interface/list/member/print".into(), Ok(vec![row(&[("list", "LAN"), ("interface", "bridge")])]));
+        f.answers.insert("/ip/dhcp-server/network/print".into(), Ok(vec![row(&[("dns-server", "192.168.88.1")])]));
+        f
+    }
+
     #[test]
-    fn dns_guard_needs_the_lan_list_and_the_router_resolver() {
-        let ready = || {
-            let mut f = fake();
-            f.answers.insert("/interface/list/print".into(), Ok(vec![row(&[("name", "LAN")])]));
-            f.answers.insert("/ip/dns/print".into(), Ok(vec![row(&[("allow-remote-requests", "true")])]));
-            f.answers.insert("/ip/firewall/filter/print".into(), Ok(vec![row(&[(".id", "*7"), ("chain", "forward")])]));
-            f
-        };
-        let p = go(json!({"kind":"force-local-dns"}), &mut ready()).unwrap();
+    fn dns_guard_redirects_dns_and_blocks_encrypted_dns() {
+        let p = go(json!({"kind":"force-local-dns"}), &mut guard_ready()).unwrap();
         let cli = p.cli();
         assert_eq!(cli.iter().filter(|c| c.starts_with("/ip/firewall/address-list/add list=tik-doh")).count(), DOH_RESOLVERS.len());
-        assert!(cli.contains(&"/ip/firewall/nat/add chain=dstnat in-interface-list=LAN protocol=udp dst-port=53 dst-address-type=\"!local\" action=redirect to-ports=53 comment=tik:dnsguard".to_string()), "{cli:?}");
+        assert!(cli.contains(&r#"/ip/firewall/nat/add chain=dstnat in-interface-list=LAN protocol=udp dst-port=53 dst-address-type="!local" action=redirect to-ports=53 place-before=*3 comment=tik:dnsguard"#.to_string()), "{cli:?}");
         assert!(cli.contains(&"/ip/firewall/filter/add chain=forward in-interface-list=LAN protocol=tcp dst-port=853 action=reject reject-with=tcp-reset place-before=*7 comment=tik:dnsguard".to_string()), "{cli:?}");
-        assert!(cli.iter().any(|c| c.contains("dst-address-list=tik-doh dst-port=443")));
+        assert!(cli.contains(&"/ip/firewall/filter/add chain=forward in-interface-list=LAN protocol=udp dst-address-list=tik-doh dst-port=443 action=drop place-before=*7 comment=tik:dnsguard".to_string()), "{cli:?}");
         assert!(cli.last().unwrap().contains("use-application-dns.net type=NXDOMAIN"));
         assert_eq!(p.undo_cli().len(), 4);
         assert!(matches!(p.risk, Risk::Medium));
-        // no LAN list, or the router doesn't answer DNS: refused, nothing half done
-        let mut f = ready();
+        assert!(!cli.iter().any(|c| c.contains("tik-dns-exempt") || c.contains("tik-dns-allowed")));
+        assert!(p.warnings.iter().any(|w| w.contains("IPv6 is not covered")));
+    }
+
+    #[test]
+    fn dns_guard_leaves_lan_resolvers_and_chosen_resolvers_alone() {
+        // the router asks a Pi-hole on the LAN: its own questions out must not loop back to the router
+        let mut f = guard_ready();
+        f.answers.insert("/ip/dns/print".into(), Ok(vec![row(&[("allow-remote-requests", "true"), ("servers", "192.168.88.5"), ("dynamic-servers", "")])]));
+        let cli = go(json!({"kind":"force-local-dns"}), &mut f).unwrap().cli();
+        assert!(cli.contains(&"/ip/firewall/address-list/add list=tik-dns-exempt address=192.168.88.5 comment=tik:dnsguard".to_string()));
+        assert!(cli.iter().filter(|c| c.contains("/nat/add") || c.contains("/filter/add")).all(|c| c.contains(r#"src-address-list="!tik-dns-exempt""#)), "{cli:?}");
+        // a family-safe resolver handed out by DHCP keeps working, and is not on the blocked DoH list
+        let mut f = guard_ready();
+        f.answers.insert("/ip/dhcp-server/network/print".into(), Ok(vec![row(&[("dns-server", "1.1.1.3,1.0.0.3")])]));
+        let p = go(json!({"kind":"force-local-dns"}), &mut f).unwrap();
+        let cli = p.cli();
+        assert!(cli.contains(&"/ip/firewall/address-list/add list=tik-dns-allowed address=1.1.1.3 comment=tik:dnsguard".to_string()));
+        assert!(!cli.contains(&"/ip/firewall/address-list/add list=tik-doh address=1.1.1.3 comment=tik:dnsguard".to_string()));
+        assert!(cli.iter().filter(|c| c.contains("/nat/add") || c.contains("dst-port=853")).all(|c| c.contains(r#"dst-address-list="!tik-dns-allowed""#)), "{cli:?}");
+        assert!(p.warnings.iter().any(|w| w.contains("1.1.1.3")));
+        // an interface with an address outside LAN and WAN is named
+        let mut f = guard_ready();
+        f.answers.insert("/ip/address/print".into(), Ok(vec![row(&[("address", "10.0.30.1/24"), ("interface", "vlan30")])]));
+        assert!(go(json!({"kind":"force-local-dns"}), &mut f).unwrap().warnings.iter().any(|w| w.contains("vlan30")));
+    }
+
+    #[test]
+    fn dns_guard_refuses_what_it_would_break() {
+        let mut f = guard_ready();
         f.answers.insert("/interface/list/print".into(), Ok(vec![row(&[("name", "WAN")])]));
         assert!(go(json!({"kind":"force-local-dns"}), &mut f).unwrap_err().contains("LAN"));
-        let mut f = ready();
-        f.answers.insert("/ip/dns/print".into(), Ok(vec![row(&[("allow-remote-requests", "false")])]));
-        assert!(go(json!({"kind":"force-local-dns"}), &mut f).unwrap_err().contains("allow-remote-requests"));
-        // already on
-        let mut f = ready();
-        f.answers.insert("/ip/firewall/nat/print".into(), Ok(vec![row(&[(".id", "*1"), ("comment", "tik:dnsguard")])]));
+        for off in [vec![row(&[("allow-remote-requests", "false")])], vec![row(&[])], vec![]] {
+            let mut f = guard_ready();
+            f.answers.insert("/ip/dns/print".into(), Ok(off));
+            assert!(go(json!({"kind":"force-local-dns"}), &mut f).unwrap_err().contains("allow-remote-requests"));
+        }
+        // a DNS port forward made elsewhere would be overridden
+        let mut f = guard_ready();
+        f.answers.insert("/ip/firewall/nat/print".into(), Ok(vec![row(&[(".id", "*3"), ("chain", "dstnat"), ("dst-port", "53"), ("comment", "to pihole")])]));
+        assert!(go(json!({"kind":"force-local-dns"}), &mut f).unwrap_err().contains("port 53"));
+        // already on, or partly
+        let mut f = guard_ready();
+        f.answers.insert("/ip/firewall/address-list/print".into(), Ok(vec![row(&[("comment", "tik:dnsguard")])]));
         assert!(go(json!({"kind":"force-local-dns"}), &mut f).unwrap_err().contains("already"));
-        // off: every part comes back on undo
+        assert!(go(json!({"kind":"remove-force-local-dns"}), &mut fake()).is_err());
+    }
+
+    #[test]
+    fn dns_guard_off_puts_every_part_back_in_place() {
+        let mut f = fake();
+        f.answers.insert("/ip/firewall/address-list/print".into(), Ok(vec![row(&[("list", "tik-doh"), ("address", "1.1.1.1"), ("comment", "tik:dnsguard")])]));
+        f.answers.insert("/ip/firewall/nat/print".into(), Ok(vec![
+            row(&[(".id", "*1"), ("chain", "dstnat"), ("in-interface-list", "LAN"), ("protocol", "udp"), ("dst-port", "53"), ("dst-address-type", "!local"), ("action", "redirect"), ("to-ports", "53"), ("comment", "tik:dnsguard")]),
+            row(&[(".id", "*2"), ("chain", "dstnat"), ("dst-port", "8080")]),
+        ]));
+        f.answers.insert("/ip/firewall/filter/print".into(), Ok(vec![
+            row(&[(".id", "*5"), ("chain", "forward"), ("in-interface-list", "LAN"), ("protocol", "tcp"), ("dst-port", "853"), ("action", "reject"), ("reject-with", "tcp-reset"), ("comment", "tik:dnsguard")]),
+            row(&[(".id", "*6"), ("chain", "forward"), ("comment", "defconf: fasttrack")]),
+        ]));
+        f.answers.insert("/ip/dns/static/print".into(), Ok(vec![row(&[("name", "use-application-dns.net"), ("type", "NXDOMAIN"), ("comment", "tik:dnsguard")])]));
         let off = go(json!({"kind":"remove-force-local-dns"}), &mut f).unwrap();
         assert_eq!(off.cli().len(), 4);
-        assert!(!off.undo_cli().is_empty());
-        assert!(go(json!({"kind":"remove-force-local-dns"}), &mut fake()).is_err());
+        let u = off.undo_cli();
+        assert!(u.iter().any(|c| c.starts_with("/ip/firewall/address-list/add list=tik-doh address=1.1.1.1")));
+        assert!(u.iter().any(|c| c.starts_with("/ip/firewall/nat/add") && c.contains("place-before=*2")), "{u:?}");
+        assert!(u.iter().any(|c| c.starts_with("/ip/firewall/filter/add") && c.contains("place-before=*6")), "{u:?}");
+        assert!(u.iter().any(|c| c.contains("use-application-dns.net")));
     }
 
     #[test]

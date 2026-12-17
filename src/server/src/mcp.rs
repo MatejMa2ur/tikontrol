@@ -760,7 +760,7 @@ fn has_secret_field(v: &Value) -> bool {
 /// proposing its controller's own WireGuard key, and a busy admin might apply it. These are made in the web UI only.
 const ACCESS_KINDS: &[&str] = &["wireguard-peer", "wireguard-server", "wireguard-peer-enabled", "vpn-server", "vpn-user", "site-to-site", "back-to-home", "port-forward", "set-service", "set-upnp"];
 
-/// Whether the intent, or any intent inside a batch, grants access.
+/// Whether the intent, or any intent inside a batch, grants access (or takes DNS protection away).
 fn grants_access(v: &Value) -> bool {
     match v {
         // forwarding a domain hands that server the say over where those names point, so it is refused too
@@ -768,7 +768,9 @@ fn grants_access(v: &Value) -> bool {
             let fwd = m.get("kind").and_then(Value::as_str) == Some("dns-policy") && m.get("type").and_then(Value::as_str).is_some_and(|t| t.trim().eq_ignore_ascii_case("fwd"));
             // widening a VPN device's access grants access; narrowing it to internet only takes access away
             let widen = m.get("kind").and_then(Value::as_str) == Some("wireguard-peer-access") && m.get("internet_only").and_then(Value::as_bool) != Some(true);
-            fwd || widen || m.get("kind").and_then(Value::as_str).is_some_and(|k| ACCESS_KINDS.contains(&k)) || m.values().any(grants_access)
+            // turning DNS protection off weakens parental filtering: what a steered assistant would propose
+            let weaken = m.get("kind").and_then(Value::as_str).is_some_and(|k| matches!(k, "remove-safe-search" | "remove-force-local-dns"));
+            fwd || widen || weaken || m.get("kind").and_then(Value::as_str).is_some_and(|k| ACCESS_KINDS.contains(&k)) || m.values().any(grants_access)
         }
         Value::Array(a) => a.iter().any(grants_access),
         _ => false,
@@ -803,7 +805,7 @@ fn propose(app: &App, args: Value) -> Result<Value, String> {
                 return Err("intents with passwords, keys or secrets can't be proposed: propose the change without them and let the person enter them in the web UI".into());
             }
             if grants_access(&i) {
-                return Err("changes that grant access or redirect traffic (VPN peers, servers and users, port forwards, management services, UPnP, DNS forwarding) can't be proposed by an assistant: describe the change and let the person make it in the web UI".into());
+                return Err("changes that grant access or redirect traffic (VPN peers, servers and users, port forwards, management services, UPnP, DNS forwarding, turning DNS protection off) can't be proposed by an assistant: describe the change and let the person make it in the web UI".into());
             }
             propose_limit()?;
             // compiled with the reader: reads current state only, never writes. A refusal is a
@@ -1062,6 +1064,9 @@ mod tests {
         assert!(!grants_access(&json!({ "kind": "remove-wireguard-peer", "public_key": k })), "taking access away stays allowed");
         assert!(grants_access(&json!({ "kind": "batch", "title": "t", "intents": [{ "kind": "dns-policy", "name": "com", "type": "fwd", "value": "10.0.0.9" }] })));
         assert!(!grants_access(&json!({ "kind": "dns-policy", "name": "nas.lan", "type": "CNAME", "value": "files.lan" })));
+        assert!(grants_access(&json!({ "kind": "remove-force-local-dns" })));
+        assert!(grants_access(&json!({ "kind": "batch", "title": "t", "intents": [{ "kind": "remove-safe-search" }] })));
+        assert!(!grants_access(&json!({ "kind": "force-local-dns" })));
         assert!(grants_access(&json!({ "kind": "wireguard-peer-access", "public_key": k, "internet_only": false })));
         assert!(!grants_access(&json!({ "kind": "wireguard-peer-access", "public_key": k, "internet_only": true })));
     }
