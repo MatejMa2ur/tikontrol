@@ -72,23 +72,25 @@ still waiting for a test on real hardware.
 - **Routing: domain routes.** Send chosen domains (and their subdomains) over another WAN or through a tikontrol VPN
   client (`domain-route`, `remove-domain-route`, exact undo, web-only over MCP). The router's own DNS answers fill an
   address list (`/ip/dns/static type=FWD address-list=`), mangle marks those connections, and a table of their own
-  sends them out. Refused next to weighted load balancing or other marking mangle rules, and out of a WAN while a VPN
+  sends them out. Private, CGNAT and the router's own networks are never marked, whatever DNS answers. Refused for public suffixes (co.uk, github.io, …), on a RouterOS without `address-list` on DNS records (checked in the preview), next to weighted load balancing or other marking mangle rules, and out of a WAN while a VPN
   kill switch is on (the kill switch now refuses the other way round too). Only devices that use the router for DNS
   follow it; the plan says so and points at Stop DNS bypass.
 - **VPN: one-time invite links.** From Add device, "Send a one-time link" gives a device its WireGuard profile through
   `https://<tikontrol>/invite#<token>`: 256-bit token in the URL fragment, only its hash stored, the profile sealed like
   router passwords, single use, 24 hours by default (1 hour to 7 days). Opening it needs no sign-in, is rate-limited
-  with the login limiter and answers the same for invalid, used and expired links; it works once the device's peer is
+  by a limiter of its own and answers the same for invalid, used and expired links; it works once the device's peer is
   on the router. Revoking a link offers to remove its peer. New routes: `/api/v1/invites`, `/api/v1/invites/redeem`.
 - **VPN: OpenVPN site-to-site.** A client certificate per site, signed by tikontrol's CA on the router and exported
-  with its key encrypted by a passphrase (`ovpn-client-certificate`), the site's login with routes to its subnets
+  with its key encrypted by a passphrase (`ovpn-client-certificate`; generated, 20 characters, by default), the site's login with routes to its subnets
   (`ovpn-site`), a bundle download that refuses an unencrypted key (`/api/v1/tools/ovpn-bundle`), and the client for
-  the other router (`ovpn-client`, server certificate verified). Importing the bundle on the other router is a manual
+  the other router (`ovpn-client`, server certificate verified, AES-256-GCM). After the download the page offers to delete the exported key file (`remove-ovpn-site-key`, not revertible). Importing the bundle on the other router is a manual
   step. `export-passphrase` joins the masked secret arguments.
 - **Internet: Dynamic DNS with another provider.** Cloudflare, DuckDNS or dyndns2 (No-IP, Dynu, …) updated by the
   tikontrol server when the router's public address changes (`/api/v1/ddns`). Off by default and labelled as an
   outbound call; HTTPS with certificate checks, the token sealed and never returned, back-off on failures, private and
-  CGNAT addresses never sent. The outbound client (`outbound.rs`) gained GET/PUT/PATCH requests that read the answer.
+  CGNAT addresses never sent, and the update server must resolve to a public address. The outbound client
+  (`outbound.rs`) gained GET/PUT/PATCH requests that read the answer.
+
 - **Routing:** NAT rules section: every `/ip/firewall/nat` rule in order, plus Safe-apply source NAT per network
   (`source-nat`), 1:1 NAT (`one-to-one-nat`, High risk) and NAT loopback for tikontrol port forwards (`hairpin-nat`,
   High risk), each removable with `remove-nat`, which puts the rules back where they were; removing a port forward

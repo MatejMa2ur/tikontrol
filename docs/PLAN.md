@@ -121,6 +121,19 @@ Every risky write (networks, firewall, WAN, VLANs) goes through the same steps:
 
 This replaces WinBox's Safe Mode, which the API doesn't offer.
 
+**Deliberate exceptions to "tikontrol never stores a key"** (each one opt-in, sealed at rest, never in logs, API
+listings or MCP output):
+
+- **VPN invite links** (`invites.rs`): when the admin creates a one-time link, the device's WireGuard profile, private
+  key included, is stored sealed on the tikontrol server until the link is opened (then erased), revoked or expires
+  (erased at the next sweep). Whoever holds the link gets the key. Opening a link needs no session, so only
+  `/invite` and `POST /api/v1/invites/redeem` should ever be reachable from outside, through a reverse proxy; never
+  expose the rest of tikontrol.
+- **Third-party DDNS tokens** (`ddns.rs`): stored sealed like router credentials, write-only over the API.
+
+Not revertible by design: removing an OpenVPN site's exported key file (`remove-ovpn-site-key`) can't be undone,
+because writing it again needs the bundle passphrase, which tikontrol never keeps. The plan says so.
+
 ## 4. Phases
 
 | Phase | Scope | Writes? | Done when |

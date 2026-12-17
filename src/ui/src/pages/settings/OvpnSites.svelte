@@ -1,7 +1,8 @@
 <script lang="ts">
   // OpenVPN site-to-site (server: intents/vpn.rs ovpn-client-certificate, ovpn-site, ovpn-client). Certificates are
-  // made and signed on the router; the client's key leaves it only in the bundle, encrypted with a passphrase the
-  // admin types here, sent once and never stored.
+  // made and signed on the router; the client's key leaves it only in the bundle, encrypted with a passphrase
+  // generated here (20 characters, or one typed, at least 20), sent once and never stored. After the download the
+  // page offers to remove the exported key file from the router (remove-ovpn-site-key).
   import { raw, isBackend } from '../../lib/data'
   import { review } from '../../lib/apply.svelte'
   import { api } from '../../lib/backend'
@@ -12,6 +13,7 @@
 
   const SITE = /^[A-Za-z0-9][A-Za-z0-9-]{0,23}$/
   const SECRET = /^[\x21-\x7e]{12,64}$/
+  const PASSPHRASE = /^[\x21-\x7e]{20,64}$/
   const certs: any[] = raw.certificates ?? []
   const hasCa = certs.some((c) => c.name === CA_CERT)
   const sites: any[] = (raw.pppSecrets ?? []).filter((s: any) => String(s.comment ?? '').startsWith('tik:ovpn-site:'))
@@ -20,8 +22,8 @@
   const nets = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean)
   const random = (n = 20) => { const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'; return Array.from(crypto.getRandomValues(new Uint32Array(n)), (x) => abc[x % abc.length]).join('') }
 
-  let srv = $state({ name: '', passphrase: '', password: '', local: '10.254.0.1', remote: '10.254.0.2', subnets: '', show: false })
-  const srvErr = $derived(!srv.name ? '' : !SITE.test(srv.name) ? 'Site name: 1-24 letters, digits and -.' : srv.passphrase && !SECRET.test(srv.passphrase) ? 'Passphrase: 12-64 characters, no spaces.' : srv.password && !SECRET.test(srv.password) ? 'Password: 12-64 characters, no spaces.' : '')
+  let srv = $state({ name: '', passphrase: random(), password: '', local: '10.254.0.1', remote: '10.254.0.2', subnets: '', show: false })
+  const srvErr = $derived(!srv.name ? '' : !SITE.test(srv.name) ? 'Site name: 1-24 letters, digits and -.' : srv.passphrase && !PASSPHRASE.test(srv.passphrase) ? 'Passphrase: 20-64 characters, no spaces (or Generate).' : srv.password && !SECRET.test(srv.password) ? 'Password: 12-64 characters, no spaces.' : '')
   function serverReview() {
     const cert = { kind: 'ovpn-client-certificate', name: srv.name, passphrase: srv.passphrase }
     const site = { kind: 'ovpn-site', name: srv.name, password: srv.password, local_address: srv.local, remote_address: srv.remote, remote_subnets: nets(srv.subnets) }
@@ -31,13 +33,13 @@
       `/certificate/export-certificate [find name="tik-ovpn-site-${srv.name}"] type=pem export-passphrase="********" file-name=cert_export_tik-ovpn-site-${srv.name}`,
       `/ppp/secret/add name=${srv.name} password="********" service=ovpn local-address=${srv.local} remote-address=${srv.remote} routes=… comment=tik:ovpn-site:${srv.name}`,
     ], { kind: 'batch', title: `OpenVPN site ${srv.name}`, intents: [cert, site] })
-    srv.passphrase = ''
+    // the passphrase stays on screen to be passed on; the login password is cleared
     srv.password = ''
     srv.show = false
   }
-  let dl = $state({ busy: false, err: '' })
+  let dl = $state({ busy: false, err: '', done: '' })
   async function bundle(name: string) {
-    dl = { busy: true, err: '' }
+    dl = { busy: true, err: '', done: '' }
     try {
       const pem = await api<string>(`/tools/ovpn-bundle?name=${encodeURIComponent(name)}`)
       const a = document.createElement('a')
@@ -45,8 +47,13 @@
       a.download = `tik-ovpn-site-${name}.pem`
       a.click()
       setTimeout(() => URL.revokeObjectURL(a.href), 10_000)
-      dl.busy = false
-    } catch (e) { dl = { busy: false, err: (e as Error).message } }
+      dl = { busy: false, err: '', done: name }
+    } catch (e) { dl = { busy: false, err: (e as Error).message, done: '' } }
+  }
+  // the downloaded key file isn't needed on the router any more; the key itself stays in /certificate
+  function removeKey(name: string) {
+    review(`Remove the exported key of site ${name}`, [`/file/remove [find name="cert_export_tik-ovpn-site-${name}.key"]`], { kind: 'remove-ovpn-site-key', name })
+    dl.done = ''
   }
 
   let cli = $state({ name: 'ovpn-hq', host: '', port: 1194, user: '', password: '', cert: siteCerts[0] ?? '', subnets: '' })
@@ -68,16 +75,18 @@
           <td class="r">{#if siteCerts.includes(`tik-ovpn-site-${s.name}`)}<button class="btn small" disabled={!isBackend || dl.busy} onclick={() => bundle(s.name)} aria-label="Download the bundle for {s.name}"><Icon name="download" size={13} /> Bundle</button>{/if}</td></tr>{/each}
         {#each clients as c}<tr class="nohover"><td><b>{c.name}</b></td><td>This router connects out</td><td><span class="pill" class:ok={c.running}>{c.running ? 'Connected' : 'Not connected'}</span></td><td></td></tr>{/each}
       </tbody></table>
-    <div aria-live="polite">{#if dl.err}<p class="muted small" role="alert">{dl.err}</p>{/if}</div>
+    <div aria-live="polite">{#if dl.err}<p class="muted small" role="alert">{dl.err}</p>{/if}
+      {#if dl.done}<p class="note small" role="status">Bundle for {dl.done} downloaded. Its key file (encrypted) is still in the router's files: remove it now that you have the bundle. The key also stays in /certificate with tik-ovpn-site-{dl.done}; remove that certificate in RouterOS once the site is gone.
+        <button class="btn small" onclick={() => removeKey(dl.done)}>Remove the key file</button></p>{/if}</div>
   {/if}
   <h4 class="small">This router is the server: add a site</h4>
   {#if !hasCa}
     <p class="note small" role="note">This needs tikontrol's certificate authority ({CA_CERT}): create the OpenVPN certificates above first.</p>
   {:else}
     <Field label="Site name" help="Letters, digits and -; also its login"><input type="text" bind:value={srv.name} maxlength="24" aria-label="Site name" /></Field>
-    <Field label="Bundle passphrase" help="Encrypts the site's private key in the bundle. Give it to whoever sets up the other router; tikontrol doesn't keep it.">
-      <input type={srv.show ? 'text' : 'password'} class="mono" bind:value={srv.passphrase} autocomplete="new-password" aria-label="Bundle passphrase" />
-      <button class="btn small" onclick={() => { srv.passphrase = random(); srv.show = true }}>Generate</button></Field>
+    <Field label="Bundle passphrase" help="Generated (20 characters); a typed one needs at least 20. Encrypts the site's private key in the bundle. Give it to whoever sets up the other router; tikontrol doesn't keep it.">
+      <input type="text" class="mono" autocomplete="off" spellcheck="false" bind:value={srv.passphrase} aria-label="Bundle passphrase" />
+      <button class="btn small" onclick={() => (srv.passphrase = random())}>Generate</button></Field>
     <Field label="Login password" help="12-64 characters; the other router's client uses it">
       <input type={srv.show ? 'text' : 'password'} class="mono" bind:value={srv.password} autocomplete="new-password" aria-label="Site login password" />
       <button class="btn small" onclick={() => { srv.password = random(); srv.show = true }}>Generate</button>

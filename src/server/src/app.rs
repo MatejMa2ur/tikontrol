@@ -44,6 +44,8 @@ pub struct App {
     pub store: Arc<Mutex<Store>>,
     pub sessions: Arc<Mutex<Sessions>>,
     pub limiter: Arc<Mutex<Limiter>>,
+    /// invite redemption (invites.rs): its own limiter, so a flood of guessed links can't lock out sign-in
+    pub redeem: Arc<Mutex<Limiter>>,
     /// sign-ins waiting for their second factor, and TOTP enrolments in progress (mfa.rs)
     pub mfa: Arc<Mutex<crate::mfa::Pending>>,
     /// one-time token printed to the log at first start; needed to create the first admin
@@ -85,6 +87,7 @@ impl App {
             store: Arc::new(Mutex::new(store)),
             sessions: Arc::default(),
             limiter: Arc::default(),
+            redeem: Arc::default(),
             mfa: Arc::default(),
             setup_token: Arc::new(Mutex::new(setup)),
             site: String::new(),
@@ -108,6 +111,7 @@ impl App {
             store: self.store.clone(),
             sessions: self.sessions.clone(),
             limiter: self.limiter.clone(),
+            redeem: self.redeem.clone(),
             mfa: self.mfa.clone(),
             setup_token: self.setup_token.clone(),
             site: id.into(),

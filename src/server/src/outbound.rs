@@ -125,10 +125,26 @@ pub fn tls_config() -> Arc<ClientConfig> {
     .clone()
 }
 
+/// A public unicast address: none of the local ranges above, nor CGNAT, multicast, broadcast, "this network" or
+/// reserved. Third-party services (ddns.rs) must resolve to one, so a hostile or mistyped update server can't make
+/// tikontrol send a token into the LAN.
+pub fn is_public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v) => {
+            let o = v.octets();
+            !(is_local(ip) || v.is_unspecified() || v.is_broadcast() || v.is_multicast() || o[0] == 0 || o[0] >= 240 || (o[0] == 100 && (64..128).contains(&o[1])))
+        }
+        IpAddr::V6(v) => match v.to_ipv4_mapped() {
+            Some(v4) => is_public(IpAddr::V4(v4)),
+            None => !(is_local(ip) || v.is_unspecified() || v.is_multicast()),
+        },
+    }
+}
+
 /// Sends one POST and returns the HTTP status (only 2xx is Ok). `headers` values must be ours or
 /// validated: CR/LF are refused so nothing can inject a header.
 pub fn post(url: &Url, content_type: &str, headers: &[(&str, &str)], body: &[u8]) -> Result<u16, String> {
-    send(url, "POST", Some(content_type), headers, body, tls_config(), false).and_then(|(status, _)| {
+    send(url, "POST", Some(content_type), headers, body, tls_config(), false, false).and_then(|(status, _)| {
         if (200..300).contains(&status) {
             Ok(status)
         } else {
@@ -138,17 +154,23 @@ pub fn post(url: &Url, content_type: &str, headers: &[(&str, &str)], body: &[u8]
 }
 
 /// Sends one request (GET, PUT, PATCH, POST) and returns the status and the body (at most 16 KB, chunked
-/// encoding undone) whatever the status: the caller decides what the answer means.
+/// encoding undone) whatever the status: the caller decides what the answer means. An https:// host must resolve to a
+/// public address (`is_public`); plain http:// stays limited to local addresses as everywhere here.
 pub fn request(url: &Url, method: &str, content_type: Option<&str>, headers: &[(&str, &str)], body: &[u8]) -> Result<(u16, String), String> {
     if !matches!(method, "GET" | "PUT" | "PATCH" | "POST") {
         return Err("unsupported method".into());
     }
-    send(url, method, content_type, headers, body, tls_config(), true)
+    send(url, method, content_type, headers, body, tls_config(), true, true)
 }
 
-fn send(url: &Url, method: &str, content_type: Option<&str>, headers: &[(&str, &str)], body: &[u8], tls: Arc<ClientConfig>, whole: bool) -> Result<(u16, String), String> {
+#[allow(clippy::too_many_arguments)]
+fn send(url: &Url, method: &str, content_type: Option<&str>, headers: &[(&str, &str)], body: &[u8], tls: Arc<ClientConfig>, whole: bool, public_https: bool) -> Result<(u16, String), String> {
     let host = &url.host;
     let addr = (host.as_str(), url.port).to_socket_addrs().map_err(|_| format!("cannot resolve {host}"))?.next().ok_or_else(|| format!("cannot resolve {host}"))?;
+    // checked on the address we then connect to, so a second DNS answer can't swap it
+    if public_https && url.https && !is_public(addr.ip()) {
+        return Err(format!("{host} resolves to a private or reserved address: refused"));
+    }
     if !url.https && !is_local(addr.ip()) {
         return Err(format!("{host} is not a local address; plain http:// refused"));
     }
@@ -220,7 +242,9 @@ fn exchange(s: &mut (impl Read + Write), msg: &[u8], deadline: Instant, whole: b
         match s.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => buf.extend_from_slice(&chunk[..n.min(MAX_RESPONSE - buf.len())]),
-            // a server that closes without TLS close_notify, or keeps the connection open: what came is the answer
+            // a server that closes without TLS close_notify, or keeps the connection open: what came is the answer.
+            // A truncation attack could cut the body short without close_notify; callers only act on a complete,
+            // well-formed answer (ddns.rs `outcome` needs a status and a known reply), so a cut answer is a failure.
             Err(_) if whole && !buf.is_empty() => break,
             Err(e) => return Err(describe(e)),
         }
@@ -293,6 +317,15 @@ mod tests {
         for ip in ["8.8.8.8", "172.32.0.1", "2001:db8::1", "::ffff:8.8.8.8"] {
             assert!(!is_local(ip.parse().unwrap()), "{ip}");
         }
+        for ip in ["127.0.0.1", "10.1.2.3", "100.64.0.1", "100.127.255.254", "0.1.2.3", "224.0.0.1", "255.255.255.255", "240.0.0.1", "::", "fd12::1", "ff02::1", "::ffff:10.0.0.1"] {
+            assert!(!is_public(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["198.51.100.7", "100.128.0.1", "2001:db8::1", "::ffff:203.0.113.5"] {
+            assert!(is_public(ip.parse().unwrap()), "{ip}");
+        }
+        // an https:// host that resolves to a private address is refused before connecting
+        let u = parse_url("https://localhost:4443/nic/update").unwrap();
+        assert!(request(&u, "GET", None, &[], b"").unwrap_err().contains("private or reserved"));
     }
 
     /// A one-shot local HTTP server that records the request and answers with `status`.

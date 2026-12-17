@@ -9,7 +9,8 @@
 //! - Redeeming needs no session: the page posts the token, and tikontrol answers with the profile only if the token
 //!   matches an unused, unexpired invite whose peer is on the router (read with the reader: nothing is written). The
 //!   sealed profile and the hash are then erased, so the link can't be used again. Every failure looks the same
-//!   (invalid, used and expired are one answer) and counts toward the login rate limiter.
+//!   (invalid, used and expired are one answer) and has a rate limiter of its own (same limits as sign-in,
+//!   separate counts, so guessing links can't lock anyone out of signing in).
 //! - Expired invites lose their sealed profile at the next sweep. Revoking deletes the invite; the browser then
 //!   offers to remove its pending peer through Safe apply (`remove-wireguard-peer`), which is a router change like any
 //!   other.
@@ -207,7 +208,7 @@ pub fn redeem(app: &App, req: &Req) -> Resp {
     };
     let ip = req.peer.unwrap_or(std::net::IpAddr::from([0, 0, 0, 0]));
     // counted before the lookup, so parallel guesses can't all pass; given back when the token is right
-    if let Err(wait) = lock(&app.limiter).take(ip) {
+    if let Err(wait) = lock(&app.redeem).take(ip) {
         return Resp::error(429, "too many attempts, try again later").with("retry-after", wait.to_string());
     }
     let invalid = || Resp::error(404, INVALID).with("cache-control", "no-store".into());
@@ -227,7 +228,7 @@ pub fn redeem(app: &App, req: &Req) -> Resp {
             None => return invalid(),
         }
     };
-    lock(&app.limiter).refund(ip);
+    lock(&app.redeem).refund(ip);
     // the router is read without holding the store
     if !peer_ready(app, &key) {
         return Resp::error(409, "This device's VPN access isn't on the router yet (or it was paused). Try again later, or ask whoever sent the link.").with("cache-control", "no-store".into());
@@ -361,6 +362,8 @@ mod tests {
         assert!(bodies.windows(2).all(|w| w[0] == w[1]), "one answer for every wrong token");
         // the sixth try from that address is refused before the token is even looked at, the right one too
         assert_eq!(redeem_as(&a, &token, "203.0.113.9").status, 429);
+        // guessing links doesn't use up sign-in's limits: that address can still try to sign in
+        assert!(lock(&a.limiter).check("203.0.113.9".parse().unwrap()).is_ok(), "a limiter of its own");
         // another address still works, and a correct token doesn't count as a failure
         assert_eq!(redeem_as(&a, &token, "203.0.113.10").status, 200);
         // a session isn't needed, but same-origin still is (CSRF on public POSTs)

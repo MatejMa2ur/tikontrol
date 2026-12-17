@@ -384,7 +384,11 @@
         {#if conf}
           <Qr text={conf} size={220} label="QR code of the WireGuard profile for {add.name}" />
           <button class="btn" onclick={download}><Icon name="download" size={14} /> Download {confName(add.name)}</button>
-          <span class="muted small">The private key exists only in this window. tikontrol never stores it; close the window and it is gone. Delete the downloaded file once it is imported: it holds the key.</span>
+          {#if inv.link}
+            <span class="muted small">The profile with its private key is now stored on the tikontrol server, encrypted, until the link is opened, revoked or expires; then it is erased. Whoever holds the link gets the key. Delete a downloaded file once it is imported: it holds the key.</span>
+          {:else}
+            <span class="muted small">The private key exists only in this window. tikontrol never stores it unless you create a one-time link below; close the window and it is gone. Delete the downloaded file once it is imported: it holds the key.</span>
+          {/if}
           {#if isBackend && add.sent}
             <div class="invite">
               <b class="small">Or send a one-time link</b>
@@ -393,7 +397,7 @@
                 <button class="btn small" onclick={copyInvite}>{inv.copied ? 'Copied' : 'Copy link'}</button>
                 <span class="muted small">Works once, until it expires. It opens once the device is kept on the router. Send it over a channel you trust: whoever opens it first gets the profile.</span>
               {:else}
-                <span class="muted small">tikontrol keeps this profile encrypted until the link is opened once, then deletes it.</span>
+                <span class="muted small">A link stores this profile, private key included, encrypted on the tikontrol server until it is opened once (then deleted), revoked or expired.</span>
                 <label class="small">Valid for <select bind:value={inv.hours} aria-label="Invite valid for"><option value={1}>1 hour</option><option value={24}>24 hours</option><option value={72}>3 days</option><option value={168}>7 days</option></select></label>
                 <button class="btn small" disabled={inv.busy} onclick={makeInvite}>Send a one-time link</button>
               {/if}

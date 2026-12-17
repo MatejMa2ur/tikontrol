@@ -136,6 +136,20 @@ pub(super) fn wan_name(s: &str) -> Result<String, String> {
 }
 
 /// The router's IPv4 addresses: (network, prefix length, interface), enabled ones only.
+/// Destinations that must never be marked out a WAN: private and CGNAT ranges, plus the networks of every address not
+/// on a WAN (a LAN with public addresses), unless a range already covers them.
+pub(super) fn local_nets(addrs: &[(Ipv4Addr, u8, String)], members: &[String]) -> Vec<String> {
+    let ranges: Vec<(Ipv4Addr, u8)> = LOCAL.iter().filter_map(|d| d.split_once('/')).filter_map(|(a, l)| Some((a.parse().ok()?, l.parse().ok()?))).collect();
+    let mut local: Vec<String> = LOCAL.iter().map(|d| d.to_string()).collect();
+    for (n, len, i) in addrs {
+        let d = format!("{n}/{len}");
+        if !members.contains(i) && !ranges.iter().any(|(rn, rl)| len >= rl && inside(*n, *rn, *rl)) && !local.contains(&d) {
+            local.push(d);
+        }
+    }
+    local
+}
+
 pub(super) fn addresses(r: &mut dyn Router) -> Result<Vec<(Ipv4Addr, u8, String)>, String> {
     Ok(r.run(&Cmd::new(&format!("{ADDRESS}/print")).proplist(&["address", "interface", "disabled"]))?
         .iter()
@@ -409,16 +423,7 @@ fn weights(wans: Vec<Wan>, r: &mut dyn Router) -> Result<Plan, String> {
             ops.push(Op::add(ROUTE, a));
         }
     }
-    // plus the networks of every address not on a WAN (a LAN with public addresses), unless a range above covers them
-    let ranges: Vec<(Ipv4Addr, u8)> = LOCAL.iter().filter_map(|d| d.split_once('/')).filter_map(|(a, l)| Some((a.parse().ok()?, l.parse().ok()?))).collect();
-    let mut local: Vec<String> = LOCAL.iter().map(|d| d.to_string()).collect();
-    for (n, len, i) in &addrs {
-        let d = format!("{n}/{len}");
-        if !members.contains(i) && !ranges.iter().any(|(rn, rl)| len >= rl && inside(*n, *rn, *rl)) && !local.contains(&d) {
-            local.push(d);
-        }
-    }
-    for d in local {
+    for d in local_nets(&addrs, &members) {
         ops.push(Op::add(ADDR_LIST, vec![("list", LOCAL_LIST.into()), ("address", d), tag()]));
     }
     // FastTracked packets skip mangle and would leave by the main table: keep marked connections out of FastTrack
