@@ -13,7 +13,7 @@ Clean-room: we copy the behaviour, never the assets.
 **Backing:** `ROS` = RouterOS API on the router · `CMR` = MikroTik CMR server · `tik` = our own logic/DB · `✗` = nothing can back it
 
 <!-- progress:start -->
-**Progress:** 137 ✅ · 165 🟨 · 0 🎨 · 25 ⬜ · 18 ➖ (345 items, 42% done) · 165 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
+**Progress:** 137 ✅ · 166 🟨 · 0 🎨 · 25 ⬜ · 18 ➖ (346 items, 42% done) · 166 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
 <!-- progress:end -->
 
 ---
@@ -139,6 +139,7 @@ Clean-room: we copy the behaviour, never the assets.
 | Per-port traffic / errors | ROS | 2 | ✅ |
 | PoE status / power cycle (status, auto/off/forced per port, 5 s power-cycle) 🔌 power-cycle a powered device too; a PoE-out board (hEX PoE, CRS…P): print/monitor field names, set-poe and its revert; a board without PoE only logs a `poe` error | ROS `/interface/ethernet/poe` (hw dependent) | 3 | 🟨 |
 | Port profile (VLAN access/trunk, native VLAN) | ROS bridge VLAN · CMR vlan | 3 | ✅ |
+| Port map in context (the router's ports drawn on Dashboard, Ports, Clients wired view, client and device drawers, neighbour panel, Networks → Ports by VLAN, Internet and Topology; coloured by link speed, native VLAN with tagged dots, or PoE; the page's port highlighted; a port detail panel with comment, speed, PoE, PVID/tagged, learned MACs, neighbour and traffic) 🔌 physical ports: speeds, PoE-out status and bridge VLANs with VLAN filtering on a real switch-chip router | tik `portmap.ts` · ROS ethernet monitor, bridge port/vlan/host, PoE | 2 | 🟨 |
 | Port disable / enable | ROS | 2 | ✅ |
 | Port mirroring | ROS switch mirror 🔌 a switch chip that supports mirroring | 4 | 🟨 |
 | Link aggregation | ROS bonding | 4 | ✅ |

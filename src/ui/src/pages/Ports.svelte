@@ -6,7 +6,7 @@
   import { displayName, prefs } from '../lib/live.svelte'
   import { review, type Intent } from '../lib/apply.svelte'
   import Icon from '../lib/Icon.svelte'
-  import DeviceFace from '../lib/DeviceFace.svelte'
+  import PortMap from '../lib/PortMap.svelte'
   import Ros from '../lib/Ros.svelte'
   import Modal from '../lib/ui/Modal.svelte'
   import Field from '../lib/ui/Field.svelte'
@@ -110,7 +110,7 @@
 
 <div class="grid">
   {#if !compact}
-    <section class="card face"><DeviceFace onselect={open} /></section>
+    <section class="card face"><PortMap choose selected={edit} onpick={open} /></section>
   {/if}
 
   <section class="card flush">

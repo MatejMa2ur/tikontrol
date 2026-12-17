@@ -1,7 +1,8 @@
 <script lang="ts">
   import { keep, kept } from '../lib/keep'
   import { untrack, onMount } from 'svelte'
-  import { subtitle, signalQuality, bps, bytes, dur, events, clients, isBackend, whyBand, raw, type Client } from '../lib/data'
+  import { subtitle, signalQuality, bps, bytes, dur, events, clients, isBackend, whyBand, raw, ports, type Client } from '../lib/data'
+  import PortMap from '../lib/PortMap.svelte'
   import type { Intent } from '../lib/apply.svelte'
   import { api, session } from '../lib/backend'
   import { live, prefs, prefsSave, displayName, iconOf, tagsOf, sharedSize, PREFS_MAX } from '../lib/live.svelte'
@@ -285,6 +286,9 @@
     </div>
     {#if ping.text}<p class="small" class:state={!ping.ok} role="status">{ping.text}</p>{/if}
     {#if blocked || paused}<p class="small state" role="status"><Icon name="alert" size={13} /> {blocked ? 'Blocked: this device has no network access through the router.' : 'Paused: this device\'s internet is paused.'}</p>{/if}
+    {#if c.wired && c.port && ports.some((p) => p.name === c.port)}
+      <div class="pmap"><PortMap mini highlight={[c.port]} caption="This client's port" /></div>
+    {/if}
     <dl>
       <dt>Experience</dt><dd><span class="pill {sq.level}">{sq.label}</span>{#if c.signal}<span class="mono muted"> {c.signal} dBm</span>{/if}</dd>
       <dt>Connection</dt><dd>{c.wired ? `Wired · ${c.port ?? 'unknown port'}` : `${c.ssid} · ${c.band} · ${c.port}`}</dd>
@@ -434,6 +438,7 @@
 </aside>
 
 <style>
+  .pmap { margin: 10px 0; }
   .lg { width: 44px; height: 44px; border-radius: 12px; }
   .title { background: none; border: 0; padding: 0; font-size: 17px; font-weight: 650; cursor: text; display: inline-flex; gap: 6px; align-items: center; }
   .title :global(svg) { color: var(--muted); }

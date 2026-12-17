@@ -3,11 +3,12 @@
   // only the router it is connected to, so there are no actions here, just a link to the device's own WebFig.
   // Every field comes from that device: shown as plain text only, never put into a command.
   import { onMount } from 'svelte'
-  import { router, clients, neighbors, parseUptime, dur, isBackend } from '../lib/data'
+  import { router, clients, neighbors, parseUptime, dur, isBackend, ports } from '../lib/data'
   import { displayName } from '../lib/live.svelte'
   import { api, switchSite, type Site } from '../lib/backend'
   import { groupByNeighbor, webfigUrl, type NeighborRow } from '../lib/topology'
   import Icon from '../lib/Icon.svelte'
+  import PortMap from '../lib/PortMap.svelte'
 
   let { neighbor: n, onclose: close }: { neighbor: NeighborRow; onclose: () => void } = $props()
 
@@ -50,6 +51,9 @@
     <p class="note small"><Icon name="alert" size={14} /> <span>tikontrol manages <b>{router.identity}</b> only. This device is shown from what it announces over neighbour discovery (MNDP/LLDP); change it in its own WebFig or WinBox.</span></p>
   {/if}
 
+  {#if ports.some((p) => p.name === port)}
+    <div class="pmap"><PortMap mini highlight={[port]} caption="Port it is connected to" /></div>
+  {/if}
   <dl>
     <dt>Name</dt><dd>{n.identity || '—'}</dd>
     <dt>Model</dt><dd>{n.board || '—'}{#if n.platform}<span class="muted">{` · ${n.platform}`}</span>{/if}</dd>
@@ -79,6 +83,7 @@
 </aside>
 
 <style>
+  .pmap { margin: 4px 0 12px; }
   .small { font-size: 12px; }
   .lg { width: 44px; height: 44px; }
   .title { font-size: 17px; }

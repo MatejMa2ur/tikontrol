@@ -5,6 +5,7 @@
   import { review } from '../../lib/apply.svelte'
   import { isp } from '../../lib/live.svelte'
   import Icon from '../../lib/Icon.svelte'
+  import PortMap from '../../lib/PortMap.svelte'
   import Section from '../../lib/ui/Section.svelte'
   import Field from '../../lib/ui/Field.svelte'
   import Toggle from '../../lib/ui/Toggle.svelte'
@@ -89,6 +90,7 @@
     <span class="muted">Public IP</span><span class="mono">{internet.publicIp ?? '—'}</span>
     <span class="muted">Now</span><span><span class="down">↓ {bps(internet.rx)}</span> <span class="up">↑ {bps(internet.tx)}</span></span>
   </div>
+  <div class="pmap"><PortMap mini highlight={ports.filter((p) => p.wan).map((p) => p.name)} caption="Internet (WAN) port" /></div>
   {#if internet.doubleNat}<div class="warnbox small"><Icon name="alert" size={14} /> Double NAT: the upstream device at {internet.gateway} also does NAT. Put it in bridge mode for working port forwards.</div>{/if}
   <Field label="VLAN tag" help="Some ISPs need a tagged WAN. Add the VLAN first, then set the connection type on it.">
     <input type="number" min="1" max="4094" bind:value={wan.vlan} placeholder="none" />
@@ -290,6 +292,7 @@
 </Section>
 
 <style>
+  .pmap { margin: 10px 0 12px; max-width: 520px; }
   .kv { display: grid; grid-template-columns: 110px 1fr 110px 1fr; gap: 6px 12px; margin-bottom: 12px; }
   @media (max-width: 760px) { .kv { grid-template-columns: 90px 1fr; } }
   .warnbox { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--warn) 14%, transparent); color: var(--warn); margin: 8px 0; }

@@ -5,6 +5,7 @@
   import { cleanRules, parseTagged, ruleProblem, MAX_RULES, MAX_TAGGED } from '../../lib/provision'
   import { review, type Intent } from '../../lib/apply.svelte'
   import Icon from '../../lib/Icon.svelte'
+  import PortMap from '../../lib/PortMap.svelte'
   import Section from '../../lib/ui/Section.svelte'
   import Field from '../../lib/ui/Field.svelte'
   import Toggle from '../../lib/ui/Toggle.svelte'
@@ -269,6 +270,12 @@
       <button class="btn small" aria-label="Remove network {nm}" onclick={() => review(`Remove network ${nm}`, [`/interface/bridge/vlan/remove [find comment="tik:net:${nm}"]`], { kind: 'remove-network', name: nm })}>Remove</button></div>{/each}
   {/if}
 </Section>
+
+{#if bports.length}
+  <Section title="Ports by VLAN" desc="Each port's colour is its native VLAN (PVID); dots under a port are the VLANs it carries tagged. Pick a port for details; change it under Ports." ros="/interface/bridge/port/print proplist=interface,pvid,frame-types; /interface/bridge/vlan/print">
+    <PortMap colour="vlan" choose />
+  </Section>
+{/if}
 
 <Section title="Network-wide options" ros="/ip/dns/print; /interface/bridge/print; /ipv6/settings/print; /ipv6/pool/print">
   <Field label="DNS servers"><span class="mono small">{(dns.servers ?? []).join(', ')}</span></Field>
