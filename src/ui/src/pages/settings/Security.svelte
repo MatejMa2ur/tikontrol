@@ -86,7 +86,7 @@
   const safeNow = ytNow()
   let safe = $state(safeNow)
   // on, or partly on: any part left (NAT, filter rules or the resolver list) shows On, so it can be turned off
-  const guardOn = [...(raw.nat ?? []), ...rules, ...lists].some((r: any) => r.comment === 'tik:dnsguard')
+  const guardOn = [...(raw.nat ?? []), ...rules, ...lists, ...(raw.dnsStatic ?? [])].some((r: any) => r.comment === 'tik:dnsguard')
   const remoteDns = raw.dnsCfg?.['allow-remote-requests'] === true || raw.dnsCfg?.['allow-remote-requests'] === 'true'
   const applySafe = () => safe === 'none'
     ? review('SafeSearch off', ['/ip/dns/static/remove [find comment="tik:safesearch"]'], { kind: 'remove-safe-search' })
@@ -274,7 +274,7 @@
     </select>
     <button class="btn primary" disabled={safe === safeNow} onclick={applySafe}>Review & apply</button>
   </Field>
-  <Field label="Stop DNS bypass" help={remoteDns || guardOn ? 'Answers DNS sent to other servers from the router, and blocks DNS over TLS and well-known DNS-over-HTTPS servers (IPv4 only). A DNS server on your LAN that the router uses, and resolvers DHCP hands out, keep working. Without it, SafeSearch and content filters are easy to skip.' : 'Needs the router to answer DNS for devices (Allow remote requests in DNS settings).'}>
+  <Field label="Stop DNS bypass" help={remoteDns || guardOn ? 'Answers DNS sent to other servers from the router, and blocks DNS over TLS and well-known DNS-over-HTTPS servers (IPv4 only). DNS servers on your LAN and resolvers DHCP hands out keep working (as they are when you turn it on). Without it, SafeSearch and content filters are easy to skip.' : 'Needs the router to answer DNS for devices (Allow remote requests in DNS settings).'}>
     <span class="pill" class:ok={guardOn}>{guardOn ? 'On' : 'Off'}</span>
     <button class="btn small" disabled={!guardOn && !remoteDns} onclick={toggleGuard}>{guardOn ? 'Turn off' : 'Turn on'}</button>
   </Field>

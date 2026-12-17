@@ -620,7 +620,7 @@ fn build(i: &S, r: &mut dyn Router) -> Result<Plan, String> {
         }
         ForceLocalDns {} => {
             let on = |r: &mut dyn Router, path| -> Result<bool, String> { Ok(print(r, path, &["comment"], Some(("comment", GUARD)))?.iter().any(|x| x.get("comment").is_some_and(|v| v == GUARD))) };
-            if on(r, NAT)? || on(r, FILTER)? || on(r, ALIST)? {
+            if on(r, NAT)? || on(r, FILTER)? || on(r, ALIST)? || on(r, STATIC)? {
                 return Err("Stop DNS bypass is already on (or partly: turn it off first)".into());
             }
             if print(r, "/interface/list", &["name"], Some(("name", "LAN")))?.iter().all(|x| x.get("name").is_none_or(|n| n != "LAN")) {
@@ -639,21 +639,35 @@ fn build(i: &S, r: &mut dyn Router) -> Result<Plan, String> {
                 .flat_map(|v| v.split(',').map(str::trim).filter_map(|a| a.parse::<std::net::Ipv4Addr>().ok()).collect::<Vec<_>>())
                 .filter(|a| a.is_private())
                 .collect();
-            let exempt: Vec<String> = upstream.iter().map(ToString::to_string).fold(vec![], |mut v, a| { if !v.contains(&a) { v.push(a) } v });
+            let mut exempt: Vec<String> = upstream.iter().map(ToString::to_string).fold(vec![], |mut v, a| { if !v.contains(&a) { v.push(a) } v });
             // resolvers DHCP hands out on purpose (a family-safe resolver per network): left alone
             let router_ips: Vec<String> = print(r, "/ip/address", &["address"], None)?.iter().filter_map(|x| x.get("address").and_then(|a| a.split('/').next()).map(String::from)).collect();
             let mut allowed: Vec<String> = vec![];
             for n in print(r, "/ip/dhcp-server/network", &["dns-server"], None)? {
                 for d in n.get("dns-server").map(|v| v.split(',').map(str::trim).map(String::from).collect::<Vec<_>>()).unwrap_or_default() {
-                    if d.parse::<std::net::Ipv4Addr>().is_ok() && !router_ips.contains(&d) && !exempt.contains(&d) && !allowed.contains(&d) {
-                        allowed.push(d);
+                    let Ok(a) = d.parse::<std::net::Ipv4Addr>() else { continue };
+                    if router_ips.contains(&d) || allowed.contains(&d) {
+                        continue;
                     }
+                    // a Pi-hole or AdGuard Home on the LAN asks its own servers (root servers, DoT, DoH): let it
+                    if a.is_private() && !exempt.contains(&d) {
+                        exempt.push(d.clone());
+                    }
+                    allowed.push(d);
                 }
             }
             // a port forward or redirect for DNS made elsewhere would be overridden by ours
-            let other53 = print(r, NAT, &["chain", "dst-port", "comment"], Some(("chain", "dstnat")))?
+            // (enabled rules that can see LAN traffic: no in-interface, or the LAN list; ranges like 1-1000 count)
+            let has53 = |p: &str| p.split(',').any(|q| match q.trim().split_once('-') {
+                Some((a, b)) => a.trim().parse::<u16>().is_ok_and(|a| a <= 53) && b.trim().parse::<u16>().is_ok_and(|b| 53 <= b),
+                None => q.trim() == "53",
+            });
+            let other53 = print(r, NAT, &["chain", "dst-port", "in-interface", "in-interface-list", "disabled", "comment"], Some(("chain", "dstnat")))?
                 .iter()
-                .any(|x| x.get("chain").is_some_and(|c| c == "dstnat") && x.get("dst-port").is_some_and(|p| p.split(',').any(|q| q.trim() == "53")) && x.get("comment").is_none_or(|c| !c.starts_with("tik:dnsguard")));
+                .any(|x| {
+                    let get = |k: &str| x.get(k).map(String::as_str).unwrap_or("");
+                    get("chain") == "dstnat" && has53(get("dst-port")) && !matches!(get("disabled"), "true" | "yes") && get("in-interface").is_empty() && matches!(get("in-interface-list"), "" | "LAN") && !get("comment").starts_with("tik:dnsguard")
+                });
             if other53 {
                 return Err("the router already has a destination NAT rule for DNS (port 53): Stop DNS bypass would override it, so it is not turned on".into());
             }
@@ -697,14 +711,16 @@ fn build(i: &S, r: &mut dyn Router) -> Result<Plan, String> {
             let mut p = plan("Stop DNS bypass".into(), Risk::Medium, ops, undo);
             p.warnings.push("Devices on the LAN list can only use the router for DNS: questions sent to any other DNS server are answered by the router instead, and DNS over TLS and well-known DNS-over-HTTPS servers are blocked.".into());
             if !exempt.is_empty() {
-                p.warnings.push(format!("The router asks {} for DNS, so that device may still ask its own servers.", exempt.join(", ")));
+                p.warnings.push(format!("{} on your LAN answer DNS, so they may still ask their own servers.", exempt.join(", ")));
             }
+            p.warnings.push("Which DNS servers are left alone is decided now: if you later change the router's DNS servers or what DHCP hands out, turn this off and on again. A LAN DNS server outside the private ranges (e.g. 100.64.0.0/10) is not recognised.".into());
             if !allowed.is_empty() {
                 p.warnings.push(format!("DHCP hands out {} as DNS server, so devices may still use {}.", allowed.join(", "), if allowed.len() == 1 { "it" } else { "them" }));
             }
             // networks with a router address that aren't on the LAN list are not guarded
             let members: Vec<String> = print(r, "/interface/list/member", &["list", "interface"], None)?.iter().filter(|m| m.get("list").is_some_and(|l| l == "LAN" || l == "WAN")).filter_map(|m| m.get("interface").cloned()).collect();
-            let mut outside: Vec<String> = print(r, "/ip/address", &["interface"], None)?.iter().filter_map(|x| x.get("interface").cloned()).filter(|i| !members.contains(i)).collect();
+            let static_addr = |x: &crate::ros::conn::Row| !["dynamic", "disabled"].iter().any(|k| x.get(*k).is_some_and(|v| v == "true" || v == "yes"));
+            let mut outside: Vec<String> = print(r, "/ip/address", &["interface", "dynamic", "disabled"], None)?.iter().filter(|x| static_addr(x)).filter_map(|x| x.get("interface").cloned()).filter(|i| !members.contains(i)).collect();
             outside.sort();
             outside.dedup();
             if !outside.is_empty() {
@@ -1072,6 +1088,13 @@ mod tests {
         assert!(!cli.contains(&"/ip/firewall/address-list/add list=tik-doh address=1.1.1.3 comment=tik:dnsguard".to_string()));
         assert!(cli.iter().filter(|c| c.contains("/nat/add") || c.contains("dst-port=853")).all(|c| c.contains(r#"dst-address-list="!tik-dns-allowed""#)), "{cli:?}");
         assert!(p.warnings.iter().any(|w| w.contains("1.1.1.3")));
+        // a Pi-hole handed out by DHCP (the router doesn't ask it): exempt as a source too
+        let mut f = guard_ready();
+        f.answers.insert("/ip/dhcp-server/network/print".into(), Ok(vec![row(&[("dns-server", "192.168.88.5")])]));
+        let cli = go(json!({"kind":"force-local-dns"}), &mut f).unwrap().cli();
+        assert!(cli.contains(&"/ip/firewall/address-list/add list=tik-dns-exempt address=192.168.88.5 comment=tik:dnsguard".to_string()));
+        assert!(cli.contains(&"/ip/firewall/address-list/add list=tik-dns-allowed address=192.168.88.5 comment=tik:dnsguard".to_string()));
+        assert!(cli.iter().filter(|c| c.contains("/nat/add") || c.contains("/filter/add")).all(|c| c.contains(r#"src-address-list="!tik-dns-exempt""#)), "{cli:?}");
         // an interface with an address outside LAN and WAN is named
         let mut f = guard_ready();
         f.answers.insert("/ip/address/print".into(), Ok(vec![row(&[("address", "10.0.30.1/24"), ("interface", "vlan30")])]));
@@ -1088,7 +1111,16 @@ mod tests {
             f.answers.insert("/ip/dns/print".into(), Ok(off));
             assert!(go(json!({"kind":"force-local-dns"}), &mut f).unwrap_err().contains("allow-remote-requests"));
         }
-        // a DNS port forward made elsewhere would be overridden
+        // a DNS port forward made elsewhere would be overridden (also inside a range); a disabled one or a WAN-only one is not
+        for (port, extra, refused) in [("1-1000", None, true), ("53", Some(("disabled", "true")), false), ("53", Some(("in-interface-list", "WAN")), false)] {
+            let mut f = guard_ready();
+            let mut r0 = row(&[(".id", "*3"), ("chain", "dstnat"), ("dst-port", port)]);
+            if let Some((k, v)) = extra {
+                r0.insert(k.into(), v.into());
+            }
+            f.answers.insert("/ip/firewall/nat/print".into(), Ok(vec![r0]));
+            assert_eq!(go(json!({"kind":"force-local-dns"}), &mut f).is_err(), refused, "{port} {extra:?}");
+        }
         let mut f = guard_ready();
         f.answers.insert("/ip/firewall/nat/print".into(), Ok(vec![row(&[(".id", "*3"), ("chain", "dstnat"), ("dst-port", "53"), ("comment", "to pihole")])]));
         assert!(go(json!({"kind":"force-local-dns"}), &mut f).unwrap_err().contains("port 53"));
