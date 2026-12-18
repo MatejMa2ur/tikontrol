@@ -118,10 +118,10 @@
 </script>
 
 <!-- capped at 2.4 px per unit, so a one-port AP isn't drawn as large as a 48-port switch -->
-<!-- an interactive drawing keeps ≥ 1.1 px per unit (port targets ≥ 24 px) and scrolls sideways on dense units;
-     PortMap's text strip below lists the same ports -->
-<div class="scroll" class:fit={!interactive}>
-<svg class="face" class:dark viewBox="0 0 {W} {H}" style="max-width: {Math.round(W * 2.4)}px{interactive ? `; min-width: ${Math.round(W * 1.1)}px` : ''}" role={interactive ? 'group' : 'img'}
+<!-- always scaled to fit its container, never scrolled sideways; on dense units the ports get small, so PortMap's
+     strip below offers the same ports as full-size buttons (WCAG 2.2 target size: an equivalent control) -->
+<div class="scroll">
+<svg class="face" class:dark viewBox="0 0 {W} {H}" style="max-width: {Math.round(W * 2.4)}px" role={interactive ? 'group' : 'img'}
   aria-label={label ?? `${(own ? hw.board : undefined) ?? f.name ?? model ?? 'Router'}, port side${f.known ? '' : ' (generic drawing)'}`}>
   <!-- snippets are declared inside <svg> so their elements get the SVG namespace -->
   {#snippet rj45(px: number, t: number, flip: boolean, st: PortState | undefined)}
@@ -214,8 +214,7 @@
 </div>
 
 <style>
-  .scroll { overflow-x: auto; max-width: 100%; }
-  .scroll.fit { overflow: visible; }
+  .scroll { max-width: 100%; min-width: 0; }
   .face { width: 100%; height: auto; display: block; }
   text { font: 500 6.5px system-ui, sans-serif; text-anchor: middle; }
   /* on a black or PCB-green case, outline the dark sockets so they stay visible */

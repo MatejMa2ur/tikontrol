@@ -74,16 +74,21 @@
   const poeText = (p: PortInfo) => p.poe ? `${(p.poe.status ?? p.poe.mode).replace(/-/g, ' ')}${poeOn(p) && p.poe.watts != null ? ` · ${p.poe.watts} W` : ''}` : ''
 </script>
 
-<!-- the strip is text, not controls: the drawing above is the one keyboard path to each port -->
+<!-- the drawing always fits its box, so on dense units its ports get small: each strip item is also a full-size
+     button for the same port (the equivalent control for WCAG 2.2 target size). In `still` mode it is text only. -->
 {#snippet port(p: PortInfo)}
   {@const hi = lit.has(p.name)}
   {@const c = colourOf(p, by)}
   <li class="port" class:hi class:sel={current === p.name} class:sfp={p.sfp}>
-    <span class="sw {p.state}" class:none={c === 'none'} style="--c:{c === 'none' ? 'transparent' : c}"></span>
-    {#if !still}
-      <span class="n">{p.label}</span>
-      <span class="s">{badge(p, by)}</span>
-      {#if p.bond && !mini}<span class="s">Bond {p.bond}</span>{/if}
+    {#if still}
+      <span class="sw {p.state}" class:none={c === 'none'} style="--c:{c === 'none' ? 'transparent' : c}"></span>
+    {:else}
+      <button class="pick" aria-pressed={current === p.name} aria-label="Port {p.label}, {badge(p, by)}" onclick={() => pick(p.defaultName)}>
+        <span class="sw {p.state}" class:none={c === 'none'} style="--c:{c === 'none' ? 'transparent' : c}"></span>
+        <span class="n">{p.label}</span>
+        <span class="s">{badge(p, by)}</span>
+        {#if p.bond && !mini}<span class="s">Bond {p.bond}</span>{/if}
+      </button>
     {/if}
   </li>
 {/snippet}
@@ -161,7 +166,7 @@
 
 <style>
   .pm { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
-  .face { max-width: 100%; } /* DeviceFace caps small units itself and scrolls dense ones */
+  .face { max-width: 100%; min-width: 0; } /* DeviceFace caps small units itself and scales dense ones to fit */
   .mini .face { max-width: 360px; }
   .seg { display: inline-flex; justify-self: start; border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; }
   .seg button { padding: 3px 10px; background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 12px; }
@@ -173,6 +178,10 @@
   .mini .strip { gap: 4px; }
   .port { display: grid; justify-items: center; gap: 2px; min-width: 34px; padding: 4px 3px; border-radius: 8px; border: 1px solid transparent; color: var(--text); }
   .still .port { min-width: 0; padding: 1px; }
+  .port:has(.pick) { padding: 0; }
+  .pick { display: grid; justify-items: center; gap: 2px; min-width: 34px; min-height: 24px; padding: 4px 3px; background: none; border: 0; border-radius: 8px; color: inherit; font: inherit; cursor: pointer; }
+  .pick:hover { background: var(--panel2); }
+  .pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .port.sel { border-color: var(--accent); background: var(--panel2); }
   .sw { width: 24px; height: 18px; border-radius: 3px 3px 6px 6px; background: var(--c); border: 1px solid var(--muted); }
   .sfp .sw { width: 28px; height: 12px; border-radius: 2px; }
