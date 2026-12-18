@@ -788,7 +788,7 @@ fn has_secret_field(v: &Value) -> bool {
 /// proposing its controller's own WireGuard key, and a busy admin might apply it. Domain routes reroute traffic (over a WAN
 /// or a VPN of the assistant's choosing, or back off the VPN when removed); OpenVPN site certificates and their key files
 /// are key material. These are made in the web UI only.
-const ACCESS_KINDS: &[&str] = &["wifi-ap-lock", "wifi-enterprise", "remove-wifi-enterprise", "wireguard-peer", "wireguard-server", "wireguard-peer-enabled", "vpn-server", "vpn-user", "site-to-site", "back-to-home", "port-forward", "one-to-one-nat", "set-service", "set-upnp", "dhcp-relay", "igmp-proxy", "walled-garden", "wan-failover", "wan-balance", "wan-weights", "domain-route", "remove-domain-route", "ovpn-site", "ovpn-client", "ovpn-client-certificate", "remove-ovpn-site-key", "wifi-mesh-uplink"];
+const ACCESS_KINDS: &[&str] = &["wifi-ap-lock", "wifi-enterprise", "remove-wifi-enterprise", "wireguard-peer", "wireguard-server", "wireguard-peer-enabled", "vpn-server", "vpn-user", "site-to-site", "back-to-home", "port-forward", "one-to-one-nat", "set-service", "set-upnp", "dhcp-relay", "igmp-proxy", "walled-garden", "wan-failover", "wan-balance", "wan-weights", "domain-route", "remove-domain-route", "ovpn-site", "ovpn-client", "ovpn-client-certificate", "remove-ovpn-site-key", "wifi-mesh-uplink", "remove-wifi-mesh-uplink"];
 
 /// Whether the intent, or any intent inside a batch, grants access (or takes DNS protection away).
 fn grants_access(v: &Value) -> bool {
@@ -1136,7 +1136,8 @@ mod tests {
         assert!(grants_access(&json!({ "kind": "batch", "title": "t", "intents": [{ "kind": "wifi-mesh-uplink" }] })));
         assert!(grants_access(&json!({ "kind": "wifi-tuning", "interfaces": ["wlan1"], "wps": true })));
         assert!(!grants_access(&json!({ "kind": "wifi-tuning", "interfaces": ["wlan1"], "wps": false })));
-        assert!(!grants_access(&json!({ "kind": "remove-wifi-mesh-uplink" })));
+        // removing it is one-shot and cuts off the access points behind it: web UI only too
+        assert!(grants_access(&json!({ "kind": "remove-wifi-mesh-uplink" })));
         assert!(grants_access(&json!({ "kind": "batch", "title": "t", "intents": [{ "kind": "remove-safe-search" }] })));
         assert!(grants_access(&json!({ "kind": "vpn-kill-switch", "name": "vpn1", "enabled": false })));
         assert!(grants_access(&json!({ "kind": "domain-route", "name": "s", "domains": ["example.com"], "via": "wan", "interface": "ether2", "gateway": "203.0.113.1" })));

@@ -1,3 +1,10 @@
+<script module lang="ts">
+  // The uplink script (with its passphrase) of the last reviewed wireless uplink: the page re-mounts after an apply,
+  // so it lives here and stays visible until the user leaves Settings → WiFi. Never stored anywhere else.
+  export const meshKept = $state({ script: '' })
+  if (typeof window !== 'undefined') addEventListener('hashchange', () => { if (!location.hash.startsWith('#/settings/wifi')) meshKept.script = '' })
+</script>
+
 <script lang="ts">
   import { ssids, radios, raw, clients, hw, router } from '../../lib/data'
   import { displayName } from '../../lib/live.svelte'
@@ -12,7 +19,7 @@
   import { nightOptimise, validTime, tuningOf, tuningIntent, tuningValid, validRekey, MIN_RATES, sigRangeOf, sigRangeIntent, SIG_MIN, SIG_MAX, type Tuning } from '../../lib/wifiplus'
   import { wifiDoctor } from '../../lib/wifidoctor'
   import { eapIfaces, enterpriseIntent, enterpriseProblem, radiusForWifi, type Enterprise } from '../../lib/wifiwatch'
-  import { generatePassphrase, linkQuality, meshUplink, remoteScript, uplinkCmds, validRemoteName, validUplinkSsid, MESH_TAG } from '../../lib/meshlink'
+  import { apRows, apSsids, generatePassphrase, linkQuality, meshUplink, remoteScript, uplinkCmds, validRemoteName, validUplinkSsid, MESH_TAG } from '../../lib/meshlink'
 
   const legacy = hw.wifiPackage !== 'wifi'
   // WiFi Doctor (lib/wifidoctor.ts): config mistakes with a Safe-apply fix where one exists
@@ -22,7 +29,9 @@
   const NEW_PKG = `Needs the new wifi package (hAP ax/be). Not available on ${router.board ?? 'this router'}`
 
   // real rows: the snapshot's wifi interfaces (normalizeWifi: auth, master band), bridge ports, VLANs, schedules
-  const W: any[] = raw.wifi ?? []
+  // the wireless uplink (tik:mesh) is managed only in its own section: never offered as an ordinary SSID
+  const ALL: any[] = raw.wifi ?? []
+  const W: any[] = apRows(ALL)
   const pvidOf = (ifn: string) => +((raw.bridgePorts ?? []).find((p: any) => p.interface === ifn)?.pvid ?? 1)
   const networks: { id: number; name: string }[] = [{ id: 1, name: 'Default' }, ...(raw.vlans ?? []).map((v: any) => ({ id: +v['vlan-id'], name: String(v.comment ?? '').startsWith('tik:net:') ? v.comment.slice(8) : v.name }))]
   const netName = (id: number) => networks.find((n) => n.id === id)?.name ?? `VLAN ${id}`
@@ -30,7 +39,7 @@
   const mbit = (n: unknown) => (+(n ?? 0) ? `${+(+n! / 1e6).toFixed(1)}M` : '0')
   const sched = (ifn: string, on: boolean) => String((raw.scheduler ?? []).find((x: any) => x.name === `tik-wifi-${on ? 'on' : 'off'}-${ifn}`)?.['start-time'] ?? '').slice(0, 5)
   // physical radios (virtual APs ride on their master); one checkbox per band
-  const phys = radios.filter((r) => !W.find((w) => w.name === r.name)?.['master-interface'])
+  const phys = radios.filter((r) => !ALL.find((w) => w.name === r.name)?.['master-interface'])
 
   type Ssid = { name: string; password: string; security: string; bands: string[]; ifaces: string[]; network: number; hidden: boolean; isolation: boolean; guest: boolean; schedule: boolean; from: string; to: string; limit: string; ft: boolean; steer: boolean; passpoint: boolean }
   const fromRouter = (s: (typeof ssids)[number]): Ssid => {
@@ -41,7 +50,7 @@
   // CMR networks select APs by label (src/server/src/cmr.rs resolves the selector)
   $effect(() => { loadCmr() })
   const cmrAps = (ssid: string) => cmr.data?.wifi?.find((w) => w.ssid === ssid)
-  let list = $state(ssids.map(fromRouter))
+  let list = $state(apSsids(ssids, ALL).map(fromRouter))
   let edit = $state<Ssid | null>(null)
   let editIdx = $state(-1)
   let qr = $state<Ssid | null>(null)
@@ -190,7 +199,7 @@
   // browser, sent to the router once and shown only in the script for the other AP; tikontrol never reads it back.
   const uplink = meshUplink(raw)
   const meshRadios = phys.filter((r) => !String(W.find((w) => w.name === r.name)?.mode ?? '').includes('station') && W.find((w) => w.name === r.name)?.comment !== 'tik:wifiwan')
-  let mesh = $state({ radio: meshRadios.find((r) => r.band.startsWith('5'))?.name ?? meshRadios[0]?.name ?? '', ssid: 'tik-uplink', pass: generatePassphrase(), pkg: pkg as 'wireless' | 'wifi', remoteRadio: legacy ? 'wlan1' : 'wifi1', remoteBridge: 'bridge', copied: false })
+  let mesh = $state({ radio: meshRadios.find((r) => r.band.startsWith('5'))?.name ?? meshRadios[0]?.name ?? '', ssid: 'tik-uplink', pass: generatePassphrase(), pkg: pkg as 'wireless' | 'wifi', remoteRadio: legacy ? 'wlan1' : 'wifi1', remoteBridge: 'bridge', copied: false, saved: false })
   const meshBridge = $derived(String((raw.bridgePorts ?? []).find((p: any) => p.interface === mesh.radio)?.bridge ?? '') || undefined)
   const meshScript = $derived(remoteScript(mesh.ssid, mesh.pass, { pkg: mesh.pkg, radio: mesh.remoteRadio, bridge: mesh.remoteBridge }))
   async function copyMesh() {
@@ -198,6 +207,7 @@
   }
   function reviewMesh() {
     const i: Intent = { kind: 'wifi-mesh-uplink', radio: mesh.radio, ssid: mesh.ssid, passphrase: mesh.pass }
+    meshKept.script = meshScript ?? ''
     review(`Wireless uplink ${mesh.ssid} on ${mesh.radio}`, uplinkCmds(pkg, mesh.radio, mesh.ssid, meshBridge), i)
   }
   function reviewMeshRemove() {
@@ -259,7 +269,12 @@
 
 <Section title="Wireless uplink to another access point" desc="Connect a second MikroTik access point over Wi-Fi instead of a cable: this router gets a hidden uplink network in its LAN, and the other access point joins it as a station-bridge. tikontrol only changes this router: you run the script on the other one." ros={legacy ? '/interface/wireless/print proplist=name,ssid,master-interface,comment; /interface/wireless/registration-table/print proplist=interface,mac-address,signal-strength,tx-rate,uptime' : '/interface/wifi/print proplist=name,configuration.ssid,master-interface,comment; /interface/wifi/registration-table/print proplist=interface,mac-address,signal,tx-rate,uptime'}>
   {#if uplink}
-    <p class="small">Uplink network <b>{uplink.ssid}</b> (hidden) on <b>{uplink.radio}</b>, interface {uplink.iface}.</p>
+    <p class="small">Uplink (hidden, for access points): <b>{uplink.ssid}</b> on <b>{uplink.radio}</b>, interface {uplink.iface}.</p>
+    {#if meshKept.script}
+      <label class="small" for="mesh-kept"><b>Script for the other access point</b> (not for this router). Copy it now: it disappears when you leave this page, and tikontrol can't show the passphrase again.</label>
+      <textarea id="mesh-kept" class="mono script" readonly rows="9" value={meshKept.script}></textarea>
+      <div class="row"><button class="btn small" onclick={async () => { try { await navigator.clipboard.writeText(meshKept.script); mesh.copied = true } catch { mesh.copied = false } }}>Copy script</button><span class="muted small" role="status" aria-live="polite">{mesh.copied ? 'Copied' : ''}</span></div>
+    {/if}
     {#if uplink.peers.length}
       <table>
         <caption class="muted small">Access points connected now</caption>
@@ -283,13 +298,13 @@
     </Field>
     <Field label="Passphrase" help="Generated in this browser (24 random characters). Sent to the router once; tikontrol never reads it back">
       <span class="muted small">In the script below</span>
-      <button class="btn small" onclick={() => { mesh.pass = generatePassphrase(); mesh.copied = false }}>New passphrase</button>
+      <button class="btn small" onclick={() => { mesh.pass = generatePassphrase(); mesh.copied = false; mesh.saved = false }}>New passphrase</button>
     </Field>
     <h4 class="sub">The other access point</h4>
     <Field label="Its Wi-Fi package" help={mesh.pkg !== pkg ? 'Station-bridge needs the same package on both: this router uses ' + pkg : 'MikroTik station-bridge works only between MikroTik devices'}>
       <select bind:value={mesh.pkg} aria-label="Wi-Fi package of the other access point"><option value="wireless">wireless (older models)</option><option value="wifi">wifi (hAP ax and newer)</option></select>
     </Field>
-    <Field label="Its radio and bridge" help="Names on the other access point, e.g. wlan1 or wifi1, and bridge">
+    <Field label="Its radio and bridge" help="Names on the other access point, e.g. wlan1 or wifi1, and bridge. Its radio must be on the same band as the radio above. If it has only one radio, that radio stops serving its own clients">
       <input type="text" bind:value={mesh.remoteRadio} maxlength="32" aria-label="Radio name on the other access point" spellcheck="false" aria-invalid={!validRemoteName(mesh.remoteRadio)} />
       <input type="text" bind:value={mesh.remoteBridge} maxlength="32" aria-label="Bridge name on the other access point" spellcheck="false" aria-invalid={!validRemoteName(mesh.remoteBridge)} />
     </Field>
@@ -298,7 +313,9 @@
       <textarea id="mesh-script" class="mono script" readonly rows="9" value={meshScript}></textarea>
       <div class="row"><button class="btn small" onclick={copyMesh}>Copy script</button><span class="muted small" role="status" aria-live="polite">{mesh.copied ? 'Copied' : ''}</span></div>
     {:else}<p class="err small" role="alert">Fix the names above to see the script.</p>{/if}
-    <div class="r"><button class="btn" disabled={!meshScript || !mesh.radio} onclick={reviewMesh}>Review uplink on this router…</button></div>
+    <label class="chk"><input type="checkbox" bind:checked={mesh.saved} /> I saved the script (it holds the only copy of the passphrase)</label>
+    <div class="r"><button class="btn" disabled={!meshScript || !mesh.radio || !(mesh.copied || mesh.saved)} aria-describedby="mesh-why" onclick={reviewMesh}>Review uplink on this router…</button>
+      {#if meshScript && !(mesh.copied || mesh.saved)}<div id="mesh-why" class="muted small">Copy the script or tick "I saved the script" first.</div>{/if}</div>
   {:else}<Field label="Wireless uplink" na="This router has no radio that can serve an uplink"><span></span></Field>{/if}
 </Section>
 

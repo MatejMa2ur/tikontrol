@@ -11,6 +11,13 @@ export const MESH_IFACE = 'tik-mesh'
 const list = (v: unknown): any[] => (Array.isArray(v) ? v : [])
 const str = (v: unknown) => (v == null ? '' : String(v))
 
+/** True for the uplink's own interface: it is managed only in its own section, never as an ordinary SSID. */
+export const isUplink = (w: any) => w?.comment === MESH_TAG
+/** The Wi-Fi rows an SSID editor, QR code or Enterprise picker may offer: everything but the uplink. */
+export const apRows = (rows: unknown): any[] => list(rows).filter((w) => !isUplink(w))
+/** The SSIDs an editor may offer: those broadcast by at least one interface that isn't the uplink. */
+export const apSsids = <T extends { ssid: string }>(ssids: T[], rows: unknown): T[] => { const ok = new Set(apRows(rows).map((w) => w?.ssid)); return ssids.filter((s) => ok.has(s.ssid)) }
+
 /** Uplink SSID: 1-32 letters, digits, '.', '_' or '-' (the server refuses anything else). */
 export const validUplinkSsid = (s: string) => /^[A-Za-z0-9._-]{1,32}$/.test(s)
 /** Passphrase: 20-63 letters and digits. */
@@ -46,10 +53,11 @@ export function remoteScript(ssid: string, pass: string, remote: Remote): string
   ]
   if (remote.pkg === 'wireless') return [
     ...head,
+    '# safe to run again: an earlier tik-mesh profile is replaced',
+    `/interface wireless security-profiles remove [find name="${MESH_IFACE}"]`,
     `/interface wireless security-profiles add name=${MESH_IFACE} mode=dynamic-keys authentication-types=wpa2-psk wpa2-pre-shared-key="${pass}" comment=${MESH_TAG}`,
     `/interface wireless set [find name="${radio}"] mode=station-bridge ssid="${ssid}" security-profile=${MESH_IFACE} disabled=no`,
-    `# if ${radio} is already a port of ${bridge}, the next line says so: that is fine`,
-    `/interface bridge port add bridge="${bridge}" interface="${radio}" comment=${MESH_TAG}`,
+    `:if ([:len [/interface bridge port find interface="${radio}"]] = 0) do={ /interface bridge port add bridge="${bridge}" interface="${radio}" comment=${MESH_TAG} }`,
   ].join('\n')
   return [
     ...head,

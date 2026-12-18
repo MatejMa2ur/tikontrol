@@ -10,7 +10,8 @@ still waiting for a test on real hardware.
 ### Changes
 
 - **WiFi Doctor: WPS and hotspot networks.** WPS switched on is now a finding, with a "Turn WPS off" fix through Safe
-  apply (`wifi-tuning` takes `wps`; turning WPS on is refused over MCP). An open SSID behind the hotspot login or made
+  apply (`wifi-tuning` takes `wps`; turning WPS on is refused over MCP). On the wifi package, a missing `security.wps`
+  is read as on (its default). An open SSID behind the hotspot login or made
   as a guest network is no longer flagged. The snapshot now reads `wps-mode` (legacy wireless) and `security.wps`
   (wifi package). Not yet checked on real hardware.
 - **Wireless uplink to another access point** (Settings → WiFi): connect a second MikroTik AP over Wi-Fi instead of a
@@ -18,7 +19,7 @@ still waiting for a test on real hardware.
   web UI only: an assistant over MCP can't propose it) with a 24-character passphrase generated in the browser, and
   shows a RouterOS script to paste on the other AP, which joins as a station-bridge. tikontrol only changes the router
   it manages. Access points on the uplink are listed with their signal and rate. Removing it is one-shot (the
-  passphrase is never read back). Not yet checked on real hardware.
+  passphrase is never read back) and web UI only too. The uplink is not offered as an ordinary SSID. Not yet checked on real hardware.
 
 ## [0.2.0] - 2026-12-17
 

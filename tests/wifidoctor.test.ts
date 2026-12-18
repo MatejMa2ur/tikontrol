@@ -142,3 +142,10 @@ test('an open SSID behind the hotspot login or made as a guest network is not fl
   assert.deepEqual(wifiDoctor(base({ hotspot: [{ name: 'hs', interface: 'wlan1', disabled: true }] }, {})).map((x) => x.id), ['open:Free'])
   assert.deepEqual(wifiDoctor(base({}, { comment: 'tik:guest:free:wlan1' })), [])
 })
+
+test('wifi package: a missing security.wps is read as on (the default is push-button)', () => {
+  const f = wifiDoctor({ wifiNew: [{ name: 'wifi1', 'channel.band': '5ghz-ax', 'channel.frequency': '5180', 'configuration.ssid': 'N', 'security.authentication-types': ['wpa2-psk'], disabled: false }] })
+  assert.deepEqual(f.map((x) => [x.id, x.fix?.intent]), [['wps:N', { kind: 'wifi-tuning', package: 'wifi', interfaces: ['wifi1'], wps: false }]])
+  // legacy wireless: a missing wps-mode is not a finding
+  assert.deepEqual(wifiDoctor({ wifi: [{ name: 'wlan1', ssid: 'N', band: '5ghz-a/n/ac', frequency: 5180, 'channel-width': '20mhz', 'security-profile': 'p', disabled: false }], secProfiles: [{ name: 'p', mode: 'dynamic-keys', 'authentication-types': ['wpa2-psk'] }] }), [])
+})
