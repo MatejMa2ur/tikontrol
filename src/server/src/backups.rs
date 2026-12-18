@@ -183,11 +183,19 @@ fn pull(app: &App, r: &mut dyn Router, name: &str, modified: &str) -> Result<boo
 
 /// The stored writer, for the schedule (no one is signed in). MikroTik-account sign-ins store none.
 fn stored_writer(app: &App) -> Result<Box<dyn Router + Send>, String> {
+    if app.parent().is_some() {
+        return Err(crate::sites::ADOPTED_READ_ONLY.into());
+    }
     match app.router_cfg() {
         Some(c) if c.mode == Mode::ReadWrite && c.writer.is_some() => app.open(As::Writer),
         Some(c) if c.mode == Mode::ReadWrite => Err("automatic copies need a stored write user with the ftp policy: tikontrol stores none (you sign in with your MikroTik account)".into()),
         _ => Err("read-only mode: reading a file from the router needs the write user (ftp policy)".into()),
     }
+}
+
+#[cfg(test)]
+pub fn stored_writer_for_test(app: &App) -> Result<(), String> {
+    stored_writer(app).map(|_| ())
 }
 
 /// One scheduled check of one router.

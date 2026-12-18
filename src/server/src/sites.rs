@@ -525,6 +525,10 @@ mod tests {
         assert_eq!((p["canApply"].as_bool(), p["reason"].as_str()), (Some(false), Some(super::ADOPTED_READ_ONLY)));
         let start = format!(r#"{{"id":"{}"}}"#, p["id"].as_str().unwrap());
         assert_eq!(call(on(req("POST", "/api/v1/apply/start", &start), &sw)).status, 403);
+        // and no other writer use either: off-router backups and the rogue AP scan
+        let child = lock(&app.sites).get(&sw).cloned().unwrap();
+        assert_eq!(crate::backups::stored_writer_for_test(&child).err().as_deref(), Some(super::ADOPTED_READ_ONLY));
+        assert!(!crate::wifiwatch::can_scan_for_test(&child));
 
         // merged view on the gateway: the switch's client, named from the gateway's lease
         app.snap.write().unwrap().data = Some(std::sync::Arc::new(serde_json::json!({

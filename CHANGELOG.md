@@ -56,8 +56,10 @@ still waiting for a test on real hardware.
   Adopted devices are left out of the site selector, Supernets and Blueprints.
 - **Site Magic** (VPN): plans a WireGuard full mesh or hub and spokes between your sites, with each site's LAN subnets
   routed to the others, and applies it site by site through each site's own Safe apply (`site-magic-key`,
-  `site-magic`, `remove-site-magic`, High risk, not over MCP). Keys are made on each router; overlapping subnets and
+  `site-magic`, `remove-site-magic`, all High risk, not over MCP). Keys are made on each router; overlapping subnets and
   sites without a public address or DDNS name are refused. `GET /api/v1/sites/magic`.
+  Links keep their transfer network when sites come and go. The router refuses public subnets, routes outside their
+  peer's subnets and anything that overlaps its own addresses, routes or DHCP pools.
 
 ## [0.2.0] - 2026-12-17
 

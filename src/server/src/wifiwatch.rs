@@ -341,7 +341,13 @@ fn scan_now(app: &App, cfg: &RogueCfg) {
 }
 
 fn can_scan(app: &App) -> bool {
-    app.demo.is_none() && app.router_cfg().is_some_and(|r| r.mode == crate::store::Mode::ReadWrite && r.writer.is_some())
+    // an adopted device is read only in tikontrol, even with a writer slipped into the state file
+    app.demo.is_none() && app.parent().is_none() && app.router_cfg().is_some_and(|r| r.mode == crate::store::Mode::ReadWrite && r.writer.is_some())
+}
+
+#[cfg(test)]
+pub fn can_scan_for_test(app: &App) -> bool {
+    can_scan(app)
 }
 
 /// Checks once a minute whether this router's background scan is due. Never scans while it is off.

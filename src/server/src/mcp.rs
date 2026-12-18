@@ -1149,7 +1149,7 @@ mod tests {
         // Site Magic links whole networks together, a step at a time: the person does it, never an assistant
         assert!(grants_access(&json!({ "kind": "site-magic-key", "listen_port": 13233 })));
         assert!(grants_access(&json!({ "kind": "batch", "title": "t", "intents": [{ "kind": "site-magic", "addresses": [], "peers": [], "routes": [] }] })));
-        assert!(!grants_access(&json!({ "kind": "remove-site-magic" })), "taking the tunnels away stays allowed");
+        assert!(grants_access(&json!({ "kind": "remove-site-magic" })), "it cuts whole sites off each other: the person does it");
         assert!(grants_access(&json!({ "kind": "ovpn-site", "name": "branch", "local_address": "10.254.0.1", "remote_address": "10.254.0.2", "remote_subnets": ["10.0.1.0/24"] })));
         assert!(grants_access(&json!({ "kind": "ovpn-client", "name": "hq", "connect_to": "vpn.example.net", "user": "branch", "certificate": "tik-ovpn-site-branch", "remote_subnets": ["10.0.0.0/24"] })));
         assert!(grants_access(&json!({ "kind": "remove-ovpn-site-key", "name": "branch" })), "key material stays in the web UI");
