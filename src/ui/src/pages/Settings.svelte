@@ -9,25 +9,26 @@
   import Profiles from './settings/Profiles.svelte'
   import ControlPlane from './settings/ControlPlane.svelte'
   import System from './settings/System.svelte'
+  import { t } from '../lib/lang.svelte'
 
   let { section = 'wifi' }: { section?: string } = $props()
-  const nav = [
-    { id: 'wifi', label: 'WiFi', icon: 'wifi', c: Wifi },
-    { id: 'networks', label: 'Networks', icon: 'topology', c: Networks },
-    { id: 'internet', label: 'Internet', icon: 'globe', c: Internet },
-    { id: 'vpn', label: 'VPN', icon: 'vpn', c: Vpn },
-    { id: 'security', label: 'Security', icon: 'shield', c: Security },
-    { id: 'routing', label: 'Routing', icon: 'route', c: Routing },
-    { id: 'profiles', label: 'Profiles', icon: 'gauge', c: Profiles },
-    { id: 'control', label: 'Control Plane', icon: 'key', c: ControlPlane },
-    { id: 'system', label: 'System', icon: 'settings', c: System },
-  ]
+  const nav = $derived([
+    { id: 'wifi', label: t('settings.wifi'), icon: 'wifi', c: Wifi },
+    { id: 'networks', label: t('settings.networks'), icon: 'topology', c: Networks },
+    { id: 'internet', label: t('settings.internet'), icon: 'globe', c: Internet },
+    { id: 'vpn', label: t('settings.vpn'), icon: 'vpn', c: Vpn },
+    { id: 'security', label: t('settings.security'), icon: 'shield', c: Security },
+    { id: 'routing', label: t('settings.routing'), icon: 'route', c: Routing },
+    { id: 'profiles', label: t('settings.profiles'), icon: 'gauge', c: Profiles },
+    { id: 'control', label: t('settings.control'), icon: 'key', c: ControlPlane },
+    { id: 'system', label: t('settings.system'), icon: 'settings', c: System },
+  ])
   const cur = $derived(nav.find((n) => n.id === section) ?? nav[0])
 </script>
 
 <div class="settings">
-  <nav aria-label="Settings">
-    <h1>Settings</h1>
+  <nav aria-label={t('settings.title')}>
+    <h1>{t('settings.title')}</h1>
     {#each nav as n}<a href="#/settings/{n.id}" class:on={n.id === cur.id}><Icon name={n.icon} size={15} /> {n.label}</a>{/each}
   </nav>
   <div class="content grid">

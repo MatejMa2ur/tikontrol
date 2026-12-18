@@ -3,6 +3,7 @@
   import { isBackend } from '../data'
   import Modal from './Modal.svelte'
   import Icon from '../Icon.svelte'
+  import { t } from '../lang.svelte'
   let now = $state(Date.now())
   // with the server the router reverts by itself; locally we only stop showing the banner
   $effect(() => { const i = setInterval(() => { now = Date.now(); if (apply.armed && now > apply.deadline) apply.armed = false }, 1000); return () => clearInterval(i) })
@@ -15,26 +16,26 @@
 <svelte:window onbeforeunload={(e) => { if (apply.armed) e.preventDefault() }} />
 
 {#if apply.open}
-  <Modal title="Review changes · {apply.title}" onclose={() => (apply.open = false)} wide>
+  <Modal title={t('apply.review', { title: apply.title })} onclose={() => (apply.open = false)} wide>
     {#if manual}
-      <p class="muted small">tikontrol can't apply this change itself yet. These are the RouterOS commands to run in a terminal (WinBox → New Terminal); check them first.</p>
+      <p class="muted small">{t('apply.manual')}</p>
     {:else}
-      <p class="muted small">These RouterOS commands will run. A revert is armed first: if you don't confirm within 5 minutes (for example because you lost access), the router restores the previous config by itself.</p>
+      <p class="muted small">{t('apply.intro')}</p>
     {/if}
-    {#if p?.risk === 'high'}<p class="pill bad" role="alert">High risk</p>{/if}
+    {#if p?.risk === 'high'}<p class="pill bad" role="alert">{t('apply.highRisk')}</p>{/if}
     {#each p?.warnings ?? [] as w}<p class="warn small" role="note"><Icon name="alert" size={13} /> {w}</p>{/each}
     <pre class="cmds">{#each apply.cmds as c, i}<span class="n">{i + 1}</span>{c}{'\n'}{/each}</pre>
-    {#if p?.undo?.length}<details><summary class="muted small">Undo commands (run by the router if you don't confirm)</summary><pre class="cmds">{p.undo.join('\n')}</pre></details>{/if}
+    {#if p?.undo?.length}<details><summary class="muted small">{t('apply.undo')}</summary><pre class="cmds">{p.undo.join('\n')}</pre></details>{/if}
     {#if apply.error}<p class="err" role="alert">{apply.error}</p>{/if}
     {#if p && !p.canApply}<p class="muted small" role="note"><Icon name="lock" size={13} /> {p.reason}</p>{/if}
-    {#if !isBackend}<p class="muted tiny">Mockup: nothing is sent to the router.</p>{/if}
+    {#if !isBackend}<p class="muted tiny">{t('apply.mockup')}</p>{/if}
     {#snippet footer()}
-      <button class="btn" onclick={() => (apply.open = false)}>{manual || (p && !p.canApply) ? 'Close' : 'Cancel'}</button>
+      <button class="btn" onclick={() => (apply.open = false)}>{manual || (p && !p.canApply) ? t('common.close') : t('common.cancel')}</button>
       {#if manual}
-        <button class="btn" onclick={() => navigator.clipboard?.writeText(apply.cmds.join('\n'))}><Icon name="code" size={14} /> Copy commands</button>
+        <button class="btn" onclick={() => navigator.clipboard?.writeText(apply.cmds.join('\n'))}><Icon name="code" size={14} /> {t('apply.copy')}</button>
       {:else}
         <!-- hidden, not just disabled, when this role may not apply it (a hotspot operator outside vouchers): the note above says why -->
-        {#if !(p && !p.canApply)}<button class="btn primary" onclick={confirm} disabled={apply.busy || (isBackend && !p)}><Icon name="check" size={14} /> {p && !p.revertible ? 'Apply' : 'Apply with auto-revert'}</button>{/if}
+        {#if !(p && !p.canApply)}<button class="btn primary" onclick={confirm} disabled={apply.busy || (isBackend && !p)}><Icon name="check" size={14} /> {p && !p.revertible ? t('apply.apply') : t('apply.applyRevert')}</button>{/if}
       {/if}
     {/snippet}
   </Modal>
@@ -43,11 +44,11 @@
 {#if apply.armed}
   <div class="banner row" role="status">
     <Icon name="alert" size={16} />
-    <span><b>{apply.title}</b> applied. Reverting in {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')} unless you keep it.</span>
+    <span><b>{apply.title}</b> {t('apply.reverting', { time: `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` })}</span>
     {#if apply.error}<span class="err">{apply.error}</span>{/if}
     {#if apply.notice}<span class="note" role="alert">{apply.notice}</span>{/if}
-    <button class="btn" onclick={revert}>Revert now</button>
-    <button class="btn primary" onclick={keep}>Keep changes</button>
+    <button class="btn" onclick={revert}>{t('apply.revertNow')}</button>
+    <button class="btn primary" onclick={keep}>{t('apply.keep')}</button>
   </div>
 {/if}
 

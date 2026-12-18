@@ -5,6 +5,7 @@
   import { apply } from './lib/apply.svelte'
   import { prefs } from './lib/live.svelte'
   import { ROLE_LABEL } from './lib/roles'
+  import { t } from './lib/lang.svelte'
   import Icon from './lib/Icon.svelte'
   import Palette from './lib/Palette.svelte'
   import Dashboard from './pages/Dashboard.svelte'
@@ -24,16 +25,17 @@
   import Settings from './pages/Settings.svelte'
 
   // ≤ 8 top-level items (PLAN §0.6 rule 5). `sections` = FEATURES.md headings for unbuilt pages.
-  const pages = [
-    { id: 'dashboard', label: 'Dashboard', icon: 'dashboard' },
-    { id: 'topology', label: 'Topology', icon: 'topology' },
-    { id: 'devices', label: 'Devices', icon: 'devices' },
-    { id: 'clients', label: 'Clients', icon: 'clients' },
-    { id: 'insights', label: 'Insights', icon: 'traffic' },
-    { id: 'events', label: 'Logs & Alarms', icon: 'events' },
-    { id: 'hotspot', label: 'Hotspot', icon: 'ticket' },
-    { id: 'settings', label: 'Settings', icon: 'settings' },
-  ]
+  // labels are derived so they follow the UI language (lib/lang.svelte.ts)
+  const pages = $derived([
+    { id: 'dashboard', label: t('nav.dashboard'), icon: 'dashboard' },
+    { id: 'topology', label: t('nav.topology'), icon: 'topology' },
+    { id: 'devices', label: t('nav.devices'), icon: 'devices' },
+    { id: 'clients', label: t('nav.clients'), icon: 'clients' },
+    { id: 'insights', label: t('nav.insights'), icon: 'traffic' },
+    { id: 'events', label: t('nav.events'), icon: 'events' },
+    { id: 'hotspot', label: t('nav.hotspot'), icon: 'ticket' },
+    { id: 'settings', label: t('nav.settings'), icon: 'settings' },
+  ])
 
   // old/short links: #/ports and #/radios live under Devices
   const alias: Record<string, string[]> = { ports: ['devices', 'ports'], radios: ['devices', 'radios'] }
@@ -107,44 +109,44 @@
   checkWhatsNew()
   let sites = $state<Site[]>([])
   if (isBackend) api<Site[]>('/sites').then((s) => (sites = s)).catch(() => {})
-  const modeLabel =$derived(me?.readOnly ? 'Read-only' : 'Read & write')
-  const modeTitle = $derived(me?.policies ? `Router user ${me.policies.user} (group ${me.policies.group}): ${me.policies.policy.join(', ')}` : '')
+  const modeLabel = $derived(me?.readOnly ? t('bar.readOnly') : t('bar.readWrite'))
+  const modeTitle = $derived(me?.policies ? t('bar.routerUser', { user: me.policies.user, group: me.policies.group, policies: me.policies.policy.join(', ') }) : '')
 </script>
 
 <!-- Layout: top app bar, icon-only rail, full-bleed content -->
 <header class="appbar">
-  <a class="logo" href="#/dashboard" aria-label="tikontrol home">tik</a>
+  <a class="logo" href="#/dashboard" aria-label={t('bar.home')}>tik</a>
   <nav class="apps">
-    <a class="app on" href="#/dashboard"><span class="ring"></span>Network</a>
-    <a class="app" href="#/devices" title="Devices"><Icon name="devices" size={16} /></a>
-    <a class="app" href="#/clients" title="Clients"><Icon name="clients" size={16} /></a>
+    <a class="app on" href="#/dashboard"><span class="ring"></span>{t('bar.network')}</a>
+    <a class="app" href="#/devices" title={t('nav.devices')}><Icon name="devices" size={16} /></a>
+    <a class="app" href="#/clients" title={t('nav.clients')}><Icon name="clients" size={16} /></a>
   </nav>
   {#if isBackend}
     <span class="pill hide-sm mock" class:ok={me?.readOnly} class:warn={!me?.readOnly} title={modeTitle}>{modeLabel}</span>
-    {#if stale || me?.error}<span class="pill bad hide-sm" role="status" title={me?.error ?? stale}>Router unreachable · showing last data</span>{/if}
+    {#if stale || me?.error}<span class="pill bad hide-sm" role="status" title={me?.error ?? stale}>{t('bar.unreachable')}</span>{/if}
   {:else}
-    <span class="pill hide-sm mock" title="No tikontrol server: live numbers are simulated around a snapshot">{simulated ? 'Simulated hAP be³ Media · ' : isSample ? 'Sample data · ' : ''}Mockup</span>
+    <span class="pill hide-sm mock" title={t('bar.mockupTitle')}>{simulated ? `${t('bar.simulated')} · ` : isSample ? `${t('bar.sample')} · ` : ''}{t('bar.mockup')}</span>
   {/if}
   <div class="right row">
     <Palette {pages} />
-    <button class="btn ghost" class:on={prefs.showRos} onclick={() => (prefs.showRos = !prefs.showRos)} title="Show the RouterOS commands behind every card"><Icon name="code" size={15} /></button>
-    <button class="btn ghost" onclick={() => { prefs.auto = false; prefs.theme = prefs.theme === 'dark' ? 'light' : 'dark' }} aria-label="Toggle theme"><Icon name={prefs.theme === 'dark' ? 'sun' : 'moon'} size={15} /></button>
+    <button class="btn ghost" class:on={prefs.showRos} onclick={() => (prefs.showRos = !prefs.showRos)} title={t('bar.showRos')} aria-label={t('bar.showRos')}><Icon name="code" size={15} /></button>
+    <button class="btn ghost" onclick={() => { prefs.auto = false; prefs.theme = prefs.theme === 'dark' ? 'light' : 'dark' }} aria-label={t('bar.theme')}><Icon name={prefs.theme === 'dark' ? 'sun' : 'moon'} size={15} /></button>
     {#if sites.length > 1}
       <!-- site switcher: every request then carries this router's id (lib/backend.ts) -->
-      <label class="site"><span class="dot ok"></span><span class="sr">Router</span>
-        <select value={site} onchange={(e) => switchSite(e.currentTarget.value)} aria-label="Router shown">
+      <label class="site"><span class="dot ok"></span><span class="sr">{t('bar.router')}</span>
+        <select value={site} onchange={(e) => switchSite(e.currentTarget.value)} aria-label={t('bar.routerShown')}>
           {#each sites as s (s.id)}<option value={s.id}>{s.name}{s.identity ? ` · ${s.identity}` : ''}</option>{/each}
         </select></label>
     {:else}
       <span class="site hide-sm"><span class="dot ok"></span><span class="led"></span>{router.board?.startsWith(router.identity) ? router.board : `${router.identity} ${router.board}`}<Icon name="down" size={11} /></span>
     {/if}
     {#if isBackend}
-      <button class="avatar" popovertarget="me-menu" title="Signed in as {me?.user}" aria-label="Account menu for {me?.user}">{(me?.user ?? 'a').slice(0, 1).toUpperCase()}</button>
+      <button class="avatar" popovertarget="me-menu" title={t('bar.signedInAs', { user: me?.user ?? '' })} aria-label={t('bar.accountMenu', { user: me?.user ?? '' })}>{(me?.user ?? 'a').slice(0, 1).toUpperCase()}</button>
       <div id="me-menu" class="me-menu" popover>
         <b>{me?.user}</b>
-        <span class="muted small">Your role: {ROLE_LABEL[me?.role ?? 'viewer'] ?? 'View only'}{me?.mikrotik ? ' (MikroTik account)' : ''}</span>
-        {#if me?.readOnly}<span class="muted small">Changes are off for everyone: tikontrol connects with a read-only router user.</span>{#if me?.role === 'admin'}<a class="small" href="#/settings/control">Allow changes</a>{/if}{/if}
-        <button class="btn" onclick={logout}><Icon name="lock" size={14} />Sign out</button>
+        <span class="muted small">{t('bar.role', { role: ROLE_LABEL[me?.role ?? 'viewer'] ?? 'View only' })}{me?.mikrotik ? ` ${t('bar.mikrotikAccount')}` : ''}</span>
+        {#if me?.readOnly}<span class="muted small">{t('bar.readOnlyNote')}</span>{#if me?.role === 'admin'}<a class="small" href="#/settings/control">{t('bar.allowChanges')}</a>{/if}{/if}
+        <button class="btn" onclick={logout}><Icon name="lock" size={14} />{t('bar.signOut')}</button>
       </div>
     {:else}<span class="avatar" title="admin">A</span>{/if}
   </div>
@@ -154,7 +156,7 @@
 <PushDialog />
 {#if whatsNew.open}<WhatsNew release={whatsNew.open} />{/if}
 <div class="shell">
-  <nav class="rail" aria-label="Main">
+  <nav class="rail" aria-label={t('nav.main')}>
     {#each pages as p, i}
       {#if i === pages.length - 1}<span class="grow"></span>{/if}
       <a href="#/{p.id}" class:on={page.id === p.id} aria-current={page.id === p.id ? 'page' : undefined} title={p.label} aria-label={p.label}><Icon name={p.icon} size={18} /></a>

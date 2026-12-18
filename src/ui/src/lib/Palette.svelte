@@ -1,5 +1,6 @@
 <script lang="ts">
   // ⌘K / Ctrl+K: jump to any page, settings page, client, device or SSID
+  import { t } from './lang.svelte'
   import { clients, ssids, router, neighbors } from './data'
   import { neighborHref } from './topology'
   import { displayName } from './live.svelte'
@@ -34,11 +35,11 @@
 </script>
 
 <svelte:window onkeydown={key} />
-<button class="btn ghost trigger" onclick={() => (open = true)}><Icon name="search" size={14} /> <span class="hide-sm">Search <kbd>⌘K</kbd></span></button>
+<button class="btn ghost trigger" onclick={() => (open = true)}><Icon name="search" size={14} /> <span class="hide-sm">{t('common.search')} <kbd>⌘K</kbd></span></button>
 
 {#if open}
   <button class="scrim" aria-label="Close search" onclick={() => (open = false)}></button>
-  <div class="pal" role="dialog" aria-label="Search">
+  <div class="pal" role="dialog" aria-label={t('common.search')}>
     <!-- svelte-ignore a11y_autofocus -->
     <input type="text" placeholder="Search clients, devices, SSIDs, settings…" bind:value={q} oninput={() => (idx = 0)} autofocus />
     {#each items as it, i}

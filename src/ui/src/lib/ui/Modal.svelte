@@ -7,15 +7,16 @@
   import type { Snippet } from 'svelte'
   import { onDestroy } from 'svelte'
   import Icon from '../Icon.svelte'
+  import { t } from '../lang.svelte'
   let { title, onclose, children, footer, wide = false }: { title: string; onclose: () => void; children: Snippet; footer?: Snippet; wide?: boolean } = $props()
   const me = Symbol(); open.push(me)
   onDestroy(() => { const i = open.indexOf(me); if (i >= 0) open.splice(i, 1) })
 </script>
 
 <svelte:window onkeydown={(e) => e.key === 'Escape' && open.at(-1) === me && onclose()} />
-<button class="scrim" aria-label="Close" onclick={onclose}></button>
+<button class="scrim" aria-label={t('common.close')} onclick={onclose}></button>
 <div class="modal" class:wide role="dialog" aria-modal="true" aria-label={title}>
-  <header class="row between"><h3>{title}</h3><button class="btn ghost" onclick={onclose} aria-label="Close"><Icon name="close" /></button></header>
+  <header class="row between"><h3>{title}</h3><button class="btn ghost" onclick={onclose} aria-label={t('common.close')}><Icon name="close" /></button></header>
   <div class="body">{@render children()}</div>
   {#if footer}<footer class="row">{@render footer()}</footer>{/if}
 </div>
