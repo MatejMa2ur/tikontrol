@@ -2,6 +2,7 @@
   import { NOTICE } from '../lib/legal'
   import { api } from '../lib/backend'
   import TrustCa from '../lib/ui/TrustCa.svelte'
+  import { t } from '../lib/lang.svelte'
   let name = $state('')
   let password = $state('')
   let remember = $state(localStorage.getItem('tik.remember') !== 'false')
@@ -27,7 +28,7 @@
         if (typeof r?.recoveryLeft === 'number') {
           // signed in: say so before the app loads, so the warning isn't missed
           localStorage.setItem('tik.remember', String(remember))
-          notice = `You signed in with a recovery code. ${r.recoveryLeft} left. If your authenticator app is lost, turn MFA off and set it up again in Settings → Control Plane.`
+          notice = t('login.recovery', { left: r.recoveryLeft })
           step = 'done'
           return
         }
@@ -50,27 +51,27 @@
 <main class="auth">
   <form class="card" onsubmit={submit}>
     <div class="logo" aria-hidden="true">tik</div>
-    <h1>Sign in to tikontrol</h1>
-    {#if step === 'password'}<p class="muted small">Sign in with your <b>MikroTik username and password</b>, the same as in WinBox. Your router group decides what you can do. If the router is unreachable, use tikontrol's local account instead.</p>{/if}
+    <h1>{t('login.title')}</h1>
+    {#if step === 'password'}<p class="muted small">{t('login.intro')}</p>{/if}
     <div role="status">{#if step === 'done'}<p class="small">{notice}</p>{/if}</div>
     {#if step === 'done'}
-      <button type="button" class="btn primary" onclick={() => location.reload()}>Continue</button>
+      <button type="button" class="btn primary" onclick={() => location.reload()}>{t('login.continue')}</button>
     {:else if step === 'password'}
-      <label>Username<input type="text" autocomplete="username" bind:value={name} required maxlength="64" /></label>
-      <label>Password<input type="password" autocomplete="current-password" bind:value={password} required maxlength="256" /></label>
+      <label>{t('login.username')}<input type="text" autocomplete="username" bind:value={name} required maxlength="64" /></label>
+      <label>{t('login.password')}<input type="password" autocomplete="current-password" bind:value={password} required maxlength="256" /></label>
     {:else}
-      <p class="small">Enter the 6-digit code from your authenticator app for <b>{name}</b>. Lost it? Use one of your recovery codes instead.</p>
-      <label>Code<input bind:this={codeInput} type="text" inputmode="numeric" autocomplete="one-time-code" bind:value={code} required maxlength="24" spellcheck="false" aria-describedby={error ? 'login-err' : undefined} /></label>
+      <p class="small">{t('login.codeHelp', { name })}</p>
+      <label>{t('login.code')}<input bind:this={codeInput} type="text" inputmode="numeric" autocomplete="one-time-code" bind:value={code} required maxlength="24" spellcheck="false" aria-describedby={error ? 'login-err' : undefined} /></label>
     {/if}
     <div aria-live="assertive" aria-atomic="true">{#if error}<p class="err" id="login-err">{error}</p>{/if}</div>
-    {#if step === 'password'}<label class="keep"><input type="checkbox" bind:checked={remember} /> Keep me signed in on this browser for 30 days <span class="muted small">(also across updates; Sign out ends it)</span></label>{/if}
-    {#if step !== 'done'}<button class="btn primary" disabled={busy}>{busy ? 'Signing in…' : step === 'code' ? 'Verify' : 'Sign in'}</button>{/if}
-    {#if step === 'code'}<button type="button" class="btn" onclick={back}>Back</button>{/if}
+    {#if step === 'password'}<label class="keep"><input type="checkbox" bind:checked={remember} /> {t('login.keep')} <span class="muted small">{t('login.keepNote')}</span></label>{/if}
+    {#if step !== 'done'}<button class="btn primary" disabled={busy}>{busy ? t('login.signingIn') : step === 'code' ? t('login.verify') : t('login.signIn')}</button>{/if}
+    {#if step === 'code'}<button type="button" class="btn" onclick={back}>{t('common.back')}</button>{/if}
     <details class="small">
-      <summary>Certificate warning? Trust this tikontrol</summary>
+      <summary>{t('login.trust')}</summary>
       <TrustCa />
     </details>
-    <p class="muted small notice">{NOTICE}</p>
+    <p class="muted small notice" lang="en">{NOTICE}</p>
   </form>
 </main>
 

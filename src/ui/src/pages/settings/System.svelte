@@ -22,6 +22,8 @@
   import { prefs } from '../../lib/live.svelte'
   import { disc, loadDiscovery } from '../../lib/discovery.svelte'
   import { designs, looks, palettes, tweaks, type Tweaks } from '../../lib/themes'
+  import { t, lang, setLang, LANGS } from '../../lib/lang.svelte'
+  import { isLang } from '../../lib/i18n'
 
   const clock: any = raw.clock ?? {}
   const ntp: any = raw.ntp ?? {}
@@ -50,8 +52,8 @@
   if (isBackend) api<{ days: number }>('/retention').then((r) => { keep.days = keep.saved = r.days }).catch(() => {})
   async function saveRetention() {
     keep.msg = ''
-    if (+keep.days < keep.saved && !confirm('Delete history older than this now?')) return
-    try { await api('/retention', { method: 'PUT', body: { days: +keep.days } }); keep.saved = +keep.days; keep.msg = 'Saved. Older history was deleted.' } catch (e) { keep.msg = (e as Error).message }
+    if (+keep.days < keep.saved && !confirm(t('sys.retentionConfirm'))) return
+    try { await api('/retention', { method: 'PUT', body: { days: +keep.days } }); keep.saved = +keep.days; keep.msg = t('sys.retentionSaved') } catch (e) { keep.msg = (e as Error).message }
   }
   // Device identification (src/server/src/discovery.rs): guesses on by default; asking and listening on the LAN are opt-in.
   // Turning the guesses on or off reloads the page, since the client list is built with them.
@@ -69,10 +71,10 @@
   // Forget and identify again, for every client: drops saved DHCP fingerprints and what devices said
   let forgetMsg = $state('')
   async function forgetAll() {
-    if (!confirm('Forget what tikontrol learned about every device? Your own icon choices stay.')) return
-    try { const r = await api<{ forgotten: number }>('/discovery/forget', { method: 'POST', body: { all: true } }); await loadDiscovery(); forgetMsg = `Forgotten (${r.forgotten} entries). Devices are identified again from what they send next.` } catch (e) { forgetMsg = (e as Error).message }
+    if (!confirm(t('sys.forgetConfirm'))) return
+    try { const r = await api<{ forgotten: number }>('/discovery/forget', { method: 'POST', body: { all: true } }); await loadDiscovery(); forgetMsg = t('sys.forgotten', { n: r.forgotten }) } catch (e) { forgetMsg = (e as Error).message }
   }
-  const serverOnly = isBackend ? (isAdmin ? undefined : 'Only a site admin or admin can change this') : 'Available with the tikontrol server'
+  const serverOnly = $derived(isBackend ? (isAdmin ? undefined : t('sys.onlyAdmin')) : t('sys.needServer'))
   let diag = $state({ tool: 'ping', host: '1.1.1.1', count: 4 })
   let out = $state<{ command: string; rows: Record<string, string>[]; note?: string | null } | null>(null)
   let diagErr = $state('')
@@ -121,7 +123,7 @@
   const otherSites = $derived(pol.sites.filter((x) => x !== ref))
   const rows = $derived(ref ? compliance(ref, otherSites) : [])
   const groups = $derived([...new Set(rows.map((r) => r.group))])
-  const STATE: Record<State, { label: string; cls: string }> = { match: { label: 'Match', cls: 'ok' }, missing: { label: 'Missing', cls: 'bad' }, different: { label: 'Different', cls: 'warn' }, unknown: { label: 'Unknown', cls: '' } }
+  const STATE: Record<State, { label: () => string; cls: string }> = { match: { label: () => t('sys.stateMatch'), cls: 'ok' }, missing: { label: () => t('sys.stateMissing'), cls: 'bad' }, different: { label: () => t('sys.stateDifferent'), cls: 'warn' }, unknown: { label: () => t('sys.stateUnknown'), cls: '' } }
 
   // ---- RouterOS rollback: older routeros-*.npk files already on the router (snapshot key npk) ----
   const installed = installedOf(raw.update?.['installed-version'] || raw.resource?.version)
@@ -144,75 +146,75 @@
   const serviceIntents = () => services.filter((s) => svc[s.name] === !!s.disabled).slice(0, 8).map((s) => ({ kind: 'set-service', name: s.name as string, enabled: !!svc[s.name] }))
 </script>
 
-<Section title="Site" ros="/system/identity/print; /system/clock/print; /system/ntp/client/print">
-  <Field label="Name"><input type="text" bind:value={site.name} aria-label="Router name" /></Field>
-  <Field label="Time zone" help="IANA name, e.g. Europe/Bratislava"><input type="text" bind:value={site.tz} aria-label="Time zone" /></Field>
-  <Field label="Sync time (NTP)"><Toggle bind:checked={site.ntp} label="NTP" /></Field>
-  <Field label="NTP servers" help="Up to 4, comma separated"><input type="text" bind:value={site.servers} aria-label="NTP servers" /></Field>
-  {#if siteDirty}<div class="r"><button class="btn" onclick={() => (site = { ...siteInit })}>Cancel</button> <button class="btn primary" disabled={!site.name.trim()} onclick={siteReview}>Review & apply</button></div>{/if}
+<Section title={t('sys.site')} ros="/system/identity/print; /system/clock/print; /system/ntp/client/print">
+  <Field label={t('sys.name')}><input type="text" bind:value={site.name} aria-label={t('sys.routerName')} /></Field>
+  <Field label={t('sys.tz')} help={t('sys.tzHelp')}><input type="text" bind:value={site.tz} aria-label={t('sys.tz')} /></Field>
+  <Field label={t('sys.ntp')}><Toggle bind:checked={site.ntp} label="NTP" /></Field>
+  <Field label={t('sys.ntpServers')} help={t('sys.ntpServersHelp')}><input type="text" bind:value={site.servers} aria-label={t('sys.ntpServers')} /></Field>
+  {#if siteDirty}<div class="r"><button class="btn" onclick={() => (site = { ...siteInit })}>{t('common.cancel')}</button> <button class="btn primary" disabled={!site.name.trim()} onclick={siteReview}>{t('common.reviewApply')}</button></div>{/if}
 </Section>
 
-<Section title="Router services" desc="Turn off what you don't use. Red ones send passwords unencrypted." ros="/ip/service/print">
+<Section title={t('sys.services')} desc={t('sys.servicesDesc')} ros="/ip/service/print">
   <div class="svc">{#each services as s}<label class="row" class:bad={INSECURE.includes(s.name) && svc[s.name]}><Toggle bind:checked={svc[s.name]} label={s.name} /><span>{s.name}</span><span class="muted mono small">:{s.port}</span></label>{/each}</div>
-  {#if svcDirty}<div class="r"><button class="btn" onclick={() => (svc = Object.fromEntries(services.map((s) => [s.name, !s.disabled])))}>Cancel</button> <button class="btn primary" onclick={() => { const parts = serviceIntents(); review('Router services', services.filter((s) => svc[s.name] === !!s.disabled).map((s) => `/ip/service/set ${s.name} disabled=${svc[s.name] ? 'no' : 'yes'}`), parts.length === 1 ? parts[0] : { kind: 'batch', title: 'Router services', intents: parts }) }}>Review & apply</button></div>{/if}
+  {#if svcDirty}<div class="r"><button class="btn" onclick={() => (svc = Object.fromEntries(services.map((s) => [s.name, !s.disabled])))}>{t('common.cancel')}</button> <button class="btn primary" onclick={() => { const parts = serviceIntents(); review('Router services', services.filter((s) => svc[s.name] === !!s.disabled).map((s) => `/ip/service/set ${s.name} disabled=${svc[s.name] ? 'no' : 'yes'}`), parts.length === 1 ? parts[0] : { kind: 'batch', title: 'Router services', intents: parts }) }}>{t('common.reviewApply')}</button></div>{/if}
 </Section>
 
-<Section title="RouterOS version" desc="Roll back to an older RouterOS when an update causes trouble. Upgrades are under Devices → Updates." ros="/system/package/update/print; /file/print proplist=name,type,size where name~&quot;\\.npk$&quot;">
-  <Field label="Installed"><span>{installed || 'unknown'}{arch ? ` · ${arch}` : ''}</span></Field>
+<Section title={t('sys.ros')} desc={t('sys.rosDesc')} ros="/system/package/update/print; /file/print proplist=name,type,size where name~&quot;\\.npk$&quot;">
+  <Field label={t('sys.installed')}><span>{installed || t('common.unknown')}{arch ? ` · ${arch}` : ''}</span></Field>
   {#if !npkKnown}
-    <p class="muted small">tikontrol couldn't list the router's files, so it can't tell which older versions are available.</p>
+    <p class="muted small">{t('sys.noFiles')}</p>
   {:else if !older.length}
-    <p class="muted small">No older RouterOS package on the router. To roll back, download <span class="mono">routeros-&lt;version&gt;-{arch ?? '<arch>'}.npk</span> for the version you want from MikroTik and upload it to the router's files (WinBox or WebFig → Files), then come back here. If the router runs extra packages (such as wifi-qcom), upload the same version of those too.</p>
+    <p class="muted small">{t('sys.noOlder', { file: `routeros-<version>-${arch ?? '<arch>'}.npk` })}</p>
   {:else}
-    <Field label="Roll back to" help="Packages found in the router's files">
-      <select bind:value={rb.version} onchange={() => (rb.ack = false)} aria-label="Version to roll back to">{#each older as o}<option value={o.version} disabled={!o.supported}>{o.version}{o.size ? ` · ${bytes(o.size)}` : ''}{o.supported ? '' : ` (tikontrol needs ${MIN_API}+)`}</option>{/each}</select>
+    <Field label={t('sys.rollTo')} help={t('sys.rollToHelp')}>
+      <select bind:value={rb.version} onchange={() => (rb.ack = false)} aria-label={t('sys.rollToAria')}>{#each older as o}<option value={o.version} disabled={!o.supported}>{o.version}{o.size ? ` · ${bytes(o.size)}` : ''}{o.supported ? '' : ` ${t('sys.needsMin', { min: MIN_API })}`}</option>{/each}</select>
     </Field>
     {#if olderFiles.length > 1}
-      <p class="bad small" role="alert">The router's files hold {olderFiles.length} older RouterOS packages ({olderFiles.join(', ')}). A downgrade installs whatever it finds, so keep only the one you want: delete the others in WinBox or WebFig → Files, then reload this page.</p>
+      <p class="bad small" role="alert">{t('sys.manyNpk', { n: olderFiles.length, files: olderFiles.join(', ') })}</p>
     {:else if rb.version}
-      <div class="warnbox small" role="alert"><Icon name="alert" size={14} /> High risk: the router reboots into RouterOS {rb.version} and is offline for a few minutes. The 5-minute auto-revert can't undo a downgrade. Settings that only newer versions know may be lost, and extra packages must be downgraded too or they stop working. Download a backup first.</div>
-      <label class="small ack"><input type="checkbox" bind:checked={rb.ack} /> I have a backup and accept that the router reboots into {rb.version}.</label>
-      <div class="r"><button class="btn danger" disabled={!rb.ack} onclick={() => review(`Roll back to RouterOS ${rb.version}`, ['/system/package/downgrade'], { kind: 'firmware-rollback', version: rb.version })}>Roll back to {rb.version}</button></div>
+      <div class="warnbox small" role="alert"><Icon name="alert" size={14} /> {t('sys.rollWarn', { version: rb.version })}</div>
+      <label class="small ack"><input type="checkbox" bind:checked={rb.ack} /> {t('sys.rollAck', { version: rb.version })}</label>
+      <div class="r"><button class="btn danger" disabled={!rb.ack} onclick={() => review(`Roll back to RouterOS ${rb.version}`, ['/system/package/downgrade'], { kind: 'firmware-rollback', version: rb.version })}>{t('sys.rollBtn', { version: rb.version })}</button></div>
     {/if}
   {/if}
 </Section>
 
 {#if upsRows.length}
-<Section title="UPS" desc="When the power fails, the router runs on the UPS and hibernates (stops routing) before the battery runs out, then wakes when power is back. The review shows the server's notes on these values." ros="/system/ups/print">
+<Section title={t('sys.ups')} desc={t('sys.upsDesc')} ros="/system/ups/print">
   {#each upsEd as u, i}
     {@const [off, rt] = limitsOf(u)}
     {@const bad = thresholdProblem(off, rt)}
-    <Field label="{u.name}: offline time" help="Minutes on battery before the router hibernates. 0 = no time limit of its own: it waits for the minimum runtime. Never = it doesn't hibernate on time at all.">
-      <input type="number" min="0" max={OFFLINE_MAX} step="1" bind:value={u.offline} disabled={u.offNever} aria-label="{u.name} offline time in minutes" />
-      <label class="small ack"><input type="checkbox" bind:checked={u.offNever} /> Never</label></Field>
-    <Field label="{u.name}: minimum runtime" help="Hibernate when the UPS reports less battery time left than this (minutes). Never = wait for the UPS's battery-low signal (the RouterOS default).">
-      <input type="number" min="0" max={RUNTIME_MAX} step="1" bind:value={u.runtime} disabled={u.rtNever} aria-label="{u.name} minimum runtime in minutes" />
-      <label class="small ack"><input type="checkbox" bind:checked={u.rtNever} /> Never</label></Field>
-    {#if !u.was.known}<p class="muted small">The router didn't report these values; showing the RouterOS defaults.</p>{/if}
+    <Field label={t('sys.upsOffline', { name: u.name })} help={t('sys.upsOfflineHelp')}>
+      <input type="number" min="0" max={OFFLINE_MAX} step="1" bind:value={u.offline} disabled={u.offNever} aria-label={t('sys.upsOfflineAria', { name: u.name })} />
+      <label class="small ack"><input type="checkbox" bind:checked={u.offNever} /> {t('common.never')}</label></Field>
+    <Field label={t('sys.upsRuntime', { name: u.name })} help={t('sys.upsRuntimeHelp')}>
+      <input type="number" min="0" max={RUNTIME_MAX} step="1" bind:value={u.runtime} disabled={u.rtNever} aria-label={t('sys.upsRuntimeAria', { name: u.name })} />
+      <label class="small ack"><input type="checkbox" bind:checked={u.rtNever} /> {t('common.never')}</label></Field>
+    {#if !u.was.known}<p class="muted small">{t('sys.upsDefaults')}</p>{/if}
     {#if bad}<p class="bad small" role="alert">{bad}</p>{/if}
     {#if off !== u.was.offline || rt !== u.was.runtime}
-      <div class="r"><button class="btn" onclick={() => reset(i)}>Cancel</button> <button class="btn primary" disabled={!!bad} onclick={() => review(`UPS ${u.name} thresholds`, [`/system/ups/set [find name="${u.name}"] offline-time=${limitCli(off)} min-runtime=${limitCli(rt)}`], { kind: 'ups-thresholds', name: u.name, offline_time_min: off, min_runtime_min: rt })}>Review & apply</button></div>
+      <div class="r"><button class="btn" onclick={() => reset(i)}>{t('common.cancel')}</button> <button class="btn primary" disabled={!!bad} onclick={() => review(`UPS ${u.name} thresholds`, [`/system/ups/set [find name="${u.name}"] offline-time=${limitCli(off)} min-runtime=${limitCli(rt)}`], { kind: 'ups-thresholds', name: u.name, offline_time_min: off, min_runtime_min: rt })}>{t('common.reviewApply')}</button></div>
     {/if}
   {/each}
 </Section>
 {/if}
 
 {#if pol.error || otherSites.length}
-<Section title="Policies across sites" desc="This site ({ref?.name ?? router.identity}) is the reference. Each other site is compared with it; Push opens that site with the change ready for review." ros="/ip/dns/print; /interface/vlan/print; /interface/wifi/print proplist=name,configuration.ssid,security.authentication-types; /ip/dns/adlist/print">
-  {#if pol.error}<p class="bad small" role="alert">Couldn't compare the sites: {pol.error}</p>
-  {:else if !ref}<p class="muted small">This site is not in the comparison yet. Try again in a minute.</p>
-  {:else if !rows.length}<p class="muted small">This site has no DNS servers, VLANs, SSIDs or ad-block lists to compare.</p>
+<Section title={t('sys.policies')} desc={t('sys.policiesDesc', { name: ref?.name ?? router.identity })} ros="/ip/dns/print; /interface/vlan/print; /interface/wifi/print proplist=name,configuration.ssid,security.authentication-types; /ip/dns/adlist/print">
+  {#if pol.error}<p class="bad small" role="alert">{t('sys.policiesError', { error: pol.error })}</p>
+  {:else if !ref}<p class="muted small">{t('sys.policiesNotYet')}</p>
+  {:else if !rows.length}<p class="muted small">{t('sys.policiesNone')}</p>
   {:else}
     <div class="scroll"><table class="matrix">
-      <thead><tr><th scope="col">{ref.name}</th>{#each otherSites as o}{@const sc = score(rows, o.id)}<th scope="col">{o.name}<div class="muted small">{o.error ? "Can't read" : `${sc.match} of ${sc.total} match`}</div></th>{/each}</tr></thead>
+      <thead><tr><th scope="col">{ref.name}</th>{#each otherSites as o}{@const sc = score(rows, o.id)}<th scope="col">{o.name}<div class="muted small">{o.error ? t('sys.cantRead') : t('sys.matchOf', { match: sc.match, total: sc.total })}</div></th>{/each}</tr></thead>
       <tbody>
         {#each groups as g}
           <tr class="nohover grp"><th scope="colgroup" colspan={otherSites.length + 1}>{g}</th></tr>
           {#each rows.filter((r) => r.group === g) as r}
             <tr class="nohover"><th scope="row" class="item"><span class:mono={r.group !== 'SSIDs' && r.group !== 'VLANs'}>{r.label}</span>{#if r.detail}<div class="muted small">{r.detail}</div>{/if}</th>
               {#each otherSites as o}{@const c = r.cells[o.id]}
-                <td><span class="pill {STATE[c.state].cls}">{STATE[c.state].label}</span>{#if c.note}<div class="muted small">{c.note}</div>{/if}
-                  {#if canPush(r, c.state)}<button class="btn small" title="Opens {o.name} with this change ready for review" aria-label="Push {r.label} to {o.name}" onclick={() => pushTo(o.id, { from: ref.name, item: $state.snapshot(r.item) })}>Push…</button>{/if}</td>
+                <td><span class="pill {STATE[c.state].cls}">{STATE[c.state].label()}</span>{#if c.note}<div class="muted small">{c.note}</div>{/if}
+                  {#if canPush(r, c.state)}<button class="btn small" title={t('sys.pushTitle', { site: o.name })} aria-label={t('sys.pushAria', { item: r.label, site: o.name })} onclick={() => pushTo(o.id, { from: ref.name, item: $state.snapshot(r.item) })}>{t('sys.push')}</button>{/if}</td>
               {/each}</tr>
           {/each}
         {/each}
@@ -223,68 +225,68 @@
 </Section>
 {/if}
 
-<Section title="HTTPS for WebFig" desc="Serve the router's own web interface over HTTPS with a certificate from tikontrol's local CA, and turn plain-HTTP WebFig off." ros="/ip/service/print where name~&quot;www&quot;; /certificate/print">
-  {#if webfigCert}<p class="small">WebFig uses HTTPS with <span class="mono">{webfigCert}</span>. Run both steps again to renew it before it expires (397 days) or after the router's addresses change.</p>{/if}
-  <p class="muted small">Two steps, each with Safe apply. The router makes its own private key, which never leaves it; tikontrol only signs its public key. Devices that trust tikontrol's local CA (below) then show a padlock for the router too.</p>
-  <Field label="Step 1" help="The router creates its key and a certificate request" na={serverOnly}><button class="btn" disabled={!!serverOnly} onclick={() => review("HTTPS for WebFig, step 1: the router makes its key", ['/certificate/add name=tik-webfig-request common-name=router key-size=prime256v1', '/certificate/create-certificate-request template=tik-webfig-request key-passphrase=…'], { kind: 'webfig-key' })}>Create the router's key</button></Field>
-  <Field label="Step 2" help="High risk: plain-HTTP WebFig goes off. Keep WinBox or SSH at hand." na={serverOnly}><button class="btn primary" disabled={!!serverOnly} onclick={() => review('HTTPS for WebFig', ['/certificate/import …', '/ip/service/set www-ssl certificate=tik-webfig-… disabled=no', '/ip/service/set www disabled=yes'], { kind: 'webfig-https' })}>Turn on HTTPS</button></Field>
+<Section title={t('sys.webfig')} desc={t('sys.webfigDesc')} ros="/ip/service/print where name~&quot;www&quot;; /certificate/print">
+  {#if webfigCert}<p class="small">{t('sys.webfigUses', { cert: webfigCert })}</p>{/if}
+  <p class="muted small">{t('sys.webfigHow')}</p>
+  <Field label={t('sys.step1')} help={t('sys.step1Help')} na={serverOnly}><button class="btn" disabled={!!serverOnly} onclick={() => review("HTTPS for WebFig, step 1: the router makes its key", ['/certificate/add name=tik-webfig-request common-name=router key-size=prime256v1', '/certificate/create-certificate-request template=tik-webfig-request key-passphrase=…'], { kind: 'webfig-key' })}>{t('sys.step1Btn')}</button></Field>
+  <Field label={t('sys.step2')} help={t('sys.step2Help')} na={serverOnly}><button class="btn primary" disabled={!!serverOnly} onclick={() => review('HTTPS for WebFig', ['/certificate/import …', '/ip/service/set www-ssl certificate=tik-webfig-… disabled=no', '/ip/service/set www disabled=yes'], { kind: 'webfig-https' })}>{t('sys.step2Btn')}</button></Field>
 </Section>
 
-<Section title="SNMP" desc="tikontrol never reads or sets SNMP communities: change the default community in WinBox." ros="/snmp/print">
+<Section title="SNMP" desc={t('sys.snmpDesc')} ros="/snmp/print">
   <Field label="SNMP"><Toggle bind:checked={mon.snmp} label="SNMP" /></Field>
-  <Field label="Contact"><input type="text" bind:value={mon.contact} aria-label="SNMP contact" /></Field>
-  <Field label="Location"><input type="text" bind:value={mon.location} aria-label="SNMP location" /></Field>
-  {#if snmpDirty}<div class="r"><button class="btn" onclick={() => Object.assign(mon, snmpInit)}>Cancel</button> <button class="btn primary" onclick={snmpReview}>Review & apply</button></div>{/if}
+  <Field label={t('sys.contact')}><input type="text" bind:value={mon.contact} aria-label="SNMP {t('sys.contact')}" /></Field>
+  <Field label={t('sys.location')}><input type="text" bind:value={mon.location} aria-label="SNMP {t('sys.location')}" /></Field>
+  {#if snmpDirty}<div class="r"><button class="btn" onclick={() => Object.assign(mon, snmpInit)}>{t('common.cancel')}</button> <button class="btn primary" onclick={snmpReview}>{t('common.reviewApply')}</button></div>{/if}
 </Section>
 
-<Section title="Remote logging" ros="/system/logging/print; /ip/traffic-flow/print">
+<Section title={t('sys.logging')} ros="/system/logging/print; /ip/traffic-flow/print">
   {#if ourSyslog}
-    <Field label="Remote syslog" help="Set up by tikontrol"><button class="btn" onclick={() => review('Stop remote syslog', ['/system/logging/remove [find action=tikremote]', '/system/logging/action/remove [find name=tikremote]'], { kind: 'remove-remote-syslog' })}>Remove</button></Field>
+    <Field label={t('sys.syslog')} help={t('sys.syslogOurs')}><button class="btn" onclick={() => review('Stop remote syslog', ['/system/logging/remove [find action=tikremote]', '/system/logging/action/remove [find name=tikremote]'], { kind: 'remove-remote-syslog' })}>{t('common.remove')}</button></Field>
   {:else}
-    <Field label="Remote syslog" help="Server address, optional :port. Firewall rules set to log (Security → Firewall rules) go along with the firewall or info topic."><input type="text" bind:value={mon.syslog} placeholder="192.0.2.50:514" aria-label="Syslog server" /></Field>
-    <Field label="Topics" help="Comma separated"><input type="text" bind:value={mon.topics} aria-label="Syslog topics" /></Field>
-    <div class="r"><button class="btn primary" disabled={!mon.syslog} title={mon.syslog ? '' : 'Enter a syslog server first'} onclick={syslogReview}>Review & apply</button></div>
+    <Field label={t('sys.syslog')} help={t('sys.syslogHelp')}><input type="text" bind:value={mon.syslog} placeholder="192.0.2.50:514" aria-label={t('sys.syslogServer')} /></Field>
+    <Field label={t('sys.topics')} help={t('common.commaSeparated')}><input type="text" bind:value={mon.topics} aria-label="Syslog {t('sys.topics')}" /></Field>
+    <div class="r"><button class="btn primary" disabled={!mon.syslog} title={mon.syslog ? '' : t('sys.syslogFirst')} onclick={syslogReview}>{t('common.reviewApply')}</button></div>
   {/if}
   {#if isBackend && session.me?.role === 'admin'}<AdminLogSiem />{/if}
-  <Field label="NetFlow / IPFIX" help={flow.enabled ? 'Traffic-flow is on' : 'Collector address, optional :port'}><input type="text" bind:value={mon.flow} placeholder="192.0.2.60:2055" aria-label="Flow collector" /><select bind:value={mon.flowVersion} aria-label="Flow version"><option value="9">v9</option><option value="ipfix">IPFIX</option><option value="5">v5</option></select></Field>
-  <div class="r">{#if flow.enabled}<button class="btn" onclick={() => review('Disable traffic-flow', ['/ip/traffic-flow/set enabled=no'], { kind: 'set-traffic-flow', enabled: false })}>Turn off</button> {/if}<button class="btn primary" disabled={!mon.flow.trim()} title={mon.flow.trim() ? '' : 'Enter a collector address first'} onclick={flowReview}>Review & apply</button></div>
+  <Field label="NetFlow / IPFIX" help={flow.enabled ? t('sys.flowOn') : t('sys.flowHelp')}><input type="text" bind:value={mon.flow} placeholder="192.0.2.60:2055" aria-label={t('sys.flowCollector')} /><select bind:value={mon.flowVersion} aria-label={t('sys.flowVersion')}><option value="9">v9</option><option value="ipfix">IPFIX</option><option value="5">v5</option></select></Field>
+  <div class="r">{#if flow.enabled}<button class="btn" onclick={() => review('Disable traffic-flow', ['/ip/traffic-flow/set enabled=no'], { kind: 'set-traffic-flow', enabled: false })}>{t('common.turnOff')}</button> {/if}<button class="btn primary" disabled={!mon.flow.trim()} title={mon.flow.trim() ? '' : t('sys.flowFirst')} onclick={flowReview}>{t('common.reviewApply')}</button></div>
 </Section>
 
 {#if isBackend}
-<Section title="Trust this tikontrol" desc="Stop the certificate warning on your devices.">
+<Section title={t('sys.trust')} desc={t('sys.trustDesc')}>
   <TrustCa />
 </Section>
 {/if}
 
-<Section title="Device identification" desc="How tikontrol tells what each client is. Nothing is ever sent outside your network, and nothing is changed on the router.">
-  <Field label="Identify devices" help="Guesses each client's type and OS (phone, TV, printer…) from what tikontrol already reads from the router: the DHCP host name and vendor class, the maker of the MAC address (a built-in table) and MikroTik neighbour announcements. When you pick an icon, similar devices get the same one. Off: clients show only what the router reports, and the two options below stop." na={isBackend && !isAdmin ? 'Only a site admin or admin can change this' : undefined}>
-    <Toggle bind:checked={() => disc.ident, (v) => setIdent({ ident: v })} disabled={isBackend && !isAdmin} label="Identify devices" /></Field>
-  <Field label="Ask devices on the LAN (sends queries)" help="Listens on the network. Every 10 minutes, sends mDNS and SSDP queries on tikontrol's own network and reads the name and model each device reports about itself." na={serverOnly ?? (disc.ident ? undefined : 'Needs Identify devices')}>
-    <Toggle bind:checked={() => disc.auto, (v) => setIdent({ auto: v })} disabled={!!serverOnly || !disc.ident} label="Ask devices on the LAN" /></Field>
-  <Field label="Listen for DHCP requests (listens on UDP 67)" help="Listens on the network, receive-only, on UDP port 67. Keeps the options devices ask for when they join (55, 60, 12, 81) per MAC address, never replies. Sees only tikontrol's own network segment." na={serverOnly ?? (disc.ident ? undefined : 'Needs Identify devices')}>
-    <Toggle bind:checked={() => disc.dhcp, (v) => setIdent({ dhcp: v })} disabled={!!serverOnly || !disc.ident} label="Listen for DHCP requests" /></Field>
+<Section title={t('sys.ident')} desc={t('sys.identDesc')}>
+  <Field label={t('sys.identOn')} help={t('sys.identOnHelp')} na={isBackend && !isAdmin ? t('sys.onlyAdmin') : undefined}>
+    <Toggle bind:checked={() => disc.ident, (v) => setIdent({ ident: v })} disabled={isBackend && !isAdmin} label={t('sys.identOn')} /></Field>
+  <Field label={t('sys.identAsk')} help={t('sys.identAskHelp')} na={serverOnly ?? (disc.ident ? undefined : t('sys.identNeeds'))}>
+    <Toggle bind:checked={() => disc.auto, (v) => setIdent({ auto: v })} disabled={!!serverOnly || !disc.ident} label={t('sys.identAskShort')} /></Field>
+  <Field label={t('sys.identDhcp')} help={t('sys.identDhcpHelp')} na={serverOnly ?? (disc.ident ? undefined : t('sys.identNeeds'))}>
+    <Toggle bind:checked={() => disc.dhcp, (v) => setIdent({ dhcp: v })} disabled={!!serverOnly || !disc.ident} label={t('sys.identDhcpShort')} /></Field>
   {#if isBackend && disc.ident && disc.dhcp}
-    <div class="small" class:muted={disc.listening} class:err={!disc.listening && disc.dhcpError} role="status">{disc.listening ? `Listening on UDP 67. Heard from ${disc.fingerprints.length} device${disc.fingerprints.length === 1 ? '' : 's'} so far; devices show up when they next join.` : disc.dhcpError ? `Not listening: ${disc.dhcpError}. Port 67 needs a network that lets tikontrol bind it (see docs/DEPLOY.md).` : 'Starting…'}</div>
+    <div class="small" class:muted={disc.listening} class:err={!disc.listening && disc.dhcpError} role="status">{disc.listening ? t('sys.identListening', { n: disc.fingerprints.length }) : disc.dhcpError ? t('sys.identNotListening', { error: disc.dhcpError }) : t('sys.starting')}</div>
   {/if}
-  <Field label="Forget and identify again" help="Drops the DHCP fingerprints heard and what devices said about themselves, for every client, so identification starts over. Your own icon choices stay. One client: open it under Clients." na={serverOnly}>
-    <button class="btn" disabled={!!serverOnly} onclick={forgetAll}>Forget all</button></Field>
+  <Field label={t('sys.forget')} help={t('sys.forgetHelp')} na={serverOnly}>
+    <button class="btn" disabled={!!serverOnly} onclick={forgetAll}>{t('sys.forgetAll')}</button></Field>
   {#if forgetMsg}<div class="small" role="status">{forgetMsg}</div>{/if}
   {#if idMsg}<div class="err small" role="alert">{idMsg}</div>{/if}
 </Section>
 
-<Section title="Data retention" desc="How long tikontrol keeps its own history: traffic charts, events and per-client usage. Stored on the tikontrol server, not the router. Minute detail is kept for at most 7 days.">
-  <Field label="Keep history for" help={isBackend ? (isAdmin ? 'Shortening it deletes older history right away' : 'Only a site admin or admin can change this') : 'Available with the tikontrol server'}>
-    <select bind:value={keep.days} disabled={!isAdmin} aria-label="History retention">{#each [[1, '1 day'], [7, '7 days'], [30, '30 days'], [90, '90 days']] as [d, l]}<option value={d}>{l}</option>{/each}</select>
-    <button class="btn" disabled={!isAdmin || +keep.days === keep.saved} onclick={saveRetention}>Save</button></Field>
+<Section title={t('sys.retention')} desc={t('sys.retentionDesc')}>
+  <Field label={t('sys.keepFor')} help={isBackend ? (isAdmin ? t('sys.keepForHelp') : t('sys.onlyAdmin')) : t('sys.needServer')}>
+    <select bind:value={keep.days} disabled={!isAdmin} aria-label={t('sys.keepForAria')}>{#each [1, 7, 30, 90] as d}<option value={d}>{d === 1 ? t('sys.oneDay') : t('sys.days', { n: d })}</option>{/each}</select>
+    <button class="btn" disabled={!isAdmin || +keep.days === keep.saved} onclick={saveRetention}>{t('common.save')}</button></Field>
   {#if keep.msg}<div class="muted small" role="status">{keep.msg}</div>{/if}
 </Section>
 
-<Section title="Debug tools" desc="Run from the router. Read-only: ping, traceroute and a DNS cache lookup. Packet capture needs the sniff policy, which tikontrol doesn't use.">
+<Section title={t('sys.debug')} desc={t('sys.debugDesc')}>
   <div class="add">
-    <select bind:value={diag.tool} aria-label="Tool"><option value="ping">Ping</option><option value="traceroute">Traceroute</option><option value="dns">DNS cache lookup</option></select>
-    <input type="text" bind:value={diag.host} aria-label="Host" />
-    {#if diag.tool === 'ping'}<select bind:value={diag.count} aria-label="Count">{#each [1, 4, 10] as n}<option value={n}>{n}×</option>{/each}</select>{/if}
-    <button class="btn" disabled={busy || !diag.host} onclick={runDiag}>{busy ? 'Running…' : 'Run'}</button>
+    <select bind:value={diag.tool} aria-label={t('sys.tool')}><option value="ping">Ping</option><option value="traceroute">Traceroute</option><option value="dns">{t('sys.dnsLookup')}</option></select>
+    <input type="text" bind:value={diag.host} aria-label={t('sys.host')} />
+    {#if diag.tool === 'ping'}<select bind:value={diag.count} aria-label={t('sys.count')}>{#each [1, 4, 10] as n}<option value={n}>{n}×</option>{/each}</select>{/if}
+    <button class="btn" disabled={busy || !diag.host} onclick={runDiag}>{busy ? t('common.running') : t('common.run')}</button>
   </div>
   {#if diagErr}<div class="err small" role="alert">{diagErr}</div>{/if}
   {#if out}
@@ -292,59 +294,67 @@
     {#if out.rows.length}
       <div class="scroll"><table><thead><tr>{#each cols as c}<th>{c}</th>{/each}</tr></thead>
         <tbody>{#each out.rows as row}<tr class="nohover">{#each cols as c}<td class="mono small">{row[c] ?? ''}</td>{/each}</tr>{/each}</tbody></table></div>
-    {:else}<div class="muted small">No results.</div>{/if}
+    {:else}<div class="muted small">{t('common.noResults')}</div>{/if}
     {#if out.note}<div class="muted small">{out.note}</div>{/if}
   {/if}
 </Section>
 
-<Section title="Appearance" desc="Changes show right away and are saved in this browser, not on the router.">
-  <Field label="Look" help="Sets mode, colours and design in one go; fine-tune them below"><div class="opts" role="radiogroup" aria-label="Look">
+<Section title={t('sys.language')} desc={t('sys.languageDesc')}>
+  <Field label={t('sys.language')}>
+    <select value={lang.code} onchange={(e) => { const v = e.currentTarget.value; if (isLang(v)) setLang(v) }} aria-label={t('sys.language')}>
+      {#each Object.entries(LANGS) as [code, l] (code)}<option value={code} lang={code}>{l.label}</option>{/each}
+    </select></Field>
+</Section>
+
+<Section title={t('sys.appearance')} desc={t('sys.appearanceDesc')}>
+  <Field label={t('sys.look')} help={t('sys.lookHelp')}><div class="opts" role="radiogroup" aria-label={t('sys.look')}>
     {#each Object.entries(looks) as [id, l]}{@const c = palettes[l.palette][l.mode]}
       <label class="opt" class:on={!prefs.auto && prefs.theme === l.mode && prefs.palette === l.palette && prefs.design === l.design} title={l.desc}><input type="radio" name="look" value={id} onchange={() => Object.assign(prefs, { auto: false, theme: l.mode, palette: l.palette, design: l.design, tweaks: {} })} />
         <span class="sw" style:background={c.bg} style:border-color={c.line} style:border-radius={designs[l.design].radiusSm} aria-hidden="true"><i style:background={c.panel}></i><i style:background={c.accentBg}></i><i style:background={c.text}></i></span>{l.label}</label>
     {/each}
   </div></Field>
-  <Field label="Mode"><div class="opts" role="radiogroup" aria-label="Mode">
-    {#each [['auto', 'Auto (system)'], ['dark', 'Dark'], ['light', 'Light']] as const as [v, l]}{@const on = v === 'auto' ? prefs.auto : !prefs.auto && prefs.theme === v}
+  <Field label={t('sys.mode')}><div class="opts" role="radiogroup" aria-label={t('sys.mode')}>
+    {#each [['auto', t('sys.modeAuto')], ['dark', t('sys.modeDark')], ['light', t('sys.modeLight')]] as const as [v, l]}{@const on = v === 'auto' ? prefs.auto : !prefs.auto && prefs.theme === v}
       <label class="opt" class:on><input type="radio" name="mode" value={v} checked={on} onchange={() => { prefs.auto = v === 'auto'; if (v !== 'auto') prefs.theme = v }} />{l}</label>{/each}
   </div></Field>
-  <Field label="Colours" help="Every palette meets WCAG AA contrast in light and dark"><div class="opts" role="radiogroup" aria-label="Colours">
+  <Field label={t('sys.colours')} help={t('sys.coloursHelp')}><div class="opts" role="radiogroup" aria-label={t('sys.colours')}>
     {#each Object.entries(palettes) as [id, p]}{@const c = p[prefs.theme]}
       <label class="opt" class:on={prefs.palette === id}><input type="radio" name="palette" value={id} bind:group={prefs.palette} />
         <span class="sw" style:background={c.bg} style:border-color={c.line} aria-hidden="true"><i style:background={c.panel}></i><i style:background={c.accentBg}></i><i style:background={c.text}></i></span>{p.label}</label>
     {/each}
   </div></Field>
-  <Field label="Design" help="Corners, spacing, borders or shadows, font and icon lines"><div class="opts" role="radiogroup" aria-label="Design">
+  <Field label={t('sys.design')} help={t('sys.designHelp')}><div class="opts" role="radiogroup" aria-label={t('sys.design')}>
     {#each Object.entries(designs) as [id, d]}
       <label class="opt" class:on={prefs.design === id}><input type="radio" name="design" value={id} bind:group={prefs.design} />
         <span class="shape" style:border-radius={d.radiusSm} style:border-width={d.cardBorder} style:box-shadow={d.cardShadow} aria-hidden="true"></span>{d.label}</label>
     {/each}
   </div></Field>
-  <Field label="Fine-tune" help="Change one part of the design; Design default keeps the design's own choice"><div class="tweaks">
-    {#each Object.entries(tweaks) as [k, t]}
-      <label class="tw"><span class="small muted">{t.label}</span>
-        <select value={prefs.tweaks[k as keyof Tweaks] ?? ''} onchange={(e) => { const v = e.currentTarget.value; const n: Tweaks = { ...prefs.tweaks }; if (v) n[k as keyof Tweaks] = v; else delete n[k as keyof Tweaks]; prefs.tweaks = n }} aria-label={t.label}>
-          <option value="">Design default</option>
-          {#each Object.entries(t.options) as [id, o]}<option value={id}>{o.label}</option>{/each}
+  <Field label={t('sys.fineTune')} help={t('sys.fineTuneHelp')}><div class="tweaks">
+    {#each Object.entries(tweaks) as [k, tw]}
+      <label class="tw"><span class="small muted">{tw.label}</span>
+        <select value={prefs.tweaks[k as keyof Tweaks] ?? ''} onchange={(e) => { const v = e.currentTarget.value; const n: Tweaks = { ...prefs.tweaks }; if (v) n[k as keyof Tweaks] = v; else delete n[k as keyof Tweaks]; prefs.tweaks = n }} aria-label={tw.label}>
+          <option value="">{t('sys.designDefault')}</option>
+          {#each Object.entries(tw.options) as [id, o]}<option value={id}>{o.label}</option>{/each}
         </select></label>
     {/each}
-    {#if Object.keys(prefs.tweaks).length}<button class="btn small" type="button" onclick={() => (prefs.tweaks = {})}>Reset</button>{/if}
+    {#if Object.keys(prefs.tweaks).length}<button class="btn small" type="button" onclick={() => (prefs.tweaks = {})}>{t('common.reset')}</button>{/if}
   </div></Field>
-  <div class="preview" role="group" aria-label="Preview">
-    <div class="card"><div class="row between"><b>Preview</b><span class="pill ok"><span class="dot ok"></span>Online</span></div>
-      <p class="muted small">Muted text, <a href="#/settings/system">a link</a> and status: <span class="pill warn">Warning</span> <span class="pill bad">Offline</span></p>
-      <div class="row"><button class="btn primary" type="button">Primary</button><button class="btn" type="button"><Icon name="edit" size={14} />Button</button><Toggle checked label="Example switch" /></div>
+  <div class="preview" role="group" aria-label={t('sys.preview')}>
+    <div class="card"><div class="row between"><b>{t('sys.preview')}</b><span class="pill ok"><span class="dot ok"></span>{t('sys.previewOnline')}</span></div>
+      <p class="muted small">{t('sys.previewText')} <a href="#/settings/system">{t('sys.previewLink')}</a> {t('sys.previewStatus')} <span class="pill warn">{t('sys.previewWarning')}</span> <span class="pill bad">{t('sys.previewOffline')}</span></p>
+      <div class="row"><button class="btn primary" type="button">{t('sys.previewPrimary')}</button><button class="btn" type="button"><Icon name="edit" size={14} />{t('sys.previewButton')}</button><Toggle checked label={t('sys.previewSwitch')} /></div>
     </div>
   </div>
 </Section>
 
-<Section title="Safe apply" desc="Every change arms an automatic undo. If you don't press Keep in time, the router rolls back.">
-  <Field label="Revert after" help="5 minutes for now"><select bind:value={safe.minutes} disabled={isBackend}><option value={2}>2 minutes</option><option value={5}>5 minutes</option><option value={10}>10 minutes</option></select></Field>
+<Section title={t('sys.safeApply')} desc={t('sys.safeApplyDesc')}>
+  <Field label={t('sys.revertAfter')} help={t('sys.revertAfterHelp')}><select bind:value={safe.minutes} disabled={isBackend}>{#each [2, 5, 10] as n}<option value={n}>{t('sys.minutes', { n })}</option>{/each}</select></Field>
 </Section>
 
-<Section title="About" desc="What tikontrol is, and what it is not.">
-  <p class="muted small about">{NOTICE}</p>
-  <p class="small about">tikontrol {VERSION}{#if card} · <button class="link" onclick={() => (whatsNew.open = card)}>What’s new</button>{/if}{#if pastCards.length} · Earlier:{#each pastCards as r (r.version)} <button class="link" onclick={() => (whatsNew.open = r)} aria-label="What’s new in {r.version}">{r.version}</button>{/each}{/if}</p>
+<Section title={t('sys.about')} desc={t('sys.aboutDesc')}>
+  <!-- the legal notice is English only on purpose (lib/legal.ts) -->
+  <p class="muted small about" lang="en">{NOTICE}</p>
+  <p class="small about">tikontrol {VERSION}{#if card} · <button class="link" onclick={() => (whatsNew.open = card)}>{t('sys.whatsNew')}</button>{/if}{#if pastCards.length} · {t('sys.earlier')}{#each pastCards as r (r.version)} <button class="link" onclick={() => (whatsNew.open = r)} aria-label={t('sys.whatsNewIn', { version: r.version })}>{r.version}</button>{/each}{/if}</p>
 </Section>
 
 <style>

@@ -2,6 +2,7 @@ import { mount } from 'svelte'
 import './app.css'
 import { api, boot, preload } from './lib/backend'
 import { applyTheme } from './lib/themes'
+import './lib/lang.svelte' // sets <html lang> before any page shows
 
 // Decide what to show before the app (and data.ts, which reads the first snapshot) is loaded.
 const target = document.getElementById('app')!
