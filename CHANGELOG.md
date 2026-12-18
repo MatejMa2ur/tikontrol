@@ -7,6 +7,10 @@ still waiting for a test on real hardware.
 
 ## [Unreleased]
 
+- **Port drawings always fit:** the router drawing on the Dashboard, drawers and pages scales to the space it has
+  instead of scrolling sideways. On dense switches the ports in the list under the drawing are buttons too, so each
+  port still has a full-size target.
+
 ## [0.3.0] - 2026-12-18
 
 ### Highlights
