@@ -7,6 +7,9 @@
   import Field from '../lib/ui/Field.svelte'
   import Toggle from '../lib/ui/Toggle.svelte'
   import { wgIntent, wgRows, quotaText, quotaOk, rateOk } from '../lib/walled'
+  import { httpsUrl, langTag, secretOk, dnsNameOk, translationsWhy, imageType, MAX_IMAGE_BYTES, type Translation } from '../lib/portal'
+  import { api } from '../lib/backend'
+  import { isBackend } from '../lib/data'
 
   let { tab = 'portal' }: { tab?: string } = $props()
   const list = (v: unknown): any[] => (Array.isArray(v) ? v : [])
@@ -94,9 +97,49 @@
   const colourOk = $derived(/^#[0-9a-fA-F]{6}$/.test(portal.color))
   // why a primary button is disabled, said next to it
   const portalWhy = $derived(!portal.on ? 'Turn the guest portal on first.' : !useSsid ? '' : !master ? 'No Wi-Fi radio to put the guest SSID on.' : !ssidOk ? 'Guest SSID: 1 to 32 bytes, no spaces at the ends.' : !passOk ? 'Guest password: 8 to 63 plain characters.' : '')
-  const pageWhy = $derived(!ours ? '' : !portal.on ? 'Turn the guest portal on first.' : !portal.title.trim() ? 'Give the page a title.' : !colourOk ? 'Pick a brand colour.' : '')
-  const uploadPage = () => review('Branded login page', ['/file/add name=tik-guest-html type=directory', '/file/add name=tik-guest-html/login.html contents=…', '/ip/hotspot/profile/set [find name="tik-guest"] html-directory=tik-guest-html'], { kind: 'hotspot-page', title: portal.title, message: portal.text, color: portal.color })
-  const defaultPage = () => review("Use RouterOS's default login page", ['/ip/hotspot/profile/set [find name="tik-guest"] html-directory=hotspot', '/file/remove [find name="tik-guest-html"]'], { kind: 'remove-hotspot-page' })
+  // page extras: its text in more languages, a page after login, and a logo or background image (checked here and on the
+  // server by its magic bytes, then uploaded to the router by hand: the RouterOS API can't write image files)
+  let extra = $state({ lang: 'en', translations: [] as Translation[], redirect: '', imageUse: 'logo' as 'logo' | 'background', image: null as null | { type: string; logo: string; background: string; url: string }, imageErr: '' })
+  const redirectErr = $derived(extra.redirect.trim() ? (typeof httpsUrl(extra.redirect) === 'string' ? `After login: ${httpsUrl(extra.redirect)}` : '') : '')
+  const langErr = $derived(!langTag(extra.lang || 'en') ? 'Language: a code such as en, de or pt-BR.' : translationsWhy(extra.lang, extra.translations))
+  const imageFile = $derived(extra.image ? (extra.imageUse === 'logo' ? extra.image.logo : extra.image.background) : '')
+  async function pickImage(e: Event) {
+    const f = (e.currentTarget as HTMLInputElement).files?.[0]
+    extra.image = null
+    extra.imageErr = ''
+    if (!f) return
+    const bytes = new Uint8Array(await f.arrayBuffer())
+    if (!imageType(bytes)) { extra.imageErr = 'Use a PNG, JPEG or WebP image.'; return }
+    if (bytes.length > MAX_IMAGE_BYTES) { extra.imageErr = 'The image is at most about 100 KB: guests load it before they log in.'; return }
+    const url = await new Promise<string>((ok) => { const r = new FileReader(); r.onload = () => ok(String(r.result)); r.readAsDataURL(f) })
+    if (!isBackend) { const t = imageType(bytes)!; const x = t === 'jpeg' ? 'jpg' : t; extra.image = { type: t, logo: `logo.${x}`, background: `background.${x}`, url }; return }
+    try { extra.image = { ...(await api<{ type: string; logo: string; background: string }>('/hotspot/portal-image', { method: 'POST', body: { image: url } })), url } } catch (err) { extra.imageErr = (err as Error).message }
+  }
+  const pageWhy = $derived(!ours ? '' : !portal.on ? 'Turn the guest portal on first.' : !portal.title.trim() ? 'Give the page a title.' : !colourOk ? 'Pick a brand colour.' : langErr || redirectErr || extra.imageErr)
+  const pageIntent = () => ({ kind: 'hotspot-page', title: portal.title, message: portal.text, color: portal.color, lang: langTag(extra.lang || 'en') ?? 'en',
+    translations: extra.translations.map((t) => ({ lang: langTag(t.lang) ?? t.lang, title: t.title, message: t.message })), redirect: extra.redirect.trim(), image: imageFile })
+  const uploadPage = () => review('Branded login page', ['/file/add name=tik-guest-html type=directory', '/file/add name=tik-guest-html/login.html contents=…', '/ip/hotspot/profile/set [find name="tik-guest"] html-directory=tik-guest-html'], pageIntent())
+  const defaultPage = () => review("Use RouterOS's default login page", ['/ip/hotspot/profile/set [find name="tik-guest"] html-directory=hotspot', '/file/remove [find name="tik-guest-html"]', '/ip/hotspot/walled-garden/remove [find comment~"^tik:portal:"]'], { kind: 'remove-hotspot-page' })
+
+  // guest login: RADIUS, an external captive portal, HTTPS. Read back from the guest profile and the walled garden.
+  const yes = (v: unknown) => v === true || v === 'true' || v === 'yes'
+  const usesRadius = yes(hprof?.['use-radius'])
+  const usesHttps = loginBy.includes('https')
+  const portalHost = String(list(raw.walledGarden).find((w) => String(w.comment ?? '').startsWith('tik:portal:'))?.['dst-host'] ?? '')
+  const certs = list(raw.certificates).map((c) => String(c.name ?? '')).filter(Boolean)
+  // the secret lives only in this field and the intent sent to the server; it is never shown back or kept
+  let rad = $state({ address: '', secret: '', accounting: false })
+  const radWhy = $derived(!/^\d{1,3}(\.\d{1,3}){3}$/.test(rad.address.trim()) ? 'RADIUS server: an IPv4 address.' : rad.secret && !secretOk(rad.secret) ? 'Shared secret: 8-64 plain characters.' : '')
+  const applyRadius = () => { review('Guest logins through RADIUS', [`/radius/add address=${rad.address.trim()} secret="********" service=hotspot comment=tik:hsradius:${rad.address.trim()}`, `/ip/hotspot/profile/set [find name="tik-guest"] use-radius=yes radius-accounting=${rad.accounting ? 'yes' : 'no'}`], { kind: 'hotspot-radius', address: rad.address.trim(), secret: rad.secret, accounting: rad.accounting }); rad.secret = '' }
+  const removeRadius = () => review('Guest logins without RADIUS', ['/ip/hotspot/profile/set [find name="tik-guest"] use-radius=no radius-accounting=no'], { kind: 'remove-hotspot-radius' })
+  let ext = $state('')
+  const extParsed = $derived(ext.trim() ? httpsUrl(ext) : undefined)
+  const extErr = $derived(typeof extParsed === 'string' ? extParsed : '')
+  const applyExternal = () => { if (typeof extParsed !== 'object') return; review(`External captive portal at ${extParsed.host}`, ['/file/set [find name="tik-guest-html/login.html"] contents=… (redirect page)', `/ip/hotspot/walled-garden/add dst-host=${extParsed.host} action=allow comment=tik:portal:${extParsed.host}`], { kind: 'hotspot-external-portal', url: extParsed.url }) }
+  let tls = $state({ certificate: String(hprof?.['ssl-certificate'] ?? '') === 'none' ? '' : String(hprof?.['ssl-certificate'] ?? ''), dns: String(hprof?.['dns-name'] ?? '') })
+  const tlsWhy = $derived(!tls.certificate ? 'Pick a certificate (with its private key) on the router.' : !dnsNameOk(tls.dns) ? 'DNS name: a full name such as wifi.example.net.' : '')
+  const applyHttps = () => review('Guest login page over HTTPS', [`/ip/hotspot/profile/set [find name="tik-guest"] login-by=…,https ssl-certificate=${tls.certificate} dns-name=${tls.dns.trim()}`], { kind: 'hotspot-https', certificate: tls.certificate, dns_name: tls.dns.trim() })
+  const removeHttps = () => review('Guest login page over plain HTTP', ['/ip/hotspot/profile/set [find name="tik-guest"] login-by=… ssl-certificate=none'], { kind: 'remove-hotspot-https' })
   const batch = (vs: V[]) => vs.filter((v) => v.created === vs[0].created)
   // a batch's own speed limit lives on its user profile tik-voucher-<batch>; rate-limit is upload/download as the router sees it
   const speedOf = (profile: string) => {
@@ -164,6 +207,22 @@
         <Field label="Title"><input type="text" bind:value={portal.title} maxlength="60" /></Field>
         <Field label="Message"><input type="text" bind:value={portal.text} maxlength="240" /></Field>
         <Field label="Brand colour"><input type="color" bind:value={portal.color} /></Field>
+        <Field label="Language" help="Of the title and message, e.g. en"><input type="text" bind:value={extra.lang} maxlength="12" style="width:90px" /></Field>
+        {#each extra.translations as t, i}
+          <div class="row tr">
+            <input type="text" bind:value={t.lang} maxlength="12" placeholder="de" aria-label={`Language ${i + 2} code`} style="width:70px" />
+            <input type="text" bind:value={t.title} maxlength="60" placeholder="Title" aria-label={`Language ${i + 2} title`} />
+            <input type="text" bind:value={t.message} maxlength="240" placeholder="Message" aria-label={`Language ${i + 2} message`} />
+            <button class="btn small" onclick={() => (extra.translations = extra.translations.filter((_, j) => j !== i))} aria-label={`Remove language ${i + 2}`}>Remove</button>
+          </div>
+        {/each}
+        {#if extra.translations.length < 4}<div><button class="btn small" onclick={() => (extra.translations = [...extra.translations, { lang: '', title: '', message: '' }])}><Icon name="plus" size={12} /> Add a language</button> <span class="muted small">Guests see the one their browser prefers and can switch.</span></div>{/if}
+        <Field label="After login, open" help="An https page instead of the one the guest asked for; empty to keep theirs"><input type="url" bind:value={extra.redirect} maxlength="300" placeholder="https://www.example.net/welcome" /></Field>
+        <Field label="Image" help="PNG, JPEG or WebP, up to about 100 KB. You upload it to the router yourself (WinBox or WebFig: Files); tikontrol checks it and names the file.">
+          <input type="file" accept="image/png,image/jpeg,image/webp" onchange={pickImage} />
+        </Field>
+        {#if extra.image}<Field label="Show it as"><select bind:value={extra.imageUse}><option value="logo">Logo above the title</option><option value="background">Page background</option></select></Field>
+          <div class="muted small">Upload it as <span class="mono">tik-guest-html/{imageFile}</span>. <button class="btn small" onclick={() => (extra.image = null)}>No image</button></div>{/if}
         <div class="muted small">{#if !ours}Set up the guest portal first; then the page can be written to the router.{:else if branded}The router serves a branded page. Its title, message and colour aren't read back: uploading again replaces it.{:else}The router serves its default login page.{/if}</div>
         <div class="r">
           {#if branded}<button class="btn" onclick={defaultPage}>Use default page</button>{/if}
@@ -172,8 +231,8 @@
       </Section>
       <div class="preview">
         <div class="phone">
-          <div class="screen" style="--brand:{portal.color}">
-            <div class="logo"><Icon name="wifi" size={22} /></div>
+          <div class="screen" style="--brand:{portal.color}" style:background-image={extra.image && extra.imageUse === 'background' ? `url(${extra.image.url})` : undefined}>
+            {#if extra.image && extra.imageUse === 'logo'}<img class="plogo" src={extra.image.url} alt="" />{:else}<div class="logo"><Icon name="wifi" size={22} /></div>{/if}
             <h2>{portal.title}</h2>
             <p>{portal.text}</p>
             {#if portal.auth === 'voucher'}<input type="text" placeholder="Voucher code" disabled />{/if}
@@ -184,6 +243,33 @@
         <div class="muted small c">Preview{useSsid && !ours ? ` · ${portal.ssid}` : ''}</div>
       </div>
     </div>
+    <Section title="Guest login" desc="Who checks a guest's login and where the login page lives. Each is a change of its own through Safe apply." ros="/ip/hotspot/profile/print proplist=login-by,use-radius,radius-accounting,ssl-certificate,dns-name; /radius/print proplist=address,service,comment,disabled">
+      {#if !ours}<div class="muted small">Set up the guest portal first.</div>{:else}
+        <h3 class="sub">RADIUS</h3>
+        <div class="muted small">{usesRadius ? `Guests log in through RADIUS${yes(hprof?.['radius-accounting']) ? ', with accounting' : ''}.` : 'Guests log in with vouchers or the terms only.'} RADIUS is asked for user name and password logins (vouchers or an external portal), not for accept-terms.</div>
+        {#if usesRadius}<div class="r"><button class="btn" onclick={removeRadius}>Stop using RADIUS</button></div>{:else}
+          <Field label="RADIUS server"><input type="text" bind:value={rad.address} placeholder="192.0.2.10" /></Field>
+          <Field label="Shared secret" help="Only if the router has no RADIUS entry for this server yet. Sent to the router once; tikontrol never stores or shows it."><input type="password" bind:value={rad.secret} autocomplete="off" /></Field>
+          <Field label="Accounting" help="Report each guest's session and data to the server"><Toggle bind:checked={rad.accounting} label="RADIUS accounting" /></Field>
+          <div class="r"><span class="muted small" aria-live="polite">{rad.address ? radWhy : ''} </span><button class="btn primary" disabled={!!radWhy} onclick={applyRadius}>Review & apply</button></div>
+        {/if}
+        <h3 class="sub">External captive portal</h3>
+        <div class="muted small">{portalHost ? `Guests are sent to ${portalHost}. "Use default page" above stops it.` : 'Send guests to a login page on another site (a hotspot service you use). It sees each guest\'s MAC and IP address and decides who gets online.'}</div>
+        <div class="row wg">
+          <label for="ext-url" class="small">Portal URL</label>
+          <input id="ext-url" type="url" bind:value={ext} maxlength="300" placeholder="https://portal.example.net/login" aria-describedby={extErr ? 'ext-err' : undefined} aria-invalid={!!extErr} />
+          <button class="btn primary" disabled={typeof extParsed !== 'object'} onclick={applyExternal}>Review</button>
+        </div>
+        <div class="muted small" aria-live="polite">{#if extErr}<span id="ext-err">{extErr}</span>{/if}</div>
+        <h3 class="sub">HTTPS login page</h3>
+        <div class="muted small">{usesHttps ? `The login page is served over HTTPS (${hprof?.['ssl-certificate'] ?? ''}).` : 'The login page is plain HTTP.'} Guests see a certificate error unless the certificate is issued for the hotspot's DNS name by an authority their devices trust.</div>
+        {#if usesHttps}<div class="r"><button class="btn" onclick={removeHttps}>Use plain HTTP</button></div>{:else}
+          <Field label="Certificate" help="One on the router, with its private key"><select bind:value={tls.certificate}><option value="">Choose…</option>{#each certs as c}<option value={c}>{c}</option>{/each}</select></Field>
+          <Field label="Hotspot DNS name" help="The name in the certificate, e.g. wifi.example.net"><input type="text" bind:value={tls.dns} placeholder="wifi.example.net" /></Field>
+          <div class="r"><span class="muted small" aria-live="polite">{tlsWhy} </span><button class="btn primary" disabled={!!tlsWhy} onclick={applyHttps}>Review & apply</button></div>
+        {/if}
+      {/if}
+    </Section>
     <Section title="Walled garden" desc="Sites and networks guests can reach before they log in, e.g. a payment page or your own website. Everything else waits for the login." ros="/ip/hotspot/walled-garden/print; /ip/hotspot/walled-garden/ip/print">
       <div class="row wg">
         <label for="wg-new" class="small">Allow before login</label>
@@ -244,6 +330,9 @@
   .sub { font-size: 13px; margin: 18px 0 6px; }
   .vl { display: inline-flex; gap: 4px; align-items: center; }
   .wg { gap: 8px; align-items: center; } .wg input { flex: 1; min-width: 0; }
+  .tr { gap: 6px; margin: 4px 0; } .tr input { flex: 1; min-width: 0; }
+  .plogo { max-width: 120px; max-height: 60px; }
+  .screen { background-size: cover; background-position: center; }
   .batch { margin-top: 10px; padding: 4px 0; gap: 8px; }
   .preview { display: grid; justify-items: center; gap: 8px; position: sticky; top: 62px; }
   .phone { width: 250px; height: 480px; border-radius: 34px; border: 8px solid #222; background: #fff; overflow: hidden; box-shadow: var(--shadow); }

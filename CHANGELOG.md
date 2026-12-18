@@ -32,6 +32,17 @@ still waiting for a test on real hardware.
   (`tik.lang`); without a choice, the browser's language is used when tikontrol has it. The page sets `<html lang>`.
   Translated so far: navigation, top bar, sign-in screen, the Safe apply dialog, common buttons, the Settings menu and
   Settings → System; other pages stay in English for now. The legal notice stays in English.
+- **Guest login through RADIUS** (Hotspot › Guest portal › Guest login): the guest hotspot asks a RADIUS server
+  (`hotspot-radius`, High risk), optionally with accounting. The shared secret goes to the router only: masked in
+  every preview, never stored, read back or put in the revert job. Turning it off leaves the `/radius` entry.
+- **External captive portal:** the guest login page redirects to an https portal on another site with the standard
+  hotspot variables, and its host goes into the walled garden (`hotspot-external-portal`, High risk: guests and their
+  MAC and IP addresses go to a third party). Both are refused over MCP, and hotspot operators can't apply them.
+- **Branded page extras:** the text in up to five languages, a page to open after login, and a logo or background
+  image (PNG, JPEG or WebP up to about 100 KB, checked by its magic bytes with the new
+  `POST /api/v1/hotspot/portal-image`; you upload it to the router by hand). Everything stays escaped and local.
+- **HTTPS login page** (`hotspot-https`): with a certificate on the router and a DNS name, with a warning that guests
+  see certificate errors unless the certificate is trusted for that name.
 
 ## [0.2.0] - 2026-12-17
 
