@@ -59,7 +59,8 @@ function rowsOf(raw: any): { pkg: Pkg; rows: Radio[] } {
         freq, auto: fixedFreq(w['channel.frequency']) === undefined, dfs: !!ch.dfs || (!!freq && freq >= 5260 && freq <= 5720),
         auth: Array.isArray(w['security.authentication-types']) ? w['security.authentication-types'] : undefined,
         pmf: str(w['security.management-protection']), isolated: on(w['datapath.client-isolation']),
-        rateSet: '', bRates: [], wps: str(w['security.wps']) === 'push-button', comment: str(w.comment),
+        // ponytail: security.wps defaults to push-button, so a value the API leaves out is read as on (HARDWARE_TESTS)
+        rateSet: '', bRates: [], wps: str(w['security.wps'] ?? 'push-button') === 'push-button', comment: str(w.comment),
       })
     }
   })

@@ -1,7 +1,7 @@
 // Run from the repo root: node --test tests/meshlink.test.ts
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { generatePassphrase, linkQuality, meshUplink, remoteScript, validUplinkPass, validUplinkSsid } from '../src/ui/src/lib/meshlink.ts'
+import { apRows, apSsids, generatePassphrase, isUplink, linkQuality, meshUplink, remoteScript, validUplinkPass, validUplinkSsid } from '../src/ui/src/lib/meshlink.ts'
 import { normalizeWifi } from '../src/ui/src/lib/hardware.ts'
 
 const PASS = 'Ab3dEf6hIj9kLm2nOp5qRs8t'
@@ -21,7 +21,9 @@ test('remote script for both packages, only from valid values', () => {
   assert.match(legacy, /^# tikontrol: wireless uplink\. Run this on the OTHER MikroTik/)
   assert.ok(legacy.includes(`/interface wireless security-profiles add name=tik-mesh mode=dynamic-keys authentication-types=wpa2-psk wpa2-pre-shared-key="${PASS}" comment=tik:mesh`))
   assert.ok(legacy.includes('/interface wireless set [find name="wlan2"] mode=station-bridge ssid="tik-uplink" security-profile=tik-mesh disabled=no'))
-  assert.ok(legacy.includes('/interface bridge port add bridge="bridge" interface="wlan2" comment=tik:mesh'))
+  // re-runnable: the old profile goes first, the bridge port is only added once
+  assert.ok(legacy.indexOf('security-profiles remove [find name="tik-mesh"]') < legacy.indexOf('security-profiles add name=tik-mesh'))
+  assert.ok(legacy.includes(':if ([:len [/interface bridge port find interface="wlan2"]] = 0) do={ /interface bridge port add bridge="bridge" interface="wlan2" comment=tik:mesh }'))
   const wifi = remoteScript('up.5', PASS, { pkg: 'wifi', radio: 'wifi1', bridge: 'br-lan' })!
   assert.ok(wifi.includes(`/interface wifi set [find name="wifi1"] configuration.mode=station-bridge configuration.ssid="up.5" security.authentication-types=wpa2-psk,wpa3-psk security.passphrase="${PASS}" datapath.bridge="br-lan" disabled=no`))
   // anything that could break out of a quoted value or start a new command is refused
@@ -58,4 +60,12 @@ test('the uplink and the access points on it, from either package', () => {
   assert.equal(linkQuality(undefined), 'unknown')
   assert.equal(meshUplink(normalizeWifi({ wifi: [{ name: 'wlan1' }] })), undefined)
   assert.equal(meshUplink({}), undefined)
+})
+
+test('the uplink is kept out of the SSID list, the editor and the Enterprise picker', () => {
+  const rows = [{ name: 'wlan1', ssid: 'Home' }, { name: 'tik-mesh', ssid: 'tik-uplink', comment: 'tik:mesh' }, { name: 'wlan3', ssid: 'Cafe', comment: 'tik:guest:cafe:wlan1' }]
+  assert.deepEqual(apRows(rows).map((w) => w.name), ['wlan1', 'wlan3'])
+  assert.ok(isUplink(rows[1]) && !isUplink(rows[2]))
+  assert.deepEqual(apSsids([{ ssid: 'Home' }, { ssid: 'tik-uplink' }, { ssid: 'Cafe' }], rows).map((s) => s.ssid), ['Home', 'Cafe'])
+  assert.deepEqual(apRows(undefined), [])
 })
