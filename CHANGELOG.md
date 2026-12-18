@@ -20,6 +20,18 @@ still waiting for a test on real hardware.
   shows a RouterOS script to paste on the other AP, which joins as a station-bridge. tikontrol only changes the router
   it manages. Access points on the uplink are listed with their signal and rate. Removing it is one-shot (the
   passphrase is never read back) and web UI only too. The uplink is not offered as an ordinary SSID. Not yet checked on real hardware.
+- **Wi-Fi and VPN profiles:** Settings → WiFi (QR & profiles, per SSID) and VPN → Connect a device offer one download
+  per device: an Apple `.mobileconfig` with the Wi-Fi network and, from Connect a device, the WireGuard tunnel (run by
+  the WireGuard app's own VPN provider, since iOS and macOS have no built-in WireGuard; install the app first), a
+  Windows Wi-Fi profile (`netsh wlan add profile`), the Android Wi-Fi QR code and the WireGuard `.conf`, together in a
+  `.zip`. Everything is made in the browser from the password typed there; the server stores nothing new. The Apple
+  profile is unsigned, so iOS shows it as “Unsigned”. SSIDs and passwords are escaped, and control characters a
+  profile can't hold are refused. WPA-Enterprise networks, and ones whose security the router doesn't report, get no profile. Not yet tested on a real iPhone, Android
+  phone or Windows PC.
+- **UI language:** English, Slovak, Czech and German, picked in Settings → System → Language and kept in this browser
+  (`tik.lang`); without a choice, the browser's language is used when tikontrol has it. The page sets `<html lang>`.
+  Translated so far: navigation, top bar, sign-in screen, the Safe apply dialog, common buttons, the Settings menu and
+  Settings → System; other pages stay in English for now. The legal notice stays in English.
 
 ## [0.2.0] - 2026-12-17
 
