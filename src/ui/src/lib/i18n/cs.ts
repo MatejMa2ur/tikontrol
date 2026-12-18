@@ -42,7 +42,7 @@ export const cs: Dict = {
   'bar.theme': 'Přepnout motiv',
   'bar.router': 'Router',
   'bar.routerShown': 'Zobrazený router',
-  'bar.signedInAs': 'Přihlášen jako {user}',
+  'bar.signedInAs': 'Účet: {user}',
   'bar.accountMenu': 'Nabídka účtu {user}',
   'bar.role': 'Vaše role: {role}',
   'bar.mikrotikAccount': '(účet MikroTik)',

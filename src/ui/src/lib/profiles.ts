@@ -8,6 +8,8 @@
 //
 // The Apple profile is unsigned: iOS and macOS show it as "Unsigned" (or "Not Verified") when it is installed.
 
+import { apRows } from './meshlink.ts'
+
 export type Security = 'open' | 'owe' | 'wpa2' | 'wpa3' | 'wpa2-wpa3'
 export type WifiNet = { ssid: string; security: Security | string; password?: string; hidden?: boolean }
 
@@ -27,19 +29,24 @@ export const wifiEscape = (v: string) => v.replace(/([\\;,:"])/g, '\\$1')
 export const noPassword = (sec: string) => sec === 'open' || sec === 'owe'
 
 /** Security from the router's authentication types (lib/hardware.ts normalizeWifi `auth`: [] = open, undefined = unknown). */
-export const securityOf = (auth?: string[]): Security | 'eap' =>
-  !auth ? 'wpa2' : !auth.length ? 'open' : auth.some((a) => a.includes('eap')) ? 'eap' : auth.includes('owe') ? 'owe' : auth.includes('wpa3-psk') ? (auth.includes('wpa2-psk') ? 'wpa2-wpa3' : 'wpa3') : 'wpa2'
+export const securityOf = (auth?: string[]): Security | 'eap' | 'unknown' =>
+  !auth ? 'unknown' : !auth.length ? 'open' : auth.some((a) => a.includes('eap')) ? 'eap' : auth.includes('owe') ? 'owe' : auth.includes('wpa3-psk') ? (auth.includes('wpa2-psk') ? 'wpa2-wpa3' : 'wpa3') : 'wpa2'
 
-/** The SSIDs a profile can be made for, one per name: WPA-Enterprise networks are left out (each person has their own login). */
+/** The SSIDs a profile can be made for, one per name: WPA-Enterprise networks (each person has their own login) and
+ * ones whose security the router didn't report are left out, so a profile never guesses the wrong type. */
 export function profileNets(rows: unknown): { name: string; security: Security; hidden: boolean }[] {
   const out = new Map<string, { name: string; security: Security; hidden: boolean }>()
-  for (const w of Array.isArray(rows) ? rows : []) {
+  // the wireless uplink between access points (lib/meshlink.ts) is never offered to a device
+  for (const w of apRows(rows)) {
     const name = typeof w?.ssid === 'string' ? w.ssid : ''
     const sec = securityOf(Array.isArray(w?.auth) ? w.auth : undefined)
-    if (name && sec !== 'eap' && !out.has(name)) out.set(name, { name, security: sec, hidden: w['hide-ssid'] === true })
+    if (name && sec !== 'eap' && sec !== 'unknown' && !out.has(name)) out.set(name, { name, security: sec, hidden: w['hide-ssid'] === true || w['hide-ssid'] === 'true' })
   }
   return [...out.values()]
 }
+
+/** 64 hex digits: a raw WPA key, not a passphrase. */
+export const isHexKey = (p: string) => /^[0-9a-f]{64}$/i.test(p)
 
 /** Checks before any file is made: a readable SSID, and a WPA password of 8 to 63 characters (or 64 hex digits). */
 export function wifiProblem(n: WifiNet, needPassword = true): string | undefined {
@@ -49,7 +56,8 @@ export function wifiProblem(n: WifiNet, needPassword = true): string | undefined
   const p = n.password ?? ''
   if (!p) return needPassword ? 'Type the Wi-Fi password' : undefined
   if (BAD_XML.test(p)) return 'The password has a control character a profile can’t hold'
-  if (!(p.length >= 8 && p.length <= 63) && !/^[0-9a-fA-F]{64}$/.test(p)) return 'A WPA password has 8 to 63 characters'
+  // a passphrase is 8 to 63 printable ASCII characters (IEEE 802.11), or a raw key of 64 hex digits
+  if (!/^[\x20-\x7E]{8,63}$/.test(p) && !isHexKey(p)) return 'A WPA password has 8 to 63 printable ASCII characters (no accents or emoji)'
   return undefined
 }
 
@@ -116,7 +124,8 @@ export function mobileconfig(o: { device: string; wifi?: WifiNet; wg?: { name: s
   if (o.wifi) {
     const p = wifiProblem(o.wifi, false)
     if (p) throw new Error(p)
-    const uuid = stableUuid('wifi', o.wifi.ssid)
+    // per device and SSID: two profiles for the same SSID must not clash on iOS
+    const uuid = stableUuid('wifi', o.device, o.wifi.ssid)
     const w: Record<string, Plist> = {
       PayloadType: 'com.apple.wifi.managed', PayloadVersion: 1, PayloadIdentifier: `tikontrol.wifi.${uuid}`, PayloadUUID: uuid,
       PayloadDisplayName: `Wi-Fi ${o.wifi.ssid}`, SSID_STR: o.wifi.ssid, HIDDEN_NETWORK: !!o.wifi.hidden, AutoJoin: true,
@@ -156,7 +165,7 @@ export function windowsProfile(n: WifiNet): string {
   if (p) throw new Error(p)
   const open = noPassword(n.security)
   const name = xmlEscape(n.ssid)
-  const key = open ? '' : `\n\t\t\t<sharedKey>\n\t\t\t\t<keyType>passPhrase</keyType>\n\t\t\t\t<protected>false</protected>\n\t\t\t\t<keyMaterial>${xmlEscape(n.password ?? '')}</keyMaterial>\n\t\t\t</sharedKey>`
+  const key = open ? '' : `\n\t\t\t<sharedKey>\n\t\t\t\t<keyType>${isHexKey(n.password ?? '') ? 'networkKey' : 'passPhrase'}</keyType>\n\t\t\t\t<protected>false</protected>\n\t\t\t\t<keyMaterial>${xmlEscape(n.password ?? '')}</keyMaterial>\n\t\t\t</sharedKey>`
   return `<?xml version="1.0"?>
 <WLANProfile xmlns="http://www.microsoft.com/networking/WLAN/profile/v1">
 \t<name>${name}</name>
@@ -229,7 +238,7 @@ export function zip(files: { name: string; text: string }[]): Uint8Array {
 export function deviceBundle(o: { device: string; wifi?: WifiNet; wg?: { name: string; conf: string; file: string; platform?: keyof typeof WG_APP }; qrSvg?: string }): { name: string; text: string }[] {
   const base = fileSafe(o.device, 'device')
   const files: { name: string; text: string }[] = []
-  const wifiOk = o.wifi && !wifiProblem(o.wifi)
+  const wifiOk = !!o.wifi && !wifiProblem(o.wifi)
   if (o.wifi || o.wg) files.push({ name: `${base}.mobileconfig`, text: mobileconfig({ device: o.device, wifi: o.wifi, wg: o.wg }) })
   if (o.wifi && wifiOk) {
     files.push({ name: `${base}-windows-wifi.xml`, text: windowsProfile(o.wifi) })
@@ -237,7 +246,7 @@ export function deviceBundle(o: { device: string; wifi?: WifiNet; wg?: { name: s
     if (o.qrSvg) files.push({ name: `${base}-android-wifi-qr.svg`, text: o.qrSvg })
   }
   if (o.wg) files.push({ name: o.wg.file, text: o.wg.conf })
-  files.push({ name: 'README.txt', text: README(!!o.wifi, !!o.wg) })
+  files.push({ name: 'README.txt', text: README(wifiOk, !!o.wg) })
   return files
 }
 
