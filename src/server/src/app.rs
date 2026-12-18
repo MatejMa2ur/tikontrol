@@ -66,6 +66,8 @@ pub struct App {
     pub demo: Option<Arc<Value>>,
     /// MCP proposals and token rate limit (src/server/src/mcp.rs)
     pub mcp: crate::mcp::Mcp,
+    /// admin log forwarding save/test rate limit (siem.rs): per tikontrol, shared with its sites like the store
+    pub siem_rate: Arc<crate::siem::Rate>,
     reader: Mutex<Option<Box<dyn Router + Send>>>,
 }
 
@@ -84,6 +86,7 @@ impl App {
             live,
             demo: None,
             mcp: Default::default(),
+            siem_rate: Arc::default(),
             store: Arc::new(Mutex::new(store)),
             sessions: Arc::default(),
             limiter: Arc::default(),
@@ -108,6 +111,7 @@ impl App {
             live: Live::load(&path),
             demo: None,
             mcp: Default::default(),
+            siem_rate: self.siem_rate.clone(),
             store: self.store.clone(),
             sessions: self.sessions.clone(),
             limiter: self.limiter.clone(),

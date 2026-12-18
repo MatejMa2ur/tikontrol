@@ -367,8 +367,9 @@ pub fn https_url(s: &str) -> Result<(String, String), String> {
     }
     let rest = &s[8..];
     // printable ASCII without quotes, angle brackets, backslash, backtick, braces, pipe, caret, $ (RouterOS variables) or #
-    if !rest.bytes().all(|b| (0x21..0x7f).contains(&b) && !br#""'<>\`{}|^$#"#.contains(&b)) {
-        return Err("the URL may not contain spaces, quotes, <, >, $, #, or control characters".into());
+    if !rest.bytes().all(|b| (0x21..0x7f).contains(&b) && !br#""'<>\`{}|^$#;"#.contains(&b)) {
+        // ; too: a meta refresh reads `;url=` in its content as the start of another URL in some browsers
+        return Err("the URL may not contain spaces, quotes, <, >, $, #, ; or control characters".into());
     }
     let end = rest.find(['/', '?']).unwrap_or(rest.len());
     let (auth, path) = rest.split_at(end);
@@ -378,7 +379,8 @@ pub fn https_url(s: &str) -> Result<(String, String), String> {
     let (host, port) = match auth.split_once(':') {
         Some((h, p)) => {
             let n: u16 = p.parse().map_err(|_| "invalid port in the URL")?;
-            if n == 0 {
+            // parse() takes +443 too
+            if n == 0 || !p.bytes().all(|b| b.is_ascii_digit()) {
                 return Err("invalid port in the URL".into());
             }
             (h, format!(":{n}"))
@@ -393,11 +395,12 @@ pub fn https_url(s: &str) -> Result<(String, String), String> {
 }
 
 /// The external-portal page: sends the guest straight on to `url` with the hotspot's own variables (URL-escaped
-/// by RouterOS: the `-esc` forms), which the portal posts back to `link-login-only` to log the guest in.
+/// by RouterOS: the `-esc` forms), which the portal posts back to `link-login-only` to log the guest in. Only the MAC,
+/// IP and login link go to the portal: not `link-orig`, the page the guest was opening.
 pub fn portal_page(url: &str) -> Result<String, String> {
     let (url, _) = https_url(url)?;
     let sep = if url.contains('?') { "&amp;" } else { "?" };
-    let to = format!("{}{sep}mac=$(mac-esc)&amp;ip=$(ip)&amp;link-login-only=$(link-login-only-esc)&amp;link-orig=$(link-orig-esc)", html_escape(&url));
+    let to = format!("{}{sep}mac=$(mac-esc)&amp;ip=$(ip)&amp;link-login-only=$(link-login-only-esc)", html_escape(&url));
     fit(format!(
         concat!(
             r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">"#,
@@ -507,7 +510,7 @@ fn row_args(row: &crate::ros::conn::Row, keys: &[&'static str]) -> Vec<(&'static
 
 /// Everything tikontrol writes (or a person may have changed) on a walled-garden entry, read back for an exact undo.
 const WG_KEYS: &[&str] = &["server", "path", "dst-port", "src-address", "method", "protocol", "dst-host", "dst-address", "action", "disabled", "comment"];
-const WGIP_KEYS: &[&str] = &["server", "src-address", "dst-address", "dst-address-list", "protocol", "dst-port", "action", "disabled", "comment"];
+const WGIP_KEYS: &[&str] = &["server", "src-address", "dst-address", "dst-address-list", "dst-host", "protocol", "dst-port", "action", "disabled", "comment"];
 /// A voucher batch profile's fields (the ones the tik-guest-xN path copies, plus its own).
 const PROF_KEYS: &[&str] = &["name", "shared-users", "session-timeout", "rate-limit"];
 /// A voucher's fields, never its password.
@@ -554,13 +557,15 @@ fn write_page(r: &mut dyn Router, prof: &crate::ros::conn::Row, page: String) ->
 /// Removes external-portal walled-garden entries (tagged `tik:portal:<host>`), except `keep`: (ops, undo).
 fn drop_portal_garden(r: &mut dyn Router, keep: Option<&str>) -> Result<(Vec<Op>, Vec<Op>), String> {
     let (mut ops, mut undo) = (vec![], vec![]);
-    // every row, compared here: the comment is matched by prefix
-    for row in r.run(&Cmd::new(&format!("{WG}/print")).proplist(WG_KEYS))? {
-        let Some(c) = row.get("comment").filter(|c| c.starts_with(PORTAL_TAG) && Some(c.as_str()) != keep) else { continue };
-        if !ops.iter().any(|o: &Op| o.find.as_ref().is_some_and(|(_, v)| v == c)) {
-            ops.push(rm(WG, "comment", c));
+    for (path, keys) in [(WG, WG_KEYS), (WGIP, WGIP_KEYS)] {
+        // every row, compared here: the comment is matched by prefix
+        for row in r.run(&Cmd::new(&format!("{path}/print")).proplist(keys))? {
+            let Some(c) = row.get("comment").filter(|c| c.starts_with(PORTAL_TAG) && Some(c.as_str()) != keep) else { continue };
+            if !ops.iter().any(|o: &Op| o.path == path && o.find.as_ref().is_some_and(|(_, v)| v == c)) {
+                ops.push(rm(path, "comment", c));
+            }
+            undo.push(Op::add(path, row_args(&row, keys)));
         }
-        undo.push(Op::add(WG, row_args(&row, WG_KEYS)));
     }
     Ok((ops, undo))
 }
@@ -769,7 +774,7 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
             ]);
             let image = image.trim();
             if !image.is_empty() {
-                p.warnings.push(format!("Upload your image to the router yourself, named {DIR}/{image} (WinBox or WebFig: Files, open {DIR}, Upload): tikontrol can check an image but can't write image files over the RouterOS API. Until it is there the page shows without it."));
+                p.warnings.push(format!("Upload your image to the router yourself, named {DIR}/{image} (WinBox or WebFig: Files, open {DIR}, Upload): tikontrol can't write image files over the RouterOS API. Its check of the image you picked is advisory only: it never sees the file you upload, so upload that same file. Until it is there the page shows without it."));
             }
             if !tr.is_empty() {
                 p.warnings.push("The page shows the language the guest's browser prefers, with buttons to switch; the form labels (voucher code, terms, Connect) stay in English.".into());
@@ -811,18 +816,24 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
             let (o, u) = drop_portal_garden(r, Some(&c))?;
             ops.extend(o);
             undo.splice(0..0, u);
-            let have = matching(r, WG, WG_KEYS, "dst-host", &host)?;
             let mut warnings = vec![
                 format!("High risk: every guest is sent to {host}, a site outside your network, before they get online. It sees each guest's MAC and IP address and decides who logs in: use a portal you trust."),
                 "The portal logs guests in by posting to the hotspot's login link (link-login-only) with a user RADIUS or the router knows: set up RADIUS or vouchers for it.".into(),
             ];
-            if have.is_empty() {
-                ops.push(Op::add(WG, vec![("dst-host", host.clone()), ("action", "allow".into()), ("comment", c.clone())]));
-                undo.insert(0, rm(WG, "comment", &c));
-                warnings.push(format!("{host} goes into the walled garden so guests reach it before logging in; the portal's own images or scripts on other hosts need their own walled-garden entries."));
-            } else {
-                warnings.push(format!("{host} is already in the walled garden: that entry is used as it is."));
+            // HTTP is matched by name (walled-garden); HTTPS only by address (walled-garden/ip with dst-host, which the
+            // router resolves). An enabled entry for the host that already lets it through is used as it is.
+            let on = |row: &crate::ros::conn::Row, action: &str| row.get("action").map(String::as_str) == Some(action) && !row.get("disabled").is_some_and(|d| d == "true" || d == "yes");
+            for (path, keys, action) in [(WG, WG_KEYS, "allow"), (WGIP, WGIP_KEYS, "accept")] {
+                if matching(r, path, keys, "dst-host", &host)?.iter().any(|row| on(row, action)) {
+                    continue;
+                }
+                if !matching(r, path, &[".id", "comment"], "comment", &c)?.is_empty() {
+                    return Err(format!("tikontrol's walled-garden entry for {host} is disabled or changed: remove it with \"Use default page\" first"));
+                }
+                ops.push(Op::add(path, vec![("dst-host", host.clone()), ("action", action.into()), ("comment", c.clone())]));
+                undo.insert(0, rm(path, "comment", &c));
             }
+            warnings.push(format!("{host} goes into the walled garden so guests reach it before logging in: by name for HTTP, and for HTTPS by the addresses it resolves to. Those addresses are opened on every port, so if the portal sits on a shared hosting or CDN address, every other site there opens before login too. The portal's own images or scripts on other hosts need their own entries."));
             warnings.push("Untested on a real router: check the login with a guest device before relying on it.".into());
             let mut p = plan(format!("External captive portal at {host}"), Risk::High, ops, undo);
             p.warnings = warnings;
@@ -906,7 +917,9 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
                 new.push("https".into());
             }
             let ops = vec![Op::on(HPROF, "set", "name", NAME, vec![("login-by", new.join(",")), ("ssl-certificate", cert.clone()), ("dns-name", dns.clone())])];
-            let undo = vec![Op::on(HPROF, "set", "name", NAME, vec![("login-by", login.join(",")), ("ssl-certificate", old_cert), ("dns-name", old_dns)])];
+            // a profile that read back no login method gets RouterOS's default back, never an empty login-by
+            let back = if login.is_empty() { "cookie,http-chap".to_string() } else { login.join(",") };
+            let undo = vec![Op::on(HPROF, "set", "name", NAME, vec![("login-by", back), ("ssl-certificate", old_cert), ("dns-name", old_dns)])];
             with(plan(format!("Guest login page over HTTPS ({dns})"), Risk::Medium, ops, undo), &[
                 "Guests see a certificate error unless the certificate is issued for this DNS name by an authority their devices trust (a self-signed or router-made certificate always gives an error). Most guests won't get past it.",
                 "The DNS name must not be a real site guests use: the hotspot answers it itself. Use a name in your own domain.",
@@ -1386,6 +1399,14 @@ mod tests {
             assert!(https_url(bad).is_err(), "{bad:?}");
         }
         assert!(https_url(&format!("https://portal.example.net/{}", "a".repeat(300))).is_err());
+        for bad in ["https://evil.example\\@good.example.net/", "https://portal.example.net:+443/", "https://portal.example.net/a;url=https://evil.example.net/", "https://portal.example.net/;url=x"] {
+            assert!(https_url(bad).is_err(), "{bad:?}");
+        }
+        // punycode hosts are names; percent-encoding stays literal (RouterOS only expands a literal $(...))
+        assert_eq!(https_url("https://xn--bcher-kva.example/").unwrap().1, "xn--bcher-kva.example");
+        let (u, _) = https_url("https://portal.example.net/%24%28mac%29").unwrap();
+        assert_eq!(u, "https://portal.example.net/%24%28mac%29");
+        assert!(!portal_page(&u).unwrap().contains("/$(mac)"));
     }
 
     #[test]
@@ -1398,11 +1419,29 @@ mod tests {
         assert_eq!(p.risk, Risk::High);
         assert!(p.warnings[0].contains("High risk") && p.warnings[0].contains("portal.example.net"));
         let page = &p.ops.iter().find(|o| o.args.iter().any(|(k, _)| *k == "contents")).unwrap().args[1].1;
-        assert!(page.contains(r#"content="0;url=https://portal.example.net/login?site=a&amp;b=1&amp;mac=$(mac-esc)&amp;ip=$(ip)&amp;link-login-only=$(link-login-only-esc)&amp;link-orig=$(link-orig-esc)""#), "{page}");
-        assert!(!page.contains("<script") && !page.contains('\n'));
+        assert!(page.contains(r#"content="0;url=https://portal.example.net/login?site=a&amp;b=1&amp;mac=$(mac-esc)&amp;ip=$(ip)&amp;link-login-only=$(link-login-only-esc)""#), "{page}");
+        assert!(!page.contains("<script") && !page.contains('\n') && !page.contains("link-orig"), "the page the guest was opening stays here");
         let cli = p.cli();
-        assert_eq!(cli.last().unwrap(), "/ip/hotspot/walled-garden/add dst-host=portal.example.net action=allow comment=tik:portal:portal.example.net");
-        assert_eq!(p.undo_cli()[0], r#"/ip/hotspot/walled-garden/remove [find comment="tik:portal:portal.example.net"]"#);
+        // HTTP by name, HTTPS by the resolved addresses
+        assert_eq!(cli[cli.len() - 2..], [
+            "/ip/hotspot/walled-garden/add dst-host=portal.example.net action=allow comment=tik:portal:portal.example.net",
+            "/ip/hotspot/walled-garden/ip/add dst-host=portal.example.net action=accept comment=tik:portal:portal.example.net",
+        ]);
+        assert_eq!(p.undo_cli()[..2], [r#"/ip/hotspot/walled-garden/ip/remove [find comment="tik:portal:portal.example.net"]"#, r#"/ip/hotspot/walled-garden/remove [find comment="tik:portal:portal.example.net"]"#]);
+        assert!(p.warnings.iter().any(|w| w.contains("CDN")), "{:?}", p.warnings);
+        // an existing enabled entry for the host is used; a disabled one or one that blocks isn't
+        let mut g = Fake::default();
+        guest_prof(&mut g, &[("html-directory", "hotspot")]);
+        g.answers.insert("/ip/hotspot/walled-garden/ip/print".into(), Ok(vec![row(&[("dst-host", "portal.example.net"), ("action", "accept"), ("disabled", "false")])]));
+        g.answers.insert("/ip/hotspot/walled-garden/print".into(), Ok(vec![row(&[("dst-host", "portal.example.net"), ("action", "allow"), ("disabled", "true")])]));
+        let p = ok(v.clone(), &mut g);
+        assert!(p.cli().last().unwrap().starts_with("/ip/hotspot/walled-garden/add dst-host=portal.example.net action=allow"), "{:?}", p.cli());
+        assert!(!p.cli().iter().any(|c| c.contains("walled-garden/ip/add")));
+        g.answers.insert("/ip/hotspot/walled-garden/ip/print".into(), Ok(vec![row(&[("dst-host", "portal.example.net"), ("action", "reject")])]));
+        assert!(ok(v.clone(), &mut g).cli().iter().any(|c| c.contains("walled-garden/ip/add")));
+        // our own entry, disabled by hand: refused rather than stacked
+        g.answers.insert("/ip/hotspot/walled-garden/print".into(), Ok(vec![row(&[("dst-host", "portal.example.net"), ("action", "allow"), ("disabled", "true"), ("comment", "tik:portal:portal.example.net")])]));
+        assert!(compile(&v, &mut g).unwrap().is_err());
         assert!(p.undo_cli().contains(&r#"/ip/hotspot/profile/set [find name="tik-guest"] html-directory=hotspot"#.to_string()));
         assert!(crate::apply::revert_script("p", &p).is_ok());
         // a portal on another host replaces the earlier one's walled-garden entry, and puts it back on undo
@@ -1478,6 +1517,9 @@ mod tests {
             b["kind"] = json!("hotspot-https");
             assert!(compile(&b, &mut f).unwrap().is_err(), "{b}");
         }
+        // no login method read back: the undo restores RouterOS's default, never an empty login-by
+        guest_prof(&mut f, &[("ssl-certificate", "none")]);
+        assert_eq!(ok(v.clone(), &mut f).undo_cli(), [r#"/ip/hotspot/profile/set [find name="tik-guest"] login-by=cookie,http-chap ssl-certificate=none dns-name="""#]);
         guest_prof(&mut f, &[("login-by", "http-chap,https"), ("ssl-certificate", "guest-cert")]);
         let p = ok(json!({"kind": "remove-hotspot-https"}), &mut f);
         assert_eq!(p.cli(), [r#"/ip/hotspot/profile/set [find name="tik-guest"] login-by=http-chap ssl-certificate=none"#]);

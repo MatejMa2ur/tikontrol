@@ -8,7 +8,7 @@ test('portal URLs are https, with a domain name and nothing to escape', () => {
   assert.deepEqual(httpsUrl('https://portal.example.net'), { url: 'https://portal.example.net', host: 'portal.example.net' })
   for (const bad of ['http://portal.example.net/', 'portal.example.net', 'javascript:alert(1)', 'https://user:pw@portal.example.net/', 'https://portal.example.net/a b',
     'https://portal.example.net/\n', 'https://portal.example.net/"onload=x', 'https://portal.example.net/<x>', 'https://portal.example.net/$(mac)', 'https://portal.example.net/#x',
-    'https://192.0.2.1/', 'https://localhost/', 'https://portal.example.net:0/', 'https://portal.example.net:99999/', 'https://', 'https://portal.example.net/é']) {
+    'https://192.0.2.1/', 'https://localhost/', 'https://portal.example.net:0/', 'https://portal.example.net:99999/', 'https://', 'https://portal.example.net/é', 'https://portal.example.net/a;url=https://evil.example.net/', 'https://portal.example.net:+443/', 'https://evil.example\\@good.example.net/']) {
     assert.equal(typeof httpsUrl(bad), 'string', bad)
   }
 })

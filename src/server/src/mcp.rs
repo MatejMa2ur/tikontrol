@@ -788,8 +788,9 @@ fn has_secret_field(v: &Value) -> bool {
 /// proposing its controller's own WireGuard key, and a busy admin might apply it. Domain routes reroute traffic (over a WAN
 /// or a VPN of the assistant's choosing, or back off the VPN when removed); OpenVPN site certificates and their key files
 /// are key material. Hotspot RADIUS (a RADIUS server then decides which guests get online, and the intent carries its secret)
-/// and an external captive portal (guests are sent to a third-party site) are refused too. These are made in the web UI only.
-const ACCESS_KINDS: &[&str] = &["wifi-ap-lock", "wifi-enterprise", "remove-wifi-enterprise", "wireguard-peer", "wireguard-server", "wireguard-peer-enabled", "vpn-server", "vpn-user", "site-to-site", "back-to-home", "port-forward", "one-to-one-nat", "set-service", "set-upnp", "dhcp-relay", "igmp-proxy", "walled-garden", "wan-failover", "wan-balance", "wan-weights", "domain-route", "remove-domain-route", "ovpn-site", "ovpn-client", "ovpn-client-certificate", "remove-ovpn-site-key", "wifi-mesh-uplink", "remove-wifi-mesh-uplink", "hotspot-radius", "hotspot-external-portal"];
+/// and an external captive portal (guests are sent to a third-party site) are refused too, and so are the HTTPS login page
+/// (its DNS name could be a real site's, which the hotspot then answers for guests) and a branded page with a redirect. These are made in the web UI only.
+const ACCESS_KINDS: &[&str] = &["wifi-ap-lock", "wifi-enterprise", "remove-wifi-enterprise", "wireguard-peer", "wireguard-server", "wireguard-peer-enabled", "vpn-server", "vpn-user", "site-to-site", "back-to-home", "port-forward", "one-to-one-nat", "set-service", "set-upnp", "dhcp-relay", "igmp-proxy", "walled-garden", "wan-failover", "wan-balance", "wan-weights", "domain-route", "remove-domain-route", "ovpn-site", "ovpn-client", "ovpn-client-certificate", "remove-ovpn-site-key", "wifi-mesh-uplink", "remove-wifi-mesh-uplink", "hotspot-radius", "hotspot-external-portal", "hotspot-https"];
 
 /// Whether the intent, or any intent inside a batch, grants access (or takes DNS protection away).
 fn grants_access(v: &Value) -> bool {
@@ -814,7 +815,9 @@ fn grants_access(v: &Value) -> bool {
                 // WPS on lets anyone at the button (or a PIN attack) join without the password
                 || (m.get("kind").and_then(Value::as_str) == Some("wifi-tuning") && m.get("wps").and_then(Value::as_bool) == Some(true));
             // a pinned SLA probe routes a host through a WAN of the caller's choosing
-            let pinned = m.get("kind").and_then(Value::as_str) == Some("wan-probe") && m.get("gateway").and_then(Value::as_str).is_some_and(|g| !g.trim().is_empty());
+            let pinned = m.get("kind").and_then(Value::as_str) == Some("wan-probe") && m.get("gateway").and_then(Value::as_str).is_some_and(|g| !g.trim().is_empty())
+                // a branded page that sends every guest to a site of the caller's choosing after login (phishing)
+                || (m.get("kind").and_then(Value::as_str) == Some("hotspot-page") && m.get("redirect").is_some_and(|r| r.as_str().is_none_or(|r| !r.trim().is_empty())));
             // isolation taken away from a network, or a Wi-Fi that puts clients on a VLAN or lets them see each other
             let kind = m.get("kind").and_then(Value::as_str);
             let opens = (kind == Some("set-network-isolation") && m.get("isolation").and_then(Value::as_str) != Some("both"))
@@ -1185,6 +1188,13 @@ mod tests {
         assert!(grants_access(&json!({ "kind": "hotspot-external-portal", "url": "https://portal.example.net/" })));
         assert!(grants_access(&json!({ "kind": "batch", "intents": [{ "kind": "hotspot-page", "title": "x", "message": "", "color": "#000000" }, { "kind": "hotspot-external-portal", "url": "https://portal.example.net/" }] })));
         assert!(!grants_access(&json!({ "kind": "remove-hotspot-radius" })));
+        assert!(grants_access(&json!({ "kind": "hotspot-https", "certificate": "c", "dns_name": "www.example.net" })));
+        // a page that sends guests elsewhere after login is web-only; the plain branded page isn't
+        assert!(grants_access(&json!({ "kind": "hotspot-page", "title": "x", "message": "", "color": "#000000", "redirect": "https://phish.example.net/" })));
+        assert!(grants_access(&json!({ "kind": "batch", "intents": [{ "kind": "hotspot-page", "title": "x", "message": "", "color": "#000000", "redirect": "https://phish.example.net/" }] })));
+        assert!(grants_access(&json!({ "kind": "hotspot-page", "title": "x", "message": "", "color": "#000000", "redirect": 5 })));
+        assert!(!grants_access(&json!({ "kind": "hotspot-page", "title": "x", "message": "", "color": "#000000", "redirect": " " })));
+        assert!(!grants_access(&json!({ "kind": "hotspot-page", "title": "x", "message": "", "color": "#000000" })));
     }
 
     #[test]
