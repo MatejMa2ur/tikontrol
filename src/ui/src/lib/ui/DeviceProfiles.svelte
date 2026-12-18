@@ -35,7 +35,7 @@
 </script>
 
 <div class="profiles">
-  {#if ssid && !ssids.some((s) => s.name === ssid)}<p class="muted small" role="note">{ssid} uses WPA-Enterprise (or its security is unknown): each person joins with their own login, so tikontrol makes no profile or QR code for it.</p>{/if}
+  {#if ssid && !ssids.some((s) => s.name === ssid)}<p class="muted small" role="note">{ssid} uses WPA-Enterprise (each person joins with their own login), or the router didn't report its security, so tikontrol makes no profile or QR code for it.</p>{/if}
   {#if ssids.length}
     <Field label="Wi-Fi network" help={wg ? 'Optional: add a Wi-Fi network to the same download' : undefined}>
       <select bind:value={pick} aria-label="Wi-Fi network for the profiles">
@@ -43,7 +43,7 @@
         {#each ssids as s (s.name)}<option value={s.name}>{s.name}</option>{/each}
       </select></Field>
     {#if net && !noPassword(net.security)}
-      <Field label="Wi-Fi password" help="tikontrol never reads Wi-Fi passwords from the router. Type it; it stays in this browser and is not saved."><input type="password" bind:value={password} autocomplete="off" aria-label="Wi-Fi password for {net.name}" /></Field>
+      <Field label="Wi-Fi password" help="tikontrol never reads Wi-Fi passwords from the router. Type it; it stays in this browser and is not saved."><input type="password" bind:value={password} autocomplete="new-password" aria-label="Wi-Fi password for {net.name}" /></Field>
     {/if}
   {/if}
   {#if showQr && net}
@@ -58,7 +58,7 @@
     <button class="btn small" disabled={!!appleProblem || (!wifi && !wg)} onclick={() => run(() => save(`${base()}-profiles.zip`, zip(deviceBundle({ device, wifi, wg: wgOf, qrSvg: uri ? svg(uri) : undefined })) as Uint8Array<ArrayBuffer>, 'application/zip'))}><Icon name="download" size={13} /> All files (.zip)</button>
   </div>
   <div aria-live="polite">
-    {#if err}<p class="err small" role="alert">{err}</p>{:else if wifi && password && problem}<p class="muted small">{problem}.</p>{/if}
+    {#if err}<p class="err small">{err}</p>{:else if wifi && password && problem}<p class="muted small">{problem}.</p>{/if}
   </div>
   <p class="muted small">The .zip holds the Apple profile{wifi ? ', a Windows Wi-Fi profile (netsh wlan add profile filename=…), the Android Wi-Fi QR code' : ''}{wg ? ', the WireGuard .conf' : ''} and a short README. The Apple profile is <b>unsigned</b>: iOS and macOS show it as “Unsigned” or “Not Verified” when you install it. That is expected.{wg ? ' iOS and macOS have no built-in WireGuard, so install the WireGuard app before the profile.' : ''} The files hold {wg ? 'a private key and ' : ''}passwords: delete them once the device is set up.</p>
 </div>

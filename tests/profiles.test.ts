@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { crc32 as nodeCrc } from 'node:zlib'
-import { appleEncryption, profileNets, securityOf, crc32, deviceBundle, fileSafe, mobileconfig, stableUuid, wifiProblem, wifiUri, windowsAuth, windowsProfile, xmlEscape, zip } from '../src/ui/src/lib/profiles.ts'
+import { appleEncryption, isHexKey, profileNets, securityOf, crc32, deviceBundle, fileSafe, mobileconfig, stableUuid, wifiProblem, wifiUri, windowsAuth, windowsProfile, xmlEscape, zip } from '../src/ui/src/lib/profiles.ts'
 
 const CONF = '[Interface]\nPrivateKey = yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=\nAddress = 10.77.0.2/32\n\n[Peer]\nPublicKey = xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=\nEndpoint = home.example.net:13231\nAllowedIPs = 0.0.0.0/0\n'
 const NASTY = `Tom's "net" & <b>]]></b>`
@@ -31,6 +31,10 @@ test('wifi checks: SSID length in bytes and WPA password length', () => {
   assert.equal(wifiProblem({ ssid: 'home', security: 'wpa3', password: 'a'.repeat(63) }), undefined)
   assert.equal(wifiProblem({ ssid: 'home', security: 'wpa3', password: 'ab'.repeat(32) }), undefined) // 64 hex
   assert.ok(wifiProblem({ ssid: 'home', security: 'wpa3', password: 'x'.repeat(64) }))
+  // a passphrase is printable ASCII, counted in bytes: accents and emoji are refused, not miscounted
+  assert.ok(wifiProblem({ ssid: 'home', security: 'wpa2', password: 'heslo-čaj1' }))
+  assert.ok(wifiProblem({ ssid: 'home', security: 'wpa2', password: '📶📶📶📶' })) // 8 UTF-16 units
+  assert.ok(isHexKey('AB'.repeat(32)) && !isHexKey('ab'.repeat(31)))
 })
 
 test('WIFI: URI escapes \\ ; , : " and marks hidden networks', () => {
@@ -59,7 +63,12 @@ test('mobileconfig: escaped Wi-Fi payload, unsigned, password optional', () => {
   assert.ok(x.includes('<string>pa&lt;ss&gt;&amp;word</string>'))
   assert.ok(x.includes('<key>EncryptionType</key>\n      <string>WPA3</string>'))
   assert.ok(x.includes('<key>HIDDEN_NETWORK</key>\n      <true/>'))
-  assert.ok(x.includes(stableUuid('wifi', NASTY)))
+  assert.ok(x.includes(stableUuid('wifi', 'Phone', NASTY)))
+  // two devices with the same SSID get different payload UUIDs, so their profiles don't clash on iOS
+  const a = mobileconfig({ device: 'Phone', wifi: { ssid: 'home', security: 'wpa2' } }), b = mobileconfig({ device: 'Tablet', wifi: { ssid: 'home', security: 'wpa2' } })
+  const ids = (s: string) => [...s.matchAll(/<key>PayloadUUID<\/key>\s*<string>([^<]+)<\/string>/g)].map((m) => m[1])
+  assert.equal(ids(a).length, 2)
+  for (const u of ids(a)) assert.ok(!ids(b).includes(u))
   assert.ok(!/<key>Password<\/key>/.test(mobileconfig({ device: 'Phone', wifi: { ssid: 'home', security: 'wpa2' } })))
   assert.ok(!/Signature|PKCS7/.test(x))
   // the same device makes the same file, so installing it again replaces the profile
@@ -87,6 +96,9 @@ test('Windows profile: escaped name, hex SSID, key only when needed', () => {
   assert.ok(!o.includes('sharedKey'))
   assert.ok(o.includes('<encryption>none</encryption>') && o.includes('<nonBroadcast>true</nonBroadcast>'))
   assert.throws(() => windowsProfile({ ssid: 'home', security: 'wpa2' }), /password/)
+  // a 64-hex-digit raw key is a networkKey, a passphrase is a passPhrase
+  assert.ok(windowsProfile({ ssid: 'home', security: 'wpa2', password: 'ab'.repeat(32) }).includes('<keyType>networkKey</keyType>'))
+  assert.ok(x.includes('<keyType>passPhrase</keyType>'))
 })
 
 test('file names are safe whatever the SSID', () => {
@@ -122,11 +134,17 @@ test('zip: readable stored archive with correct CRCs', () => {
 test('bundle leaves out Wi-Fi files without a usable password', () => {
   const files = deviceBundle({ device: 'Phone', wifi: { ssid: 'home', security: 'wpa2' } })
   assert.deepEqual(files.map((f) => f.name), ['Phone.mobileconfig', 'README.txt'])
+  // the README only describes files that are in the zip
+  const readme = files[1].text
+  assert.ok(!/Android|Windows|netsh|WireGuard/.test(readme), readme)
+  assert.match(readme, /mobileconfig/)
+  const full = deviceBundle({ device: 'Phone', wifi: { ssid: 'home', security: 'wpa2', password: 'correct horse' }, wg: { name: 'Phone', conf: CONF, file: 'Phone.conf' } }).at(-1)!.text
+  assert.match(full, /Android/); assert.match(full, /netsh/); assert.match(full, /\.conf/)
 })
 
 test('security from the router and the SSIDs a profile can be made for', () => {
-  assert.deepEqual([undefined, [], ['wpa2-psk'], ['wpa3-psk'], ['wpa2-psk', 'wpa3-psk'], ['owe'], ['wpa2-eap']].map(securityOf), ['wpa2', 'open', 'wpa2', 'wpa3', 'wpa2-wpa3', 'owe', 'eap'])
-  const rows = [{ ssid: 'home', auth: ['wpa3-psk'] }, { ssid: 'home', auth: ['wpa2-psk'] }, { ssid: 'corp', auth: ['wpa2-eap'] }, { ssid: 'hid', auth: [], 'hide-ssid': true }, { name: 'wifi9' }]
-  assert.deepEqual(profileNets(rows), [{ name: 'home', security: 'wpa3', hidden: false }, { name: 'hid', security: 'open', hidden: true }])
+  assert.deepEqual([undefined, [], ['wpa2-psk'], ['wpa3-psk'], ['wpa2-psk', 'wpa3-psk'], ['owe'], ['wpa2-eap']].map(securityOf), ['unknown', 'open', 'wpa2', 'wpa3', 'wpa2-wpa3', 'owe', 'eap'])
+  const rows = [{ ssid: 'home', auth: ['wpa3-psk'] }, { ssid: 'home', auth: ['wpa2-psk'] }, { ssid: 'corp', auth: ['wpa2-eap'] }, { ssid: 'hid', auth: [], 'hide-ssid': true }, { ssid: 'hid2', auth: ['wpa2-psk'], 'hide-ssid': 'true' }, { ssid: 'mystery' }, { name: 'wifi9' }, { ssid: 'tik-uplink', auth: ['wpa2-psk'], comment: 'tik:mesh' }]
+  assert.deepEqual(profileNets(rows), [{ name: 'home', security: 'wpa3', hidden: false }, { name: 'hid', security: 'open', hidden: true }, { name: 'hid2', security: 'wpa2', hidden: true }])
   assert.deepEqual(profileNets(null), [])
 })
