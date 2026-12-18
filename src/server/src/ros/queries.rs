@@ -102,7 +102,7 @@ const QUERIES: &[Q] = &[
     q("queueTypes", "/queue/type/print", &["name", "kind", "pcq-rate"]).query(&[("kind", "pcq")]),
     q("hotspot", "/ip/hotspot/print", &["name", "interface", "address-pool", "profile", "disabled"]),
     q("hotspotActive", "/ip/hotspot/active/print", &["server", "user", "address", "mac-address", "login-by", "uptime", "session-time-left", "bytes-in", "bytes-out"]),
-    q("hotspotProfiles", "/ip/hotspot/profile/print", &["name", "hotspot-address", "login-by", "html-directory", "trial-uptime-limit"]).arrays(&["login-by"]),
+    q("hotspotProfiles", "/ip/hotspot/profile/print", &["name", "hotspot-address", "login-by", "html-directory", "trial-uptime-limit", "use-radius", "radius-accounting", "ssl-certificate", "dns-name"]).arrays(&["login-by"]),
     q("hotspotUserProfiles", "/ip/hotspot/user/profile/print", &["name", "session-timeout", "rate-limit", "shared-users"]),
     // vouchers: never the password field
     q("hotspotUsers", "/ip/hotspot/user/print", &["name", "profile", "limit-uptime", "limit-bytes-total", "uptime", "comment", "disabled"]),

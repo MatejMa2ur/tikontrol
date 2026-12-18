@@ -787,8 +787,9 @@ fn has_secret_field(v: &Value) -> bool {
 /// reach, which locks it out). An assistant could be steered (prompt injection through a device name or SSID) into
 /// proposing its controller's own WireGuard key, and a busy admin might apply it. Domain routes reroute traffic (over a WAN
 /// or a VPN of the assistant's choosing, or back off the VPN when removed); OpenVPN site certificates and their key files
-/// are key material. These are made in the web UI only.
-const ACCESS_KINDS: &[&str] = &["wifi-ap-lock", "wifi-enterprise", "remove-wifi-enterprise", "wireguard-peer", "wireguard-server", "wireguard-peer-enabled", "vpn-server", "vpn-user", "site-to-site", "back-to-home", "port-forward", "one-to-one-nat", "set-service", "set-upnp", "dhcp-relay", "igmp-proxy", "walled-garden", "wan-failover", "wan-balance", "wan-weights", "domain-route", "remove-domain-route", "ovpn-site", "ovpn-client", "ovpn-client-certificate", "remove-ovpn-site-key", "wifi-mesh-uplink", "remove-wifi-mesh-uplink"];
+/// are key material. Hotspot RADIUS (a RADIUS server then decides which guests get online, and the intent carries its secret)
+/// and an external captive portal (guests are sent to a third-party site) are refused too. These are made in the web UI only.
+const ACCESS_KINDS: &[&str] = &["wifi-ap-lock", "wifi-enterprise", "remove-wifi-enterprise", "wireguard-peer", "wireguard-server", "wireguard-peer-enabled", "vpn-server", "vpn-user", "site-to-site", "back-to-home", "port-forward", "one-to-one-nat", "set-service", "set-upnp", "dhcp-relay", "igmp-proxy", "walled-garden", "wan-failover", "wan-balance", "wan-weights", "domain-route", "remove-domain-route", "ovpn-site", "ovpn-client", "ovpn-client-certificate", "remove-ovpn-site-key", "wifi-mesh-uplink", "remove-wifi-mesh-uplink", "hotspot-radius", "hotspot-external-portal"];
 
 /// Whether the intent, or any intent inside a batch, grants access (or takes DNS protection away).
 fn grants_access(v: &Value) -> bool {
@@ -1179,6 +1180,11 @@ mod tests {
         assert!(!grants_access(&json!({ "kind": "remove-wan-weights" })));
         assert!(grants_access(&json!({ "kind": "walled-garden", "address": "198.51.100.0/24" })));
         assert!(!grants_access(&json!({ "kind": "remove-walled-garden", "key": "198.51.100.0/24" })));
+        // guest logins through RADIUS (with its secret) and guests sent to a third-party portal
+        assert!(grants_access(&json!({ "kind": "hotspot-radius", "address": "192.0.2.10", "secret": "guest radius 42" })));
+        assert!(grants_access(&json!({ "kind": "hotspot-external-portal", "url": "https://portal.example.net/" })));
+        assert!(grants_access(&json!({ "kind": "batch", "intents": [{ "kind": "hotspot-page", "title": "x", "message": "", "color": "#000000" }, { "kind": "hotspot-external-portal", "url": "https://portal.example.net/" }] })));
+        assert!(!grants_access(&json!({ "kind": "remove-hotspot-radius" })));
     }
 
     #[test]

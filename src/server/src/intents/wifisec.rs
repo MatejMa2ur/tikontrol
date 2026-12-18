@@ -92,7 +92,7 @@ const EAP_TAG: &str = "tik:eap";
 const PROFILES: &str = "/interface/wireless/security-profiles";
 const PENDING: &str = "another change is waiting to be kept: if it is reverted it may remove the RADIUS entry or profile this one reuses. Keep or revert it first.";
 
-fn secret(s: &str) -> Result<String, String> {
+pub(crate) fn radius_secret(s: &str) -> Result<String, String> {
     let ok = (8..=64).contains(&s.len()) && valid_value(s) && s.bytes().all(|b| (0x20..0x7f).contains(&b));
     ok.then(|| s.to_string()).ok_or_else(|| "the RADIUS secret must be 8-64 printable ASCII characters".into())
 }
@@ -231,7 +231,7 @@ fn build(s: S, r: &mut dyn Router) -> Result<Plan, String> {
                     return Err("VLAN ID must be 1-4094".into());
                 }
             }
-            let sec = sec.filter(|s| !s.is_empty()).map(|s| secret(&s)).transpose()?;
+            let sec = sec.filter(|s| !s.is_empty()).map(|s| radius_secret(&s)).transpose()?;
             let pkg = detect(r)?;
             let ifs = interfaces(r, pkg, &ifs)?;
             let (mut ops, mut undo) = (vec![], vec![]);

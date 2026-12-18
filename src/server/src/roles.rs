@@ -75,6 +75,8 @@ pub const ROUTES: &[(&str, &str, Cap)] = &[
     ("GET", "/api/v1/floorplan", Read),
     ("PUT", "/api/v1/floorplan", Apply),
     ("DELETE", "/api/v1/floorplan", Apply),
+    // a guest-portal image check (hotspot.rs): only for the branded page, which a hotspot operator can't change
+    ("POST", "/api/v1/hotspot/portal-image", Apply),
     ("GET", "/api/v1/retention", Read),
     ("PUT", "/api/v1/retention", Apply),
     ("GET", "/api/v1/drift", Read),
@@ -194,7 +196,8 @@ pub fn label(r: Role) -> &'static str {
 }
 
 /// Intent kinds a hotspot operator may apply: voucher batches, added and removed. Nothing that changes
-/// the hotspot itself, the network or the Wi-Fi.
+/// the hotspot itself, the network or the Wi-Fi: not the login page, RADIUS, an external portal or HTTPS, which
+/// decide who gets online, where guests are sent and what a third party learns about them (site admin and up).
 pub const HOTSPOT_KINDS: &[&str] = &["hotspot-vouchers", "remove-hotspot-vouchers"];
 
 /// The kinds an intent holds: its own, or each part of a batch. Unknown shapes give no kinds.
@@ -252,6 +255,10 @@ pub(crate) mod tests {
             assert!(!may_apply(Role::Hotspot, &v(bad.clone())), "{bad}");
         }
         assert!(!may_apply(Role::Viewer, &v(json!({"kind": "hotspot-vouchers"}))));
+        for k in ["hotspot-radius", "remove-hotspot-radius", "hotspot-external-portal", "hotspot-https", "remove-hotspot-https", "hotspot-page", "remove-hotspot-page"] {
+            assert!(!may_apply(Role::Hotspot, &v(json!({"kind": k}))), "{k}");
+            assert!(may_apply(Role::SiteAdmin, &v(json!({"kind": k}))), "{k}");
+        }
         assert!(may_apply(Role::SiteAdmin, &v(json!({"kind": "dns-record"}))));
     }
 

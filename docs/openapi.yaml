@@ -555,6 +555,12 @@ paths:
       requestBody: { content: { application/json: { schema: { $ref: '#/components/schemas/Floorplan' } } } }
       responses: { '200': { description: ok }, '400': { description: invalid image, pins, scale, walls, measurements or model }, '403': { description: not admin }, '413': { description: body over 256 KiB } }
     delete: { security: [{ session: [], csrf: [] }], summary: Remove the floor plan (admin), responses: { '200': { description: ok }, '403': { description: not admin } } }
+  /api/v1/hotspot/portal-image:
+    post:
+      security: [{ session: [], csrf: [] }]
+      summary: 'Check a guest-portal logo or background (site admin). image is a PNG/JPEG/WebP data URL (no SVG or GIF; magic bytes checked, WebP needs RIFF....WEBP), at most 140000 characters (about 100 KB). Nothing is stored: the answer names the files the hotspot-page intent may reference, and the image is uploaded to the router''s tik-guest-html folder by hand'
+      requestBody: { content: { application/json: { schema: { type: object, additionalProperties: false, required: [image], properties: { image: { type: string } } } } } }
+      responses: { '200': { description: '{ type: png|jpeg|webp, bytes, logo: logo.<ext>, background: background.<ext> }' }, '400': { description: not a PNG, JPEG or WebP, or too large }, '403': { description: not site admin } }
   /api/v1/retention:
     get: { summary: "Days of tikontrol's own history kept (traffic, events, per-client usage)", responses: { '200': { description: '{ days, max }' } } }
     put:

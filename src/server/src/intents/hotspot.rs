@@ -4,9 +4,23 @@
 //! here and written to the router as a file. Vouchers can carry a data quota (`limit-bytes-total` on each
 //! `/ip/hotspot/user`) and a speed limit (a per-batch user profile with `rate-limit`). The walled garden lets guests
 //! reach chosen hosts or addresses before they log in. Untested on a real router.
+//!
+//! Guest authentication beyond vouchers and terms:
+//! - `hotspot-radius`: a `/radius` entry with `service=hotspot` (tagged `tik:hsradius:<address>`) and the guest
+//!   profile's `use-radius=yes`. The shared secret goes to the router only: masked in every CLI text (SECRET_KEYS),
+//!   never read back, never in the undo or an error. A removal turns `use-radius` off and leaves the entry, like
+//!   `remove-wifi-enterprise`, because the secret can't be put back.
+//! - `hotspot-external-portal`: the guest folder's login.html redirects to an external captive portal (https only)
+//!   with the standard hotspot variables, and the portal's host goes into the walled garden (`tik:portal:<host>`).
+//!   `remove-hotspot-page` goes back to RouterOS's own page and takes that entry out too.
+//! - `hotspot-https`: the login page over HTTPS (`login-by` gains https, `ssl-certificate`, `dns-name`).
+//!
+//! The branded page can also carry a logo or background image (checked by `POST /api/v1/hotspot/portal-image`,
+//! uploaded to the router by hand: binary files can't be written over the API), its text in several languages
+//! and a page to open after login.
 
 use super::internet::{duration, fresh, parse, readd, rm, rows, with};
-use crate::apply::{cidr, dns_name, ipv4, plan, rate, ros_name, Op, Plan, Risk};
+use crate::apply::{cidr, dns_name, ipv4, plan, rate, ros_name, yn, Op, Plan, Risk};
 use crate::ros::cmd::Cmd;
 use crate::ros::conn::Router;
 use serde::Deserialize;
@@ -50,8 +64,41 @@ enum I {
         up: String,
     },
     RemoveHotspotVouchers { batch: String },
-    HotspotPage { title: String, message: String, color: String },
+    HotspotPage {
+        title: String,
+        message: String,
+        color: String,
+        /// the language of `title` and `message` (BCP 47, e.g. en or pt-BR); en when empty
+        #[serde(default)]
+        lang: String,
+        /// the same text in other languages; the page shows the one the guest's browser prefers
+        #[serde(default)]
+        translations: Vec<Translation>,
+        /// an https page guests open after logging in; empty for the page they asked for
+        #[serde(default)]
+        redirect: String,
+        /// an image the page shows: logo.png|jpg|webp or background.png|jpg|webp, uploaded to the folder by hand
+        #[serde(default)]
+        image: String,
+    },
     RemoveHotspotPage {},
+    /// guests log in against a RADIUS server; `secret` only when the router has no RADIUS entry for that server yet
+    HotspotRadius {
+        address: String,
+        #[serde(default)]
+        secret: String,
+        #[serde(default)]
+        accounting: bool,
+    },
+    RemoveHotspotRadius {},
+    /// the hotspot redirects guests to an external captive portal at this https URL
+    HotspotExternalPortal { url: String },
+    /// the login page over HTTPS with a certificate already on the router
+    HotspotHttps {
+        certificate: String,
+        dns_name: String,
+    },
+    RemoveHotspotHttps {},
     /// exactly one of host (dst-host: a name or *.name), address (a CIDR) or address_list
     WalledGarden {
         #[serde(default)]
@@ -62,6 +109,15 @@ enum I {
         address_list: String,
     },
     RemoveWalledGarden { key: String },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Translation {
+    lang: String,
+    title: String,
+    #[serde(default)]
+    message: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -81,9 +137,16 @@ fn one() -> u8 {
     1
 }
 
-const KINDS: &[&str] = &["guest-hotspot", "remove-guest-hotspot", "hotspot-vouchers", "remove-hotspot-vouchers", "hotspot-page", "remove-hotspot-page", "walled-garden", "remove-walled-garden"];
+const KINDS: &[&str] = &[
+    "guest-hotspot", "remove-guest-hotspot", "hotspot-vouchers", "remove-hotspot-vouchers", "hotspot-page", "remove-hotspot-page", "walled-garden", "remove-walled-garden",
+    "hotspot-radius", "remove-hotspot-radius", "hotspot-external-portal", "hotspot-https", "remove-hotspot-https",
+];
 
 pub fn compile(v: &Value, r: &mut dyn Router) -> Option<Result<Plan, String>> {
+    // serde's own message can quote the value it choked on, and hotspot-radius carries the RADIUS secret
+    if v.get("kind").and_then(Value::as_str) == Some("hotspot-radius") {
+        return Some(serde_json::from_value::<I>(v.clone()).map_err(|_| "invalid hotspot-radius intent: check the field names and types".to_string()).and_then(|i| build(i, r)));
+    }
     parse::<I>(v, KINDS).map(|i| i.and_then(|i| build(i, r)))
 }
 
@@ -124,6 +187,8 @@ const DIR: &str = "tik-guest-html";
 const PAGE: &str = "tik-guest-html/login.html";
 /// Below the API value limit (4096); RouterOS's `/file` contents limit is about the same.
 const PAGE_MAX: usize = 4000;
+/// The walled-garden entry an external portal's host gets.
+const PORTAL_TAG: &str = "tik:portal:";
 
 /// Escapes text for HTML element content and attribute values. `$` is escaped too: RouterOS expands
 /// `$(name)` in hotspot pages, so a title of `$(mac)` must stay literal.
@@ -169,36 +234,178 @@ fn text(s: &str, max: usize, what: &str) -> Result<String, String> {
 /// The login page, on one line (API values can't hold newlines). `terms` logs in as a trial user
 /// (`T-<mac>`); otherwise the guest types a voucher code, sent as the user name with an empty password.
 pub fn login_page(title: &str, message: &str, color: &str, terms: bool) -> Result<String, String> {
-    let (t, m, c) = (html_escape(&text(title, 60, "the title")?), html_escape(&text(message, 240, "the message")?), colour(color)?);
+    branded_page(&Page { title, message, color, terms, ..Page::default() })
+}
+
+/// What the branded page shows. Every text in it is escaped here; nothing in it loads from another site.
+#[derive(Default)]
+pub struct Page<'a> {
+    pub title: &'a str,
+    pub message: &'a str,
+    pub color: &'a str,
+    pub terms: bool,
+    /// the language of title and message; en when empty
+    pub lang: &'a str,
+    /// (language, title, message) in other languages
+    pub translations: &'a [(String, String, String)],
+    /// https page to open after login; empty for the page the guest asked for
+    pub redirect: &'a str,
+    /// logo.<ext> or background.<ext> in the page's own folder; empty for none
+    pub image: &'a str,
+}
+
+/// Image file names the page may reference (fixed, so nothing from the request reaches the HTML).
+pub const IMAGES: &[&str] = &["logo.png", "logo.jpg", "logo.webp", "background.png", "background.jpg", "background.webp"];
+/// Languages a page may carry, its own included.
+const MAX_LANGS: usize = 5;
+
+/// A BCP 47 language tag, simple form: 2-3 letters, optionally a region or script (en, pt-BR, zh-Hant).
+pub fn lang_tag(s: &str) -> Result<String, String> {
+    let s = s.trim();
+    let (l, r) = s.split_once('-').map_or((s, None), |(l, r)| (l, Some(r)));
+    let ok = (2..=3).contains(&l.len()) && l.bytes().all(|b| b.is_ascii_alphabetic()) && r.is_none_or(|r| (2..=8).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_alphanumeric()));
+    ok.then(|| match r {
+        // a region is upper-case (pt-BR), anything else as given
+        Some(r) if r.len() == 2 && r.bytes().all(|b| b.is_ascii_alphabetic()) => format!("{}-{}", l.to_ascii_lowercase(), r.to_ascii_uppercase()),
+        Some(r) => format!("{}-{r}", l.to_ascii_lowercase()),
+        None => l.to_ascii_lowercase(),
+    })
+    .ok_or_else(|| format!("invalid language {s:?}: use a code such as en, de or pt-BR"))
+}
+
+/// Shows the guest's preferred language (navigator.languages) and lets them switch. No `$`: RouterOS expands `$(...)`.
+const LANG_SCRIPT: &str = "<script>(function(){var d=document.querySelectorAll('.l'),b=document.querySelectorAll('.n button');function s(j){for(var k=0;k<d.length;k++){d[k].hidden=k!=j;if(b[k])b[k].setAttribute('aria-pressed',k==j)}document.documentElement.lang=d[j].lang}for(var k=0;k<b.length;k++)b[k].onclick=(function(j){return function(){s(j)}})(k);var n=navigator.languages||[navigator.language||''];for(var i=0;i<n.length;i++)for(var j=0;j<d.length;j++){var a=String(n[i]).toLowerCase(),l=d[j].lang.toLowerCase();if(a==l||a.split('-')[0]==l.split('-')[0]){s(j);return}}})()</script>";
+
+/// The branded login page. See `Page`.
+pub fn branded_page(p: &Page) -> Result<String, String> {
+    let c = colour(p.color)?;
     let fg = on_colour(&c);
-    let fields = if terms {
+    let main_lang = if p.lang.trim().is_empty() { "en".to_string() } else { lang_tag(p.lang)? };
+    let mut langs = vec![(main_lang, text(p.title, 60, "the title")?, text(p.message, 240, "the message")?)];
+    for (l, t, m) in p.translations {
+        let l = lang_tag(l)?;
+        if langs.iter().any(|(x, _, _)| x.eq_ignore_ascii_case(&l)) {
+            return Err(format!("{l} is given twice: one text per language"));
+        }
+        let t = text(t, 60, "a translated title")?;
+        if t.is_empty() {
+            return Err(format!("give the {l} title"));
+        }
+        langs.push((l, t, text(m, 240, "a translated message")?));
+    }
+    if langs.len() > MAX_LANGS {
+        return Err(format!("at most {MAX_LANGS} languages"));
+    }
+    let dst = if p.redirect.trim().is_empty() { "$(link-orig)".to_string() } else { html_escape(&https_url(p.redirect)?.0) };
+    let image = p.image.trim();
+    if !image.is_empty() && !IMAGES.contains(&image) {
+        return Err("the image is logo or background, as .png, .jpg or .webp".into());
+    }
+    let bg = if image.starts_with("background.") { format!(" url({image}) center/cover") } else { String::new() };
+    let logo = if image.starts_with("logo.") { format!(r#"<img class="g" src="{image}" alt="">"#) } else { String::new() };
+    let fields = if p.terms {
         r#"<input type="hidden" name="username" value="T-$(mac)"><input type="hidden" name="password" value=""><label class="t"><input type="checkbox" required> I accept the terms of use</label>"#
     } else {
         r#"<label for="u">Voucher code</label><input id="u" type="text" name="username" autocomplete="off" autocapitalize="characters" required><input type="hidden" name="password" value="">"#
     };
+    let blocks: String = langs.iter().enumerate().map(|(i, (l, t, m))| format!(r#"<div class="l" lang="{}"{}><h1>{}</h1><p>{}</p></div>"#, html_escape(l), if i == 0 { "" } else { " hidden" }, html_escape(t), html_escape(m))).collect();
+    let (nav, script, nav_css) = if langs.len() > 1 {
+        let b: String = langs.iter().enumerate().map(|(i, (l, _, _))| format!(r#"<button type="button" lang="{0}" aria-pressed="{1}">{2}</button>"#, html_escape(l), i == 0, html_escape(&l.to_ascii_uppercase()))).collect();
+        (format!(r#"<nav class="n" aria-label="Language">{b}</nav>"#), LANG_SCRIPT, ".n{display:flex;gap:6px;justify-content:center;flex-wrap:wrap}.n button{width:auto;margin:0;padding:4px 10px;background:#eee;color:#222;font-size:13px}.n button[aria-pressed=true]{outline:2px solid #222}")
+    } else {
+        (String::new(), "", "")
+    };
     let page = format!(
         concat!(
-            r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{t}</title>"#,
-            r#"<style>body{{margin:0;font-family:system-ui,sans-serif;background:#f4f5f7;color:#222;display:grid;place-items:center;min-height:100vh}}"#,
+            r#"<!DOCTYPE html><html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{t}</title>"#,
+            r#"<style>body{{margin:0;font-family:system-ui,sans-serif;background:#f4f5f7{bg};color:#222;display:grid;place-items:center;min-height:100vh}}"#,
             r#"main{{background:#fff;width:min(340px,90vw);box-sizing:border-box;padding:28px;border-radius:16px;text-align:center;box-shadow:0 4px 24px #0002;border-top:6px solid {c}}}"#,
-            r#"h1{{font-size:22px;margin:0 0 8px}}p{{color:#444;font-size:15px}}label{{display:block;font-size:14px;margin:8px 0 4px}}.t{{display:flex;gap:6px;justify-content:center}}"#,
+            r#"h1{{font-size:22px;margin:0 0 8px}}p{{color:#444;font-size:15px}}label{{display:block;font-size:14px;margin:8px 0 4px}}.t{{display:flex;gap:6px;justify-content:center}}.g{{max-width:160px;max-height:80px}}"#,
             r#"input[type=text]{{width:100%;box-sizing:border-box;padding:10px;font-size:16px;border:1px solid #767676;border-radius:8px}}"#,
-            r#"button{{width:100%;margin-top:14px;padding:12px;border:0;border-radius:10px;background:{c};color:{fg};font-size:16px;font-weight:600}}"#,
+            r#"button{{width:100%;margin-top:14px;padding:12px;border:0;border-radius:10px;background:{c};color:{fg};font-size:16px;font-weight:600}}{nav_css}"#,
             r#"button:focus-visible,input:focus-visible{{outline:3px solid #222;outline-offset:2px}}.e{{color:#b00020}}</style></head>"#,
-            r#"<body><main><h1>{t}</h1><p>{m}</p>$(if error)<p class="e" role="alert">$(error)</p>$(endif)"#,
-            r#"<form name="login" action="$(link-login-only)" method="post"><input type="hidden" name="dst" value="$(link-orig)"><input type="hidden" name="popup" value="false">{fields}"#,
-            r#"<button type="submit">Connect</button></form></main></body></html>"#
+            r#"<body><main>{logo}{nav}{blocks}$(if error)<p class="e" role="alert">$(error)</p>$(endif)"#,
+            r#"<form name="login" action="$(link-login-only)" method="post"><input type="hidden" name="dst" value="{dst}"><input type="hidden" name="popup" value="false">{fields}"#,
+            r#"<button type="submit">Connect</button></form></main>{script}</body></html>"#
         ),
-        t = t,
-        m = m,
+        lang = html_escape(&langs[0].0),
+        t = html_escape(&langs[0].1),
+        bg = bg,
         c = c,
         fg = fg,
-        fields = fields
+        nav_css = nav_css,
+        logo = logo,
+        nav = nav,
+        blocks = blocks,
+        dst = dst,
+        fields = fields,
+        script = script,
     );
+    fit(page)
+}
+
+fn fit(page: String) -> Result<String, String> {
     if page.len() > PAGE_MAX {
-        return Err(format!("the page is too long for the router ({} bytes, at most {PAGE_MAX}): shorten the title or message", page.len()));
+        return Err(format!("the page is too long for the router ({} bytes, at most {PAGE_MAX}): shorten the title or message, or use fewer languages", page.len()));
     }
     Ok(page)
+}
+
+/// An https URL for guests (an external portal, the page after login): https only, a domain name (not an address),
+/// no user name or password, no fragment, and only characters that need no escaping in HTML or RouterOS pages.
+/// Returns (the URL, its host), with scheme and host lower-cased.
+pub fn https_url(s: &str) -> Result<(String, String), String> {
+    if s.chars().any(char::is_control) {
+        return Err("the URL may not contain control characters".into());
+    }
+    let s = s.trim();
+    if s.len() > 300 {
+        return Err("the URL is at most 300 characters".into());
+    }
+    if s.len() < 8 || !s[..8].eq_ignore_ascii_case("https://") {
+        return Err("the URL must start with https://".into());
+    }
+    let rest = &s[8..];
+    // printable ASCII without quotes, angle brackets, backslash, backtick, braces, pipe, caret, $ (RouterOS variables) or #
+    if !rest.bytes().all(|b| (0x21..0x7f).contains(&b) && !br#""'<>\`{}|^$#"#.contains(&b)) {
+        return Err("the URL may not contain spaces, quotes, <, >, $, #, or control characters".into());
+    }
+    let end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (auth, path) = rest.split_at(end);
+    if auth.contains('@') {
+        return Err("the URL may not contain a user name or password".into());
+    }
+    let (host, port) = match auth.split_once(':') {
+        Some((h, p)) => {
+            let n: u16 = p.parse().map_err(|_| "invalid port in the URL")?;
+            if n == 0 {
+                return Err("invalid port in the URL".into());
+            }
+            (h, format!(":{n}"))
+        }
+        None => (auth, String::new()),
+    };
+    let host = dns_name(host).map_err(|_| "the URL needs a domain name such as portal.example.net".to_string())?;
+    if !host.contains('.') || host.rsplit('.').next().is_some_and(|l| l.bytes().all(|b| b.is_ascii_digit())) {
+        return Err("the URL needs a domain name such as portal.example.net, not an address".into());
+    }
+    Ok((format!("https://{host}{port}{path}"), host))
+}
+
+/// The external-portal page: sends the guest straight on to `url` with the hotspot's own variables (URL-escaped
+/// by RouterOS: the `-esc` forms), which the portal posts back to `link-login-only` to log the guest in.
+pub fn portal_page(url: &str) -> Result<String, String> {
+    let (url, _) = https_url(url)?;
+    let sep = if url.contains('?') { "&amp;" } else { "?" };
+    let to = format!("{}{sep}mac=$(mac-esc)&amp;ip=$(ip)&amp;link-login-only=$(link-login-only-esc)&amp;link-orig=$(link-orig-esc)", html_escape(&url));
+    fit(format!(
+        concat!(
+            r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">"#,
+            r#"<meta http-equiv="refresh" content="0;url={to}"><title>Wi-Fi login</title></head>"#,
+            r#"<body style="font-family:system-ui,sans-serif;text-align:center;padding:40px 16px"><p>Opening the Wi-Fi login page…</p><p><a href="{to}">Continue</a></p></body></html>"#
+        ),
+        to = to
+    ))
 }
 
 /// The branded page on the router: None if absent, Some(None) if its contents can't be read back.
@@ -316,6 +523,46 @@ fn row_net(v: Option<&String>) -> Option<String> {
 /// The rows of `path` whose `k` is exactly `v` (compared here, not only by the router's query).
 fn matching(r: &mut dyn Router, path: &str, keys: &[&str], k: &str, v: &str) -> Result<Vec<crate::ros::conn::Row>, String> {
     Ok(rows(r, path, keys, k, v)?.into_iter().filter(|row| row.get(k).map(String::as_str) == Some(v)).collect())
+}
+
+/// Writes the page to tik-guest-html/login.html and points the guest profile at that folder: (ops, undo).
+fn write_page(r: &mut dyn Router, prof: &crate::ros::conn::Row, page: String) -> Result<(Vec<Op>, Vec<Op>), String> {
+    let (mut ops, mut undo) = (vec![], vec![]);
+    if rows(r, FILE, &[".id"], "name", DIR)?.is_empty() {
+        ops.push(Op::add(FILE, vec![("name", DIR.into()), ("type", "directory".into())]));
+        undo.push(rm(FILE, "name", DIR));
+    }
+    match page_now(r)? {
+        None => {
+            ops.push(Op::add(FILE, vec![("name", PAGE.into()), ("contents", page)]));
+            undo.insert(0, rm(FILE, "name", PAGE));
+        }
+        Some(Some(old)) => {
+            ops.push(Op::on(FILE, "set", "name", PAGE, vec![("contents", page)]));
+            undo.insert(0, Op::on(FILE, "set", "name", PAGE, vec![("contents", old)]));
+        }
+        Some(None) => return Err("the router has a branded page tikontrol can't read back: switch to the default page first".into()),
+    }
+    let dir = prof.get("html-directory").cloned().unwrap_or_default();
+    if dir != DIR {
+        ops.push(Op::on(HPROF, "set", "name", NAME, vec![("html-directory", DIR.into())]));
+        undo.insert(0, Op::on(HPROF, "set", "name", NAME, vec![("html-directory", dir)]));
+    }
+    Ok((ops, undo))
+}
+
+/// Removes external-portal walled-garden entries (tagged `tik:portal:<host>`), except `keep`: (ops, undo).
+fn drop_portal_garden(r: &mut dyn Router, keep: Option<&str>) -> Result<(Vec<Op>, Vec<Op>), String> {
+    let (mut ops, mut undo) = (vec![], vec![]);
+    // every row, compared here: the comment is matched by prefix
+    for row in r.run(&Cmd::new(&format!("{WG}/print")).proplist(WG_KEYS))? {
+        let Some(c) = row.get("comment").filter(|c| c.starts_with(PORTAL_TAG) && Some(c.as_str()) != keep) else { continue };
+        if !ops.iter().any(|o: &Op| o.find.as_ref().is_some_and(|(_, v)| v == c)) {
+            ops.push(rm(WG, "comment", c));
+        }
+        undo.push(Op::add(WG, row_args(&row, WG_KEYS)));
+    }
+    Ok((ops, undo))
 }
 
 fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
@@ -505,41 +752,37 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
                 "A revert puts the vouchers back but not their usage: RouterOS can't restore used time or data, so used vouchers come back with their full time and quota.",
             ])
         }
-        HotspotPage { title, message, color } => {
+        HotspotPage { title, message, color, lang, translations, redirect, image } => {
             let prof = rows(r, HPROF, &["login-by", "html-directory"], "name", NAME)?;
             let prof = prof.first().ok_or("set up the guest hotspot first")?;
             let terms = prof.get("login-by").is_some_and(|l| l.split(',').any(|x| x == "trial"));
-            let page = login_page(&title, &message, &color, terms)?;
-            let (mut ops, mut undo) = (vec![], vec![]);
-            if rows(r, FILE, &[".id"], "name", DIR)?.is_empty() {
-                ops.push(Op::add(FILE, vec![("name", DIR.into()), ("type", "directory".into())]));
-                undo.push(rm(FILE, "name", DIR));
-            }
-            match page_now(r)? {
-                None => {
-                    ops.push(Op::add(FILE, vec![("name", PAGE.into()), ("contents", page)]));
-                    undo.insert(0, rm(FILE, "name", PAGE));
-                }
-                Some(Some(old)) => {
-                    ops.push(Op::on(FILE, "set", "name", PAGE, vec![("contents", page)]));
-                    undo.insert(0, Op::on(FILE, "set", "name", PAGE, vec![("contents", old)]));
-                }
-                Some(None) => return Err("the router has a branded page tikontrol can't read back: switch to the default page first".into()),
-            }
-            let dir = prof.get("html-directory").cloned().unwrap_or_default();
-            if dir != DIR {
-                ops.push(Op::on(HPROF, "set", "name", NAME, vec![("html-directory", DIR.into())]));
-                undo.insert(0, Op::on(HPROF, "set", "name", NAME, vec![("html-directory", dir)]));
-            }
-            with(plan(format!("Branded login page ({})", if terms { "accept terms" } else { "voucher" }), Risk::Medium, ops, undo), &[
+            let tr: Vec<(String, String, String)> = translations.into_iter().map(|t| (t.lang, t.title, t.message)).collect();
+            let page = branded_page(&Page { title: &title, message: &message, color: &color, terms, lang: &lang, translations: &tr, redirect: &redirect, image: &image })?;
+            let (mut ops, mut undo) = write_page(r, prof, page)?;
+            // a branded page replaces an external portal: its walled-garden entry goes too
+            let (o, u) = drop_portal_garden(r, None)?;
+            ops.extend(o);
+            undo.splice(0..0, u);
+            let mut p = with(plan(format!("Branded login page ({})", if terms { "accept terms" } else { "voucher" }), Risk::Medium, ops, undo), &[
                 "The guest hotspot serves this page from its own folder (tik-guest-html); RouterOS's own hotspot files are left alone.",
                 "Untested on a real router: check the login with a guest device before relying on it.",
-            ])
+            ]);
+            let image = image.trim();
+            if !image.is_empty() {
+                p.warnings.push(format!("Upload your image to the router yourself, named {DIR}/{image} (WinBox or WebFig: Files, open {DIR}, Upload): tikontrol can check an image but can't write image files over the RouterOS API. Until it is there the page shows without it."));
+            }
+            if !tr.is_empty() {
+                p.warnings.push("The page shows the language the guest's browser prefers, with buttons to switch; the form labels (voucher code, terms, Connect) stay in English.".into());
+            }
+            if !redirect.trim().is_empty() {
+                p.warnings.push("After logging in, guests open the page you gave instead of the one they asked for. If that site isn't in the walled garden it needs the login first, which it then has.".into());
+            }
+            p
         }
         RemoveHotspotPage {} => {
             let prof = rows(r, HPROF, &["html-directory"], "name", NAME)?;
             if prof.first().and_then(|p| p.get("html-directory")).map(String::as_str) != Some(DIR) {
-                return Err("the guest hotspot doesn't use a branded page".into());
+                return Err("the guest hotspot doesn't use a branded page or an external portal".into());
             }
             // back to the folder the router's default profile uses (hotspot, or flash/hotspot)
             let def = rows(r, HPROF, &["html-directory"], "default", "true")?.first().and_then(|p| p.get("html-directory").cloned()).filter(|d| d != DIR).unwrap_or_else(|| "hotspot".into());
@@ -552,7 +795,139 @@ fn build(i: I, r: &mut dyn Router) -> Result<Plan, String> {
                 undo.push(Op::add(FILE, vec![("name", PAGE.into()), ("contents", old)]));
             }
             undo.push(Op::on(HPROF, "set", "name", NAME, vec![("html-directory", DIR.into())]));
+            // an external portal's walled-garden entry goes with its page
+            let (o, u) = drop_portal_garden(r, None)?;
+            ops.extend(o);
+            undo.splice(0..0, u);
             with(plan("Use RouterOS's default login page".into(), Risk::Low, ops, undo), &["Guests see RouterOS's default login page again."])
+        }
+        HotspotExternalPortal { url } => {
+            let (url, host) = https_url(&url)?;
+            let prof = rows(r, HPROF, &["login-by", "html-directory"], "name", NAME)?;
+            let prof = prof.first().ok_or("set up the guest hotspot first")?;
+            let (mut ops, mut undo) = write_page(r, prof, portal_page(&url)?)?;
+            // the portal's host before login: tagged tik:portal:<host>, an earlier portal's entry is replaced
+            let c = format!("{PORTAL_TAG}{host}");
+            let (o, u) = drop_portal_garden(r, Some(&c))?;
+            ops.extend(o);
+            undo.splice(0..0, u);
+            let have = matching(r, WG, WG_KEYS, "dst-host", &host)?;
+            let mut warnings = vec![
+                format!("High risk: every guest is sent to {host}, a site outside your network, before they get online. It sees each guest's MAC and IP address and decides who logs in: use a portal you trust."),
+                "The portal logs guests in by posting to the hotspot's login link (link-login-only) with a user RADIUS or the router knows: set up RADIUS or vouchers for it.".into(),
+            ];
+            if have.is_empty() {
+                ops.push(Op::add(WG, vec![("dst-host", host.clone()), ("action", "allow".into()), ("comment", c.clone())]));
+                undo.insert(0, rm(WG, "comment", &c));
+                warnings.push(format!("{host} goes into the walled garden so guests reach it before logging in; the portal's own images or scripts on other hosts need their own walled-garden entries."));
+            } else {
+                warnings.push(format!("{host} is already in the walled garden: that entry is used as it is."));
+            }
+            warnings.push("Untested on a real router: check the login with a guest device before relying on it.".into());
+            let mut p = plan(format!("External captive portal at {host}"), Risk::High, ops, undo);
+            p.warnings = warnings;
+            p
+        }
+        HotspotRadius { address, secret, accounting } => {
+            let addr = ipv4(&address)?.to_string();
+            let sec = if secret.is_empty() { None } else { Some(super::wifisec::radius_secret(&secret)?) };
+            let prof = rows(r, HPROF, &["login-by", "use-radius", "radius-accounting"], "name", NAME)?;
+            let prof = prof.first().ok_or("set up the guest hotspot first")?;
+            let rad = r.run(&Cmd::new("/radius/print").proplist(&["address", "service", "disabled"]))?;
+            let on = |x: &&crate::ros::conn::Row| x.get("address").map(String::as_str) == Some(addr.as_str());
+            let hs = |x: &&crate::ros::conn::Row| x.get("service").is_some_and(|s| s.split(',').any(|v| v == "hotspot"));
+            let off = |x: &&crate::ros::conn::Row| x.get("disabled").is_some_and(|d| d == "true" || d == "yes");
+            let (mut ops, mut undo, mut warnings) = (vec![], vec![], vec![]);
+            let c = format!("tik:hsradius:{addr}");
+            let serves = rad.iter().filter(on).any(|x| hs(&x) && !off(&x));
+            if !serves {
+                if rad.iter().filter(on).any(|x| hs(&x)) {
+                    return Err(format!("the router's RADIUS entry for {addr} is disabled: enable it first, or use another server"));
+                }
+                if rad.iter().any(|x| on(&x)) {
+                    return Err(format!("the router has a RADIUS entry for {addr} that doesn't serve the hotspot: add hotspot to its services, or use another server"));
+                }
+                let sec = sec.ok_or("give the RADIUS shared secret: the router has no RADIUS server at that address for the hotspot yet")?;
+                ops.push(Op::add("/radius", vec![("address", addr.clone()), ("secret", sec), ("service", "hotspot".into()), ("comment", c.clone())]));
+                undo.push(rm("/radius", "comment", &c));
+                warnings.push("The shared secret goes to the router only: tikontrol doesn't store it, show it or put it in the revert job.".to_string());
+            } else if sec.is_some() {
+                warnings.push(format!("The router already has a RADIUS server {addr} for the hotspot: its own secret is kept, the one given here is not used."));
+            }
+            let was = |k: &str| prof.get(k).is_some_and(|v| v == "true" || v == "yes");
+            if was("use-radius") && was("radius-accounting") == accounting && serves {
+                return Err("the guest hotspot already uses RADIUS".into());
+            }
+            ops.push(Op::on(HPROF, "set", "name", NAME, vec![("use-radius", "yes".into()), ("radius-accounting", yn(accounting))]));
+            undo.insert(0, Op::on(HPROF, "set", "name", NAME, vec![("use-radius", yn(was("use-radius"))), ("radius-accounting", yn(was("radius-accounting")))]));
+            warnings.insert(0, format!("High risk: anyone the RADIUS server at {addr} accepts can log in to the guest network. If it doesn't answer, only vouchers and users on the router still work."));
+            if prof.get("login-by").is_some_and(|l| !l.split(',').any(|x| x.starts_with("http-") || x == "https")) {
+                warnings.push("The portal logs guests in by accepting the terms: RADIUS is only asked for user name and password logins (vouchers or an external portal).".into());
+            }
+            if accounting {
+                warnings.push("With accounting the router reports each guest's session and data to the RADIUS server.".into());
+            }
+            let mut p = plan(format!("Guest logins through RADIUS {addr}"), Risk::High, ops, undo);
+            p.warnings = warnings;
+            p
+        }
+        RemoveHotspotRadius {} => {
+            let prof = rows(r, HPROF, &["use-radius", "radius-accounting"], "name", NAME)?;
+            let prof = prof.first().ok_or("set up the guest hotspot first")?;
+            let was = |k: &str| prof.get(k).is_some_and(|v| v == "true" || v == "yes");
+            if !was("use-radius") {
+                return Err("the guest hotspot doesn't use RADIUS".into());
+            }
+            let ops = vec![Op::on(HPROF, "set", "name", NAME, vec![("use-radius", "no".into()), ("radius-accounting", "no".into())])];
+            let undo = vec![Op::on(HPROF, "set", "name", NAME, vec![("use-radius", "yes".into()), ("radius-accounting", yn(was("radius-accounting")))])];
+            with(plan("Guest logins without RADIUS".into(), Risk::Medium, ops, undo), &[
+                "Guests the RADIUS server knew can't log in any more; vouchers and users on the router still work.",
+                "The RADIUS server entry stays on the router (its secret can't be put back on a revert): remove it in WinBox if nothing else uses it.",
+            ])
+        }
+        HotspotHttps { certificate, dns_name: name } => {
+            let cert = ros_name(&certificate).map_err(|_| "pick a certificate on the router".to_string())?;
+            let dns = dns_name(&name).ok().filter(|d| d.contains('.')).ok_or("the hotspot's DNS name is a full name such as wifi.example.net")?;
+            let prof = rows(r, HPROF, &["login-by", "ssl-certificate", "dns-name"], "name", NAME)?;
+            let prof = prof.first().ok_or("set up the guest hotspot first")?;
+            let certs = r.run(&Cmd::new("/certificate/print").proplist(&["name", "private-key"]))?;
+            let found = certs.iter().find(|x| x.get("name") == Some(&cert)).ok_or_else(|| format!("no certificate named {cert} on the router"))?;
+            if found.get("private-key").is_none_or(|k| k != "true" && k != "yes") {
+                return Err(format!("the certificate {cert} has no private key on the router: the hotspot can't serve HTTPS with it"));
+            }
+            let login: Vec<String> = prof.get("login-by").map(|l| l.split(',').filter(|x| !x.is_empty()).map(String::from).collect()).unwrap_or_default();
+            let old_cert = prof.get("ssl-certificate").filter(|c| !c.is_empty()).cloned().unwrap_or_else(|| "none".into());
+            let old_dns = prof.get("dns-name").cloned().unwrap_or_default();
+            if login.iter().any(|x| x == "https") && old_cert == cert && old_dns == dns {
+                return Err("the guest hotspot already serves its login page over HTTPS with that certificate".into());
+            }
+            let mut new = login.clone();
+            if !new.iter().any(|x| x == "https") {
+                new.push("https".into());
+            }
+            let ops = vec![Op::on(HPROF, "set", "name", NAME, vec![("login-by", new.join(",")), ("ssl-certificate", cert.clone()), ("dns-name", dns.clone())])];
+            let undo = vec![Op::on(HPROF, "set", "name", NAME, vec![("login-by", login.join(",")), ("ssl-certificate", old_cert), ("dns-name", old_dns)])];
+            with(plan(format!("Guest login page over HTTPS ({dns})"), Risk::Medium, ops, undo), &[
+                "Guests see a certificate error unless the certificate is issued for this DNS name by an authority their devices trust (a self-signed or router-made certificate always gives an error). Most guests won't get past it.",
+                "The DNS name must not be a real site guests use: the hotspot answers it itself. Use a name in your own domain.",
+                "Untested on a real router: check the login with a guest device before relying on it.",
+            ])
+        }
+        RemoveHotspotHttps {} => {
+            let prof = rows(r, HPROF, &["login-by", "ssl-certificate"], "name", NAME)?;
+            let prof = prof.first().ok_or("set up the guest hotspot first")?;
+            let login: Vec<String> = prof.get("login-by").map(|l| l.split(',').filter(|x| !x.is_empty()).map(String::from).collect()).unwrap_or_default();
+            if !login.iter().any(|x| x == "https") {
+                return Err("the guest hotspot doesn't use HTTPS".into());
+            }
+            let rest: Vec<String> = login.iter().filter(|x| *x != "https").cloned().collect();
+            if rest.is_empty() {
+                return Err("HTTPS is the hotspot's only login method: set up the hotspot again to change it".into());
+            }
+            let old_cert = prof.get("ssl-certificate").filter(|c| !c.is_empty()).cloned().unwrap_or_else(|| "none".into());
+            let ops = vec![Op::on(HPROF, "set", "name", NAME, vec![("login-by", rest.join(",")), ("ssl-certificate", "none".into())])];
+            let undo = vec![Op::on(HPROF, "set", "name", NAME, vec![("login-by", login.join(",")), ("ssl-certificate", old_cert)])];
+            with(plan("Guest login page over plain HTTP".into(), Risk::Low, ops, undo), &["Guests' login is sent unencrypted on the guest network again."])
         }
         WalledGarden { host, address, address_list } => {
             let given = [&host, &address, &address_list].iter().filter(|v| !v.trim().is_empty()).count();
@@ -939,5 +1314,175 @@ mod tests {
         let p = ok(json!({"kind": "remove-walled-garden", "key": "*.example.net"}), &mut f);
         assert_eq!(p.undo_cli(), ["/ip/hotspot/walled-garden/add server=tik-guest path=/pay dst-port=80 src-address=10.10.10.5 method=GET dst-host=*.example.net action=allow comment=tik:wg:*.example.net"]);
         assert!(crate::apply::revert_script("w", &p).is_ok());
+    }
+
+    fn guest_prof(f: &mut Fake, kv: &[(&str, &str)]) {
+        let mut r = vec![("name", "tik-guest")];
+        r.extend_from_slice(kv);
+        f.answers.insert("/ip/hotspot/profile/print".into(), Ok(vec![row(&r)]));
+    }
+
+    #[test]
+    fn radius_masks_the_secret_and_undoes_exactly() {
+        let v = json!({"kind": "hotspot-radius", "address": "192.0.2.10", "secret": "guest radius 42", "accounting": true});
+        assert!(compile(&v, &mut Fake::default()).unwrap().is_err(), "no guest hotspot");
+        let mut f = Fake::default();
+        guest_prof(&mut f, &[("login-by", "http-chap,http-pap"), ("use-radius", "false"), ("radius-accounting", "false")]);
+        let p = ok(v.clone(), &mut f);
+        assert_eq!(p.risk, Risk::High);
+        assert_eq!(p.cli(), [
+            r#"/radius/add address=192.0.2.10 secret="********" service=hotspot comment=tik:hsradius:192.0.2.10"#,
+            r#"/ip/hotspot/profile/set [find name="tik-guest"] use-radius=yes radius-accounting=yes"#,
+        ]);
+        assert_eq!(p.undo_cli(), [r#"/ip/hotspot/profile/set [find name="tik-guest"] use-radius=no radius-accounting=no"#, r#"/radius/remove [find comment="tik:hsradius:192.0.2.10"]"#]);
+        let script = crate::apply::revert_script("r", &p).unwrap();
+        assert!(!script.contains("guest radius 42"));
+        assert!(!format!("{:?}{:?}{}", p.cli(), p.warnings, p.title).contains("guest radius 42"));
+        assert!(p.ops[0].args.iter().any(|(_, v)| v == "guest radius 42"), "the secret reaches the router");
+        assert!(f.seen.iter().flatten().all(|w| !w.contains("secret")), "the secret is never read back");
+        // a bad field never echoes the secret
+        let e = compile(&json!({"kind": "hotspot-radius", "address": 5, "secret": "guest radius 42"}), &mut f).unwrap().unwrap_err();
+        assert!(!e.contains("guest radius 42") && e.contains("field names"), "{e}");
+        for bad in [json!({"address": "192.0.2.10", "secret": "short"}), json!({"address": "192.0.2.10", "secret": "tab\there ok?"}), json!({"address": "radius.example.net", "secret": "guest radius 42"}), json!({"address": "192.0.2.10"})] {
+            let mut v = bad.clone();
+            v["kind"] = json!("hotspot-radius");
+            let e = compile(&v, &mut f).unwrap().unwrap_err();
+            assert!(!e.contains("guest radius 42") && !e.contains("tab\there"), "{e}");
+        }
+        // an entry for that server already serves the hotspot: reused, its secret kept
+        f.answers.insert("/radius/print".into(), Ok(vec![row(&[("address", "192.0.2.10"), ("service", "hotspot,wireless"), ("disabled", "false")])]));
+        let p = ok(json!({"kind": "hotspot-radius", "address": "192.0.2.10"}), &mut f);
+        assert_eq!(p.cli(), [r#"/ip/hotspot/profile/set [find name="tik-guest"] use-radius=yes radius-accounting=no"#]);
+        assert_eq!(p.undo.len(), 1);
+        f.answers.insert("/radius/print".into(), Ok(vec![row(&[("address", "192.0.2.10"), ("service", "wireless")])]));
+        assert!(compile(&v, &mut f).unwrap().unwrap_err().contains("doesn't serve the hotspot"));
+        // terms-only login: a warning that RADIUS isn't asked
+        let mut g = Fake::default();
+        guest_prof(&mut g, &[("login-by", "trial")]);
+        assert!(ok(v, &mut g).warnings.iter().any(|w| w.contains("accepting the terms")));
+    }
+
+    #[test]
+    fn removing_radius_turns_it_off_and_back_on() {
+        let mut f = Fake::default();
+        guest_prof(&mut f, &[("use-radius", "false")]);
+        assert!(compile(&json!({"kind": "remove-hotspot-radius"}), &mut f).unwrap().is_err());
+        guest_prof(&mut f, &[("use-radius", "true"), ("radius-accounting", "true")]);
+        let p = ok(json!({"kind": "remove-hotspot-radius"}), &mut f);
+        assert_eq!(p.cli(), [r#"/ip/hotspot/profile/set [find name="tik-guest"] use-radius=no radius-accounting=no"#]);
+        assert_eq!(p.undo_cli(), [r#"/ip/hotspot/profile/set [find name="tik-guest"] use-radius=yes radius-accounting=yes"#]);
+    }
+
+    #[test]
+    fn https_urls_are_strict() {
+        assert_eq!(https_url(" HTTPS://Portal.Example.net:8443/login?site=a&x=1 ").unwrap(), ("https://portal.example.net:8443/login?site=a&x=1".into(), "portal.example.net".into()));
+        assert_eq!(https_url("https://portal.example.net").unwrap().0, "https://portal.example.net");
+        for bad in [
+            "http://portal.example.net/", "portal.example.net", "javascript:alert(1)", "https://user:pw@portal.example.net/", "https://user@portal.example.net/",
+            "https://portal.example.net/a b", "https://portal.example.net/\u{7}", "https://portal.example.net/\n", "https://portal.example.net/\"onload=x", "https://portal.example.net/<x>",
+            "https://portal.example.net/$(mac)", "https://portal.example.net/#x", "https://192.0.2.1/", "https://localhost/", "https://portal.example.net:0/", "https://portal.example.net:99999/",
+            "https://", "https:///x", "https://portal.example.net/\u{e9}",
+        ] {
+            assert!(https_url(bad).is_err(), "{bad:?}");
+        }
+        assert!(https_url(&format!("https://portal.example.net/{}", "a".repeat(300))).is_err());
+    }
+
+    #[test]
+    fn external_portal_redirects_with_hotspot_variables_and_opens_its_host() {
+        let v = json!({"kind": "hotspot-external-portal", "url": "https://portal.example.net/login?site=a&b=1"});
+        assert!(compile(&v, &mut Fake::default()).unwrap().is_err(), "no guest hotspot");
+        let mut f = Fake::default();
+        guest_prof(&mut f, &[("login-by", "http-chap,http-pap"), ("html-directory", "hotspot")]);
+        let p = ok(v.clone(), &mut f);
+        assert_eq!(p.risk, Risk::High);
+        assert!(p.warnings[0].contains("High risk") && p.warnings[0].contains("portal.example.net"));
+        let page = &p.ops.iter().find(|o| o.args.iter().any(|(k, _)| *k == "contents")).unwrap().args[1].1;
+        assert!(page.contains(r#"content="0;url=https://portal.example.net/login?site=a&amp;b=1&amp;mac=$(mac-esc)&amp;ip=$(ip)&amp;link-login-only=$(link-login-only-esc)&amp;link-orig=$(link-orig-esc)""#), "{page}");
+        assert!(!page.contains("<script") && !page.contains('\n'));
+        let cli = p.cli();
+        assert_eq!(cli.last().unwrap(), "/ip/hotspot/walled-garden/add dst-host=portal.example.net action=allow comment=tik:portal:portal.example.net");
+        assert_eq!(p.undo_cli()[0], r#"/ip/hotspot/walled-garden/remove [find comment="tik:portal:portal.example.net"]"#);
+        assert!(p.undo_cli().contains(&r#"/ip/hotspot/profile/set [find name="tik-guest"] html-directory=hotspot"#.to_string()));
+        assert!(crate::apply::revert_script("p", &p).is_ok());
+        // a portal on another host replaces the earlier one's walled-garden entry, and puts it back on undo
+        f.answers.insert("/ip/hotspot/walled-garden/print".into(), Ok(vec![row(&[("dst-host", "old.example.net"), ("action", "allow"), ("comment", "tik:portal:old.example.net")])]));
+        let p = ok(v, &mut f);
+        assert!(p.cli().contains(&r#"/ip/hotspot/walled-garden/remove [find comment="tik:portal:old.example.net"]"#.to_string()));
+        assert!(p.undo_cli().contains(&"/ip/hotspot/walled-garden/add dst-host=old.example.net action=allow comment=tik:portal:old.example.net".to_string()));
+        for bad in ["http://portal.example.net", "https://a:b@portal.example.net", "https://portal.example.net/\"><script>"] {
+            assert!(compile(&json!({"kind": "hotspot-external-portal", "url": bad}), &mut f).unwrap().is_err(), "{bad}");
+        }
+        // the default page takes the portal's entry out too
+        guest_prof(&mut f, &[("html-directory", "tik-guest-html")]);
+        f.answers.insert("/file/print".into(), Ok(vec![row(&[("name", PAGE), ("contents", "<p>x</p>")])]));
+        let p = ok(json!({"kind": "remove-hotspot-page"}), &mut f);
+        assert_eq!(p.cli().last().unwrap(), r#"/ip/hotspot/walled-garden/remove [find comment="tik:portal:old.example.net"]"#);
+        assert_eq!(p.undo_cli()[0], "/ip/hotspot/walled-garden/add dst-host=old.example.net action=allow comment=tik:portal:old.example.net");
+    }
+
+    #[test]
+    fn page_extras_are_escaped_and_local() {
+        let tr = vec![("de".to_string(), "<b>Willkommen</b>".to_string(), "Gäste $(mac) \"x\" 'y' & z".to_string()), ("pt-br".into(), "Olá".into(), "".into())];
+        let p = branded_page(&Page { title: "Welcome", message: "</p><script>alert(1)</script>", color: "#2672f5", terms: false, lang: "EN", translations: &tr, redirect: "https://www.example.net/thanks?a=1&b=2", image: "background.webp" }).unwrap();
+        assert!(!p.contains("<b>") && !p.contains("<script>alert") && !p.contains("$(mac)") && !p.contains("\"x\""), "{p}");
+        assert!(p.contains("&lt;b&gt;Willkommen&lt;/b&gt;") && p.contains("Gäste &#36;(mac) &quot;x&quot; &#39;y&#39; &amp; z") && p.contains("&lt;/p&gt;&lt;script&gt;"));
+        assert!(p.contains(r#"<html lang="en">"#) && p.contains(r#"<div class="l" lang="de" hidden>"#) && p.contains(r#"lang="pt-BR""#) && p.contains(r#"aria-label="Language""#));
+        assert!(p.contains(r#"name="dst" value="https://www.example.net/thanks?a=1&amp;b=2""#));
+        assert!(p.contains("url(background.webp) center/cover"));
+        // nothing from another site: no absolute URL except the redirect target, no $ in the script
+        assert_eq!(p.matches("https://").count(), 1, "{p}");
+        assert!(!p.contains("//cdn") && !p.contains("@import") && !LANG_SCRIPT.contains('$'));
+        let one = login_page("Hi", "m", "#000000", true).unwrap();
+        assert!(one.contains(r#"name="dst" value="$(link-orig)""#) && !one.contains("<script") && !one.contains("<nav"));
+        let logo = branded_page(&Page { title: "Hi", color: "#000000", image: "logo.png", ..Page::default() }).unwrap();
+        assert!(logo.contains(r#"<img class="g" src="logo.png" alt="">"#));
+        for (image, redirect, lang) in [("logo.svg", "", ""), ("../x.png", "", ""), ("logo.png\" onerror=\"x", "", ""), ("", "http://www.example.net", ""), ("", "https://www.example.net/\"x", ""), ("", "", "e"), ("", "", "en_US"), ("", "", "<x>")] {
+            assert!(branded_page(&Page { title: "Hi", color: "#000000", image, redirect, lang, ..Page::default() }).is_err(), "{image} {redirect} {lang}");
+        }
+        let twice = vec![("en".to_string(), "Hi".to_string(), String::new())];
+        assert!(branded_page(&Page { title: "Hi", color: "#000000", translations: &twice, ..Page::default() }).is_err(), "en twice");
+        let many: Vec<_> = ["de", "fr", "it", "es", "nl"].iter().map(|l| (l.to_string(), "Hi".to_string(), String::new())).collect();
+        assert!(branded_page(&Page { title: "Hi", color: "#000000", translations: &many, ..Page::default() }).unwrap_err().contains("at most 5"));
+        let empty = vec![("de".to_string(), " ".to_string(), String::new())];
+        assert!(branded_page(&Page { title: "Hi", color: "#000000", translations: &empty, ..Page::default() }).is_err());
+    }
+
+    #[test]
+    fn page_intent_carries_extras_with_upload_steps() {
+        let mut f = Fake::default();
+        guest_prof(&mut f, &[("login-by", "http-chap"), ("html-directory", "hotspot")]);
+        let p = ok(json!({"kind": "hotspot-page", "title": "Welcome", "message": "Hi", "color": "#2672f5", "translations": [{"lang": "de", "title": "Willkommen", "message": "Hallo"}], "redirect": "https://www.example.net/", "image": "logo.jpg"}), &mut f);
+        assert!(p.warnings.iter().any(|w| w.contains("tik-guest-html/logo.jpg") && w.contains("Upload")), "{:?}", p.warnings);
+        assert!(p.cli()[1].contains("Willkommen") && p.cli()[1].contains("logo.jpg"));
+        assert!(compile(&json!({"kind": "hotspot-page", "title": "x", "message": "y", "color": "#2672f5", "image": "logo.gif"}), &mut f).unwrap().is_err());
+        assert!(compile(&json!({"kind": "hotspot-page", "title": "x", "message": "y", "color": "#2672f5", "translations": [{"lang": "de", "title": "x", "html": "<b>"}]}), &mut f).unwrap().is_err());
+    }
+
+    #[test]
+    fn https_login_needs_a_certificate_with_a_key_and_undoes_exactly() {
+        let v = json!({"kind": "hotspot-https", "certificate": "guest-cert", "dns_name": "wifi.example.net"});
+        let mut f = Fake::default();
+        guest_prof(&mut f, &[("login-by", "http-chap,http-pap"), ("ssl-certificate", "none"), ("dns-name", "")]);
+        assert!(compile(&v, &mut f).unwrap().unwrap_err().contains("no certificate"));
+        f.answers.insert("/certificate/print".into(), Ok(vec![row(&[("name", "guest-cert"), ("private-key", "false")])]));
+        assert!(compile(&v, &mut f).unwrap().unwrap_err().contains("private key"));
+        f.answers.insert("/certificate/print".into(), Ok(vec![row(&[("name", "guest-cert"), ("private-key", "true")])]));
+        let p = ok(v.clone(), &mut f);
+        assert_eq!(p.cli(), [r#"/ip/hotspot/profile/set [find name="tik-guest"] login-by=http-chap,http-pap,https ssl-certificate=guest-cert dns-name=wifi.example.net"#]);
+        assert_eq!(p.undo_cli(), [r#"/ip/hotspot/profile/set [find name="tik-guest"] login-by=http-chap,http-pap ssl-certificate=none dns-name="""#]);
+        assert!(p.warnings[0].contains("certificate error"));
+        assert!(crate::apply::revert_script("h", &p).is_ok());
+        for bad in [json!({"certificate": "guest-cert", "dns_name": "wifi"}), json!({"certificate": "a;b", "dns_name": "wifi.example.net"}), json!({"certificate": "guest-cert", "dns_name": "wifi example"})] {
+            let mut b = bad.clone();
+            b["kind"] = json!("hotspot-https");
+            assert!(compile(&b, &mut f).unwrap().is_err(), "{b}");
+        }
+        guest_prof(&mut f, &[("login-by", "http-chap,https"), ("ssl-certificate", "guest-cert")]);
+        let p = ok(json!({"kind": "remove-hotspot-https"}), &mut f);
+        assert_eq!(p.cli(), [r#"/ip/hotspot/profile/set [find name="tik-guest"] login-by=http-chap ssl-certificate=none"#]);
+        assert_eq!(p.undo_cli(), [r#"/ip/hotspot/profile/set [find name="tik-guest"] login-by=http-chap,https ssl-certificate=guest-cert"#]);
+        guest_prof(&mut f, &[("login-by", "https")]);
+        assert!(compile(&json!({"kind": "remove-hotspot-https"}), &mut f).unwrap().is_err());
     }
 }

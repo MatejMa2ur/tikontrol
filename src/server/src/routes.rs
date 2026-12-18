@@ -83,6 +83,8 @@ pub fn extra(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
             }
             crate::api::saved(crate::store::write_private(&floorplan_path(app), &serde_json::to_vec(&b).unwrap_or_default()))
         }
+        ("POST", "/api/v1/hotspot/portal-image") if !s.role.can(crate::roles::Cap::Apply) => Resp::error(403, "site admin role required"),
+        ("POST", "/api/v1/hotspot/portal-image") => portal_image(req),
         ("GET", "/api/v1/retention") => Resp::json(200, &json!({ "days": crate::live::retention_days(lock(&app.store).state.history_days), "max": crate::live::MAX_DAYS })),
         ("PUT", "/api/v1/retention") if !s.role.can(crate::roles::Cap::Apply) => Resp::error(403, "site admin role required"),
         ("PUT", "/api/v1/retention") => {
@@ -290,16 +292,7 @@ fn pct(v: f64) -> bool {
 
 impl Floorplan {
     fn check(&self) -> Result<(), &'static str> {
-        // no SVG: it can carry script; the bytes must really be the image type they claim
-        let magic: [(&str, &[u8]); 3] = [("png", b"\x89PNG"), ("jpeg", b"\xff\xd8\xff"), ("webp", b"RIFF")];
-        let (kind, data) = self.image.strip_prefix("data:image/").and_then(|r| r.split_once(";base64,")).ok_or("image must be a PNG, JPEG or WebP data URL")?;
-        let want = magic.iter().find(|(k, _)| *k == kind).ok_or("image must be PNG, JPEG or WebP")?.1;
-        if self.image.len() > MAX_PLAN_IMAGE {
-            return Err("image too large: scale it down (about 150 KB)");
-        }
-        if data.len() < 16 || !data.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)) || !b64_head(&data[..16]).starts_with(want) {
-            return Err("image data is not valid");
-        }
+        image_kind(&self.image, MAX_PLAN_IMAGE, "image too large: scale it down (about 150 KB)")?;
         if self.aps.len() > MAX_PINS {
             return Err("at most 32 access points");
         }
@@ -342,6 +335,56 @@ impl Floorplan {
             }
         }
         Ok(())
+    }
+}
+
+/// The type of a `data:image/{png,jpeg,webp};base64,...` URL no longer than `max`, checked against the image's own
+/// magic bytes. No SVG: it can carry script; the bytes must really be the image type they claim.
+pub fn image_kind(url: &str, max: usize, too_large: &'static str) -> Result<&'static str, &'static str> {
+    let (kind, data) = url.strip_prefix("data:image/").and_then(|r| r.split_once(";base64,")).ok_or("image must be a PNG, JPEG or WebP data URL")?;
+    let (kind, magic): (&'static str, &[u8]) = match kind {
+        "png" => ("png", b"\x89PNG\r\n\x1a\n"),
+        "jpeg" => ("jpeg", b"\xff\xd8\xff"),
+        "webp" => ("webp", b"RIFF"),
+        _ => return Err("image must be PNG, JPEG or WebP"),
+    };
+    if url.len() > max {
+        return Err(too_large);
+    }
+    if data.len() < 16 || !data.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)) {
+        return Err("image data is not valid");
+    }
+    let head = b64_head(&data[..16]);
+    // WebP: RIFF, a 4-byte size, then WEBP
+    if !head.starts_with(magic) || (kind == "webp" && &head[8..12] != b"WEBP") {
+        return Err("image data is not valid");
+    }
+    Ok(kind)
+}
+
+/// A portal logo or background (hotspot.rs): about 100 KB, as guests load it before logging in.
+pub const MAX_PORTAL_IMAGE: usize = 140_000;
+
+/// Checks a portal image and names the files the branded page may use for it. tikontrol keeps nothing: the image
+/// is uploaded to the router by hand (the RouterOS API can't write binary files).
+fn portal_image(req: &Req) -> Resp {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct B {
+        image: String,
+    }
+    let b: B = match crate::api::body(req) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    match image_kind(&b.image, MAX_PORTAL_IMAGE, "image too large: at most about 100 KB") {
+        Ok(kind) => {
+            let ext = if kind == "jpeg" { "jpg" } else { kind };
+            let data = b.image.split_once(";base64,").map_or("", |(_, d)| d);
+            let bytes = (data.len() / 4 * 3).saturating_sub(data.bytes().rev().take_while(|&c| c == b'=').count());
+            Resp::json(200, &json!({ "type": kind, "bytes": bytes, "logo": format!("logo.{ext}"), "background": format!("background.{ext}") }))
+        }
+        Err(e) => Resp::error(400, e),
     }
 }
 
@@ -432,6 +475,44 @@ mod tests {
         assert_eq!(call("DELETE", "").status, 200);
         assert_eq!(text(&call("GET", "")), "null");
         assert_eq!(handle(&app, req("GET", "/api/v1/floorplan", "")).status, 401);
+    }
+
+    #[test]
+    fn portal_images_are_checked_by_their_magic_bytes() {
+        use crate::api::handle;
+        use crate::api::tests::{admin_session, req, with_session};
+        use crate::app::tests::app_with_router;
+        use crate::store::Mode;
+        let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        // RIFF, size, WEBP, VP8 (a header is enough for the check)
+        let webp = "data:image/webp;base64,UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAwA0JaQAA3AA/vuUAAA=";
+        let jpeg = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA==";
+        assert_eq!(image_kind(png, MAX_PORTAL_IMAGE, "big"), Ok("png"));
+        assert_eq!(image_kind(webp, MAX_PORTAL_IMAGE, "big"), Ok("webp"));
+        assert_eq!(image_kind(jpeg, MAX_PORTAL_IMAGE, "big"), Ok("jpeg"));
+        // the claimed type must match the bytes; RIFF alone (a WAV, an AVI) is not WebP; no SVG or GIF
+        assert!(image_kind(&png.replace("image/png", "image/webp"), MAX_PORTAL_IMAGE, "big").is_err());
+        assert!(image_kind(&jpeg.replace("image/jpeg", "image/png"), MAX_PORTAL_IMAGE, "big").is_err());
+        assert!(image_kind("data:image/webp;base64,UklGRiQAAABXQVZFZm10IBAAAAA=", MAX_PORTAL_IMAGE, "big").is_err(), "a WAV");
+        assert!(image_kind("data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+", MAX_PORTAL_IMAGE, "big").is_err());
+        assert!(image_kind("data:image/gif;base64,R0lGODlhAQABAAAAACw=", MAX_PORTAL_IMAGE, "big").is_err());
+        assert!(image_kind(&format!("{png}<script>"), MAX_PORTAL_IMAGE, "big").is_err());
+        assert_eq!(image_kind(&format!("{}{}", png.trim_end_matches('='), "A".repeat(MAX_PORTAL_IMAGE)), MAX_PORTAL_IMAGE, "big"), Err("big"));
+
+        let app = Arc::new(app_with_router("read,api,test", Mode::ReadOnly));
+        let (c, csrf) = admin_session(&app);
+        let call = |b: &str| handle(&app, with_session(req("POST", "/api/v1/hotspot/portal-image", b), &c, &csrf));
+        let r = call(&json!({ "image": png }).to_string());
+        assert_eq!(r.status, 200);
+        let v: Value = match &r.body {
+            Body::Bytes(b) => serde_json::from_slice(b).unwrap(),
+            _ => Value::Null,
+        };
+        assert_eq!(v, json!({ "type": "png", "bytes": 70, "logo": "logo.png", "background": "background.png" }));
+        assert_eq!(call(&json!({ "image": jpeg }).to_string()).status, 200);
+        assert_eq!(call(r#"{"image":"data:image/svg+xml;base64,PHN2Zz4="}"#).status, 400);
+        assert_eq!(call(r#"{"image":"x","name":"y"}"#).status, 400);
+        assert_eq!(handle(&app, req("POST", "/api/v1/hotspot/portal-image", "{}")).status, 401);
     }
 
     #[test]
