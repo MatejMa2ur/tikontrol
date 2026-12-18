@@ -13,6 +13,7 @@
   import Ros from '../lib/Ros.svelte'
   import { api, session } from '../lib/backend'
   import { disc, identity, loadDiscovery } from '../lib/discovery.svelte'
+  import { cleanAdopted, extraClients, placeOf, type Adopted } from '../lib/adopted'
 
   let { selected }: { selected?: string } = $props()
   const tab = $derived(selected === 'offline' || selected === 'leases' || selected === 'groups' ? selected : 'online')
@@ -58,6 +59,12 @@
     traffic: (c) => live.rate[c.mac]?.rx ?? 0,
     uptime: (c) => c.uptimeS ?? 0,
   }
+  // adopted switches and APs in this site (src/server/src/adopted.rs): where each client really is, and clients
+  // seen only on them; read only, names come from this router's leases and ARP
+  let adopted = $state<Adopted>({ devices: [], clients: [] })
+  if (isBackend) api('/sites/adopted').then((r) => (adopted = cleanAdopted(r))).catch(() => {})
+  const place = $derived(placeOf(adopted))
+  const onlyThere = $derived(extraClients(adopted, clients))
   // a static lease or ARP entry alone is no proof the device is there: those are in Offline
   const online = $derived(clients.filter((c) => c.online))
   const wiredPorts = $derived([...new Set(online.filter((c) => c.wired && c.port).map((c) => c.port!))])
@@ -197,7 +204,8 @@
             <td>
               <span class="row small">
                 <Icon name={c.wired ? 'wired' : 'wifi'} size={14} />
-                {c.wired ? (c.port ? `Port ${c.port.replace('ether', '')}` : 'Wired') : `${c.ssid} · ${c.band}`}
+                {#if place.get(c.mac)}{@const at = place.get(c.mac)!}<span title="Seen on the adopted device {at.deviceName}">{at.deviceName} · {at.port}</span>
+                {:else}{c.wired ? (c.port ? `Port ${c.port.replace('ether', '')}` : 'Wired') : `${c.ssid} · ${c.band}`}{/if}
                 {#if c.guest}<span class="pill tiny" title="On a guest network">guest</span>{/if}
               </span>
             </td>
@@ -214,6 +222,12 @@
       </tbody>
     </table>
   </section>
+  {#if onlyThere.length}
+    <Section title="Seen on adopted devices" desc="On a switch or AP in this site, but with no lease, Wi-Fi or ARP entry on this router (a fixed address, or quiet right now). Names come from this router where it knows them.">
+      <table><thead><tr><th>Device</th><th>IP address</th><th>MAC address</th><th>Where</th></tr></thead>
+        <tbody>{#each onlyThere as c (c.mac)}<tr class="nohover"><td>{c.name ?? '—'}</td><td class="mono">{c.ip ?? '—'}</td><td class="mono">{c.mac}</td><td>{c.deviceName} · {c.port}</td></tr>{/each}</tbody></table>
+    </Section>
+  {/if}
   {#if isAdmin && disc.ident}
     <label class="row small muted"><input type="checkbox" checked={disc.auto} onchange={(e) => setAuto((e.target as HTMLInputElement).checked)} /> Ask devices on the LAN for details (mDNS/SSDP, stays on your network) every 10 minutes</label>
     {#if discErr}<p class="small bad" role="alert">{discErr}</p>{/if}

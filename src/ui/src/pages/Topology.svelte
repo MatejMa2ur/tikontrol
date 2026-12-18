@@ -8,10 +8,12 @@
   import Ros from '../lib/Ros.svelte'
   import { groupByNeighbor, type Downstream } from '../lib/topology'
   import { api, ApiError } from '../lib/backend'
+  import { cleanAdopted, describe, type Adopted, type AdoptedDevice } from '../lib/adopted'
+  import DeviceFace from '../lib/DeviceFace.svelte'
   import Twin from './Twin.svelte'
   import { changePoints, cleanSnaps, diffLinks, linksNow, portOf, type Link, type Snap } from '../lib/topohistory'
 
-  type N = { id: string; label: string; sub?: string; icon: string; kind: 'net' | 'dev' | 'client'; link?: string; wireless?: boolean; level?: string; href?: string; children: N[]; x?: number; y?: number }
+  type N = { id: string; label: string; sub?: string; icon: string; kind: 'net' | 'dev' | 'client'; link?: string; wireless?: boolean; level?: string; href?: string; children: N[]; x?: number; y?: number; face?: AdoptedDevice }
   const mon: any[] = raw.etherMon ?? []
   const speed = (port?: string) => mon.find((m) => m.name === port)?.rate
 
@@ -30,17 +32,35 @@
     return n
   })
   // switches and APs heard over MNDP/LLDP sit between this router and the clients on their port
-  const grouped = groupByNeighbor(clients.filter((c) => c.online), raw.neighbors ?? [])
-  const devNode = (d: Downstream<Client>): N => ({
-    id: d.id, label: d.label, sub: [d.board, d.sub].filter(Boolean).join(' · '), icon: 'devices', kind: 'dev', href: d.href,
-    link: `Port ${d.port.replace('ether', '')}${speed(d.port) ? ` · ${speed(d.port)}` : ''}`,
-    // the bridge only knows the router's port, which is the switch's uplink: no port label for clients behind it
-    children: [...d.devices.map(devNode), ...withVms(d.clients).map((n) => ({ ...n, link: undefined }))],
+  // Adopted switches and APs (src/server/src/adopted.rs) are drawn as themselves, with their own port drawing,
+  // and the clients they see sit on their ports instead of behind the gateway's port towards them
+  function build(a: Adopted) {
+  const at = new Map(a.clients.map((c) => [c.mac, c]))
+  const grouped = groupByNeighbor(clients.filter((c) => c.online && !at.has(c.mac)), raw.neighbors ?? [])
+  const onDevice = (d: AdoptedDevice): N[] => [
+    ...clients.filter((c) => c.online && at.get(c.mac)?.device === d.id).map((c) => ({ ...clientNode(c), link: `Port ${at.get(c.mac)!.port.replace('ether', '')}` })),
+    ...a.clients.filter((c) => c.device === d.id && !clients.some((x) => x.mac === c.mac)).map((c): N => ({ id: c.mac, label: c.name ?? c.mac, sub: c.ip ?? undefined, icon: 'unknown', kind: 'client', link: `Port ${c.port.replace('ether', '')}`, children: [] })),
+  ]
+  const adoptedNode = (d: AdoptedDevice, link?: string): N => ({
+    id: `ad:${d.id}`, label: d.name, sub: [describe(d), 'adopted · read only'].filter(Boolean).join(' · '), icon: 'devices', kind: 'dev', link, face: d.model ? d : undefined, children: onDevice(d),
   })
+  const devNode = (d: Downstream<Client>): N => {
+    const link = `Port ${d.port.replace('ether', '')}${speed(d.port) ? ` · ${speed(d.port)}` : ''}`
+    const mine = a.devices.find((x) => x.gatewayMac && `nb:${x.gatewayMac}` === d.id)
+    if (mine) {
+      const n = adoptedNode(mine, link)
+      n.children = [...d.devices.map(devNode), ...n.children, ...withVms(d.clients).map((c) => ({ ...c, link: undefined }))]
+      return n
+    }
+    // the bridge only knows the router's port, which is the switch's uplink: no port label for clients behind it
+    return { id: d.id, label: d.label, sub: [d.board, d.sub].filter(Boolean).join(' · '), icon: 'devices', kind: 'dev', href: d.href, link, children: [...d.devices.map(devNode), ...withVms(d.clients).map((n) => ({ ...n, link: undefined }))] }
+  }
+  // adopted devices this router doesn't hear directly (behind another switch, or discovery off) hang off it unlabelled
+  const unheard = a.devices.filter((d) => !d.gatewayMac || !grouped.devices.some((g) => g.id === `nb:${d.gatewayMac}` || g.devices.some((x) => x.id === `nb:${d.gatewayMac}`))).map((d) => adoptedNode(d, d.gatewayPort ? `Port ${d.gatewayPort.replace('ether', '')}` : 'Adopted'))
   // A switch/AP (internet.behind): the neighbour at the default gateway is upstream, so it goes above this
   // router, and what sits behind it (the rest of the network) is not drawn here.
   const up = internet.behind ? grouped.devices.find((d) => d.sub === internet.behind) : undefined
-  const neighborNodes = grouped.devices.filter((d) => d !== up).map(devNode)
+  const neighborNodes = [...grouped.devices.filter((d) => d !== up).map(devNode), ...unheard]
   const topWired = withVms(grouped.direct.filter((c) => c.wired))
   const wireless = grouped.direct.filter((c) => !c.wired).sort((a, b) => (a.band ?? '').localeCompare(b.band ?? '')).map(clientNode)
   // Wi-Fi is a different medium: its clients hang off one Wi-Fi node, set apart from the wired side
@@ -77,6 +97,11 @@
   walk(tree)
   const width = slot * W, height = Math.max(...all.map((n) => n.y!)) + 110
   const edges = all.flatMap((p) => p.children.map((c) => ({ p, c })))
+  return { tree, all, width, height, edges }
+  }
+  let adopted = $state<Adopted>({ devices: [], clients: [] })
+  if (isBackend) api('/sites/adopted').then((r) => (adopted = cleanAdopted(r))).catch(() => {})
+  const map = $derived(build(adopted))
 
   // Map: the logical tree down to clients · Rack: the digital twin of the physical side (pages/Twin.svelte)
   let view = $state<'map' | 'rack'>(location.hash.endsWith('/rack') ? 'rack' : 'map')
@@ -98,7 +123,7 @@
       if (hit && !q) { const down = (x: N) => { set.add(x.id); x.children.forEach(down) }; down(n) }
       return any
     }
-    up(tree, [])
+    up(map.tree, [])
     return set
   })
 
@@ -137,7 +162,7 @@
     <div class="row between toolbar wrap">
       <div class="row">
         <div class="stats row small muted">
-          <span><b>{2 + all.filter((n) => n.id.startsWith('nb:')).length}</b> network devices</span><span><b>{wiredN}</b> wired</span><span><b>{wifiN}</b> WiFi</span><span><b>{portsUp}</b>/{mon.length} ports up</span>
+          <span><b>{2 + map.all.filter((n) => n.id.startsWith('nb:') || n.id.startsWith('ad:')).length}</b> network devices</span><span><b>{wiredN}</b> wired</span><span><b>{wifiN}</b> WiFi</span><span><b>{portsUp}</b>/{mon.length} ports up</span>
         </div>
         <input type="search" placeholder="Spotlight: name, IP, MAC…" bind:value={q} />
         <button class="btn" aria-expanded={histOpen} aria-controls="topo-history" onclick={openHistory}><Icon name="events" size={14} /> History</button>
@@ -182,20 +207,21 @@
     {/if}
 
     <div class="canvas card">
-      <div class="stage" style="width:{width * zoom}px;height:{height * zoom}px">
-        <div style="transform:scale({zoom});transform-origin:0 0;width:{width}px;height:{height}px;position:relative">
-          <svg {width} {height}>
-            {#each edges as { p, c }}
+      <div class="stage" style="width:{map.width * zoom}px;height:{map.height * zoom}px">
+        <div style="transform:scale({zoom});transform-origin:0 0;width:{map.width}px;height:{map.height}px;position:relative">
+          <svg width={map.width} height={map.height}>
+            {#each map.edges as { p, c }}
               {@const top = p.y! + (p.kind === 'client' ? 84 : 70)}
               {@const midY = (top + c.y! - 52) / 2}
               <path d="M{p.x} {top} V{midY} H{c.x} V{c.y! - 30}" class:wifi={c.wireless} class:dim={lit && !lit.has(c.id)} class:hot={lit?.has(c.id)} />
               {#if c.link}<text x={c.x! + 6} y={c.y! - 40} class:dim={lit && !lit.has(c.id)}>{c.link}</text>{/if}
             {/each}
           </svg>
-          {#each all as n}
+          {#each map.all as n}
             <a class="node {n.kind}" href={n.href} style="left:{n.x}px;top:{n.y}px" class:dim={lit && !lit.has(n.id)} class:hit={q && match(n)}
               onmouseenter={() => (hover = n.id)} onmouseleave={() => (hover = null)} onclick={() => (hover = null)}>
               {#if n.id === 'gw'}<div class="ic gwface" aria-hidden="true"><PortMap mini still /></div>
+              {:else if n.face}<div class="ic gwface" aria-hidden="true"><DeviceFace model={n.face.model ?? undefined} ethernet={n.face.ports} ports={Object.fromEntries(n.face.ports.map((p) => [p.name, { state: p.running ? 'up' : 'down' }]))} label="{n.face.name} ports" /></div>
               {:else}<span class="ic {n.level ?? ''}"><Icon name={n.icon} size={n.kind === 'client' ? 18 : 22} /></span>{/if}
               <b>{n.label}</b>
               {#if n.sub}<small>{n.sub}</small>{/if}

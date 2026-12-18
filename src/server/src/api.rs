@@ -888,6 +888,9 @@ fn set_router(app: &Arc<App>, req: &Req) -> Resp {
         return Resp::error(400, "invalid router user or password");
     }
     let write = b.mode == Mode::ReadWrite;
+    if (write || b.writer.is_some()) && app.parent().is_some() {
+        return Resp::error(400, crate::sites::ADOPTED_READ_ONLY);
+    }
     // read-write without a stored writer is fine: changes run as the admin logged in with their MikroTik account
     if b.writer.is_some() && !write {
         return Resp::error(400, "read-only mode stores no write credential");
@@ -984,6 +987,9 @@ fn connect_router(app: &Arc<App>, req: &Req, s: &Session) -> Resp {
     }
     if b.store_writer && !b.write {
         return Resp::error(400, "read-only mode stores no write credential");
+    }
+    if b.write && app.parent().is_some() {
+        return Resp::error(400, crate::sites::ADOPTED_READ_ONLY);
     }
     if b.write && !b.confirm_write {
         return Resp::error(400, "confirm_write is required to allow changes: the writer can change the whole router");
@@ -1109,6 +1115,9 @@ fn set_mode(app: &App, req: &Req, s: &Session) -> Resp {
     };
     if b.mode == Mode::ReadWrite && !b.confirm_write {
         return Resp::error(400, "confirm_write is required to allow changes");
+    }
+    if b.mode == Mode::ReadWrite && app.parent().is_some() {
+        return Resp::error(400, crate::sites::ADOPTED_READ_ONLY);
     }
     let mut st = lock(&app.store);
     let Some(r) = app.cfg_slot(&mut st.state).and_then(|s| s.as_mut()) else { return Resp::error(409, "no router connected") };

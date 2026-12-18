@@ -36,6 +36,8 @@ export const session = { csrf: '', me: null as Me | null }
  *  live data, history and Safe apply to it. */
 export const site = localStorage.getItem('tik.site') ?? ''
 export type Site = { id: string; name: string; identity: string | null; host: string | null; mode: string | null; error: string | null
+  /** set for an adopted device (switch, AP, cap): the site it belongs to ('' = the main router). Read only in tikontrol. */
+  parent?: string | null
   stats: { cpu?: number | string; memFree?: number; memTotal?: number; uptime?: string; version?: string; board?: string; clients?: number } | null }
 export function switchSite(id: string) {
   if (id) localStorage.setItem('tik.site', id)
@@ -50,7 +52,10 @@ export class ApiError extends Error {
   constructor(public status: number, message: string, public data: any = null) { super(message) }
 }
 
-export async function api<T = any>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
+/** `site` sends the request to another router than the one shown (Site Magic applies site by site). */
+type Opts = { method?: string; body?: unknown; site?: string }
+
+export async function api<T = any>(path: string, opts: Opts = {}): Promise<T> {
   try {
     return await call<T>(path, opts)
   } catch (e) {
@@ -62,12 +67,13 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
   }
 }
 
-async function call<T>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
+async function call<T>(path: string, opts: Opts = {}): Promise<T> {
   const method = opts.method ?? 'GET'
   const headers: Record<string, string> = {}
   if (opts.body !== undefined) headers['content-type'] = 'application/json'
   if (method !== 'GET') headers['x-csrf-token'] = session.csrf
-  if (site) headers['x-tik-site'] = site
+  const to = opts.site ?? site
+  if (to) headers['x-tik-site'] = to
   const r = await fetch(`/api/v1${path}`, { method, headers, body: opts.body === undefined ? undefined : JSON.stringify(opts.body), credentials: 'same-origin' })
   const text = await r.text()
   let data: any = null

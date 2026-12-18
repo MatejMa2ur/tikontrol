@@ -790,7 +790,7 @@ fn has_secret_field(v: &Value) -> bool {
 /// are key material. Hotspot RADIUS (a RADIUS server then decides which guests get online, and the intent carries its secret)
 /// and an external captive portal (guests are sent to a third-party site) are refused too, and so are the HTTPS login page
 /// (its DNS name could be a real site's, which the hotspot then answers for guests) and a branded page with a redirect. These are made in the web UI only.
-const ACCESS_KINDS: &[&str] = &["wifi-ap-lock", "wifi-enterprise", "remove-wifi-enterprise", "wireguard-peer", "wireguard-server", "wireguard-peer-enabled", "vpn-server", "vpn-user", "site-to-site", "back-to-home", "port-forward", "one-to-one-nat", "set-service", "set-upnp", "dhcp-relay", "igmp-proxy", "walled-garden", "wan-failover", "wan-balance", "wan-weights", "domain-route", "remove-domain-route", "ovpn-site", "ovpn-client", "ovpn-client-certificate", "remove-ovpn-site-key", "wifi-mesh-uplink", "remove-wifi-mesh-uplink", "hotspot-radius", "hotspot-external-portal", "hotspot-https"];
+const ACCESS_KINDS: &[&str] = &["wifi-ap-lock", "wifi-enterprise", "remove-wifi-enterprise", "wireguard-peer", "wireguard-server", "wireguard-peer-enabled", "vpn-server", "vpn-user", "site-to-site", "back-to-home", "port-forward", "one-to-one-nat", "set-service", "set-upnp", "dhcp-relay", "igmp-proxy", "walled-garden", "wan-failover", "wan-balance", "wan-weights", "domain-route", "remove-domain-route", "ovpn-site", "ovpn-client", "ovpn-client-certificate", "remove-ovpn-site-key", "wifi-mesh-uplink", "remove-wifi-mesh-uplink", "hotspot-radius", "hotspot-external-portal", "hotspot-https", "site-magic", "site-magic-key", "remove-site-magic"];
 
 /// Whether the intent, or any intent inside a batch, grants access (or takes DNS protection away).
 fn grants_access(v: &Value) -> bool {
@@ -1146,6 +1146,10 @@ mod tests {
         assert!(grants_access(&json!({ "kind": "vpn-kill-switch", "name": "vpn1", "enabled": false })));
         assert!(grants_access(&json!({ "kind": "domain-route", "name": "s", "domains": ["example.com"], "via": "wan", "interface": "ether2", "gateway": "203.0.113.1" })));
         assert!(grants_access(&json!({ "kind": "batch", "title": "t", "intents": [{ "kind": "remove-domain-route", "name": "s" }] })), "taking a domain off the VPN reroutes it too");
+        // Site Magic links whole networks together, a step at a time: the person does it, never an assistant
+        assert!(grants_access(&json!({ "kind": "site-magic-key", "listen_port": 13233 })));
+        assert!(grants_access(&json!({ "kind": "batch", "title": "t", "intents": [{ "kind": "site-magic", "addresses": [], "peers": [], "routes": [] }] })));
+        assert!(!grants_access(&json!({ "kind": "remove-site-magic" })), "taking the tunnels away stays allowed");
         assert!(grants_access(&json!({ "kind": "ovpn-site", "name": "branch", "local_address": "10.254.0.1", "remote_address": "10.254.0.2", "remote_subnets": ["10.0.1.0/24"] })));
         assert!(grants_access(&json!({ "kind": "ovpn-client", "name": "hq", "connect_to": "vpn.example.net", "user": "branch", "certificate": "tik-ovpn-site-branch", "remote_subnets": ["10.0.0.0/24"] })));
         assert!(grants_access(&json!({ "kind": "remove-ovpn-site-key", "name": "branch" })), "key material stays in the web UI");

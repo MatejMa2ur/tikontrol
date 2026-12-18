@@ -4,6 +4,11 @@
 //! changes. Requests pick one with the `x-tik-site` header; the router itself is then connected with
 //! the usual `POST /api/v1/router` (reader/writer credentials sealed with per-site labels).
 //! Listing shows no secrets; adding and removing sites needs the admin role.
+//!
+//! A site with a `parent` is an adopted device (switch, AP, cap) inside that site (adopted.rs): it has its own
+//! sealed reader credentials and pinned certificate like any router, but tikontrol never stores a writer for it
+//! and Safe apply refuses it. It is left out of the cross-site views (Supernets, Blueprints, Site Magic): its
+//! address sits inside its gateway's network.
 
 use crate::api::body;
 use crate::app::{lock, now, App};
@@ -17,10 +22,15 @@ use std::sync::Arc;
 
 pub const MAX_SITES: usize = 20;
 
+pub const ADOPTED_READ_ONLY: &str = "adopted devices (switches, APs) are read only in tikontrol: change them in WebFig or WinBox";
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NewSite {
     name: String,
+    /// adopt the new router into this site ("" = the main router) as a switch, AP or cap
+    #[serde(default)]
+    parent: Option<String>,
 }
 
 fn valid_name(n: &str) -> bool {
@@ -28,7 +38,7 @@ fn valid_name(n: &str) -> bool {
     !n.is_empty() && n.chars().count() <= 40 && !n.chars().any(char::is_control)
 }
 
-fn entry(a: &App, name: &str) -> Value {
+fn entry(a: &App, name: &str, parent: Option<&str>) -> Value {
     let cfg = a.router_cfg();
     let snap = a.snap.read().unwrap_or_else(|e| e.into_inner());
     let d = snap.data.as_deref();
@@ -38,7 +48,7 @@ fn entry(a: &App, name: &str) -> Value {
         json!({ "cpu": r["cpu-load"], "memFree": r["free-memory"], "memTotal": r["total-memory"], "uptime": r["uptime"], "version": r["version"], "board": r["board-name"], "clients": client_count(d) })
     });
     json!({
-        "id": a.site, "name": name,
+        "id": a.site, "name": name, "parent": parent,
         "identity": d.and_then(|d| d["identity"].as_str().map(str::to_string)),
         "host": cfg.as_ref().map(|r| r.host.clone()), "mode": cfg.as_ref().map(|r| r.mode.clone()),
         "error": snap.error, "stats": stats,
@@ -48,22 +58,17 @@ fn entry(a: &App, name: &str) -> Value {
 /// Clients of a site for the Devices list. A router counts its bound leases; a switch or AP (no DHCP
 /// server, default route to another box) hands out none, so it counts the MACs learned on its bridge
 /// ports, minus the uplink port where its gateway sits (that port carries the rest of the network).
-/// ponytail: a lighter version of the UI's uplinkOf (lib/topology.ts); share it if the two drift.
 fn client_count(d: &Value) -> usize {
     let arr = |k: &str| d[k].as_array().cloned().unwrap_or_default();
     let on = |x: &Value| x["disabled"] != true && x["disabled"] != "true";
     if arr("dhcpServers").iter().any(on) {
         return arr("leases").iter().filter(|x| x["status"] == "bound").count();
     }
-    let gw = arr("routes").into_iter().find(|r| r["dst-address"] == "0.0.0.0/0" && on(r) && r["active"] != false && r["active"] != "false")
-        .and_then(|r| r["gateway"].as_str().map(|g| g.split('%').next().unwrap_or(g).to_string()));
-    let mac_of = |ip: &str| arr("arp").into_iter().find(|a| a["address"] == ip).and_then(|a| a["mac-address"].as_str().map(str::to_uppercase));
-    let hosts: Vec<Value> = arr("bridgeHosts").into_iter().filter(|h| h["local"] != true && h["local"] != "true").collect();
-    let up = gw.as_deref().and_then(|g| {
-        let heard = arr("neighbors").into_iter().find(|n| n["address"] == g).and_then(|n| n["interface"].as_str().map(|i| i.split(',').next().unwrap_or(i).to_string()));
-        heard.or_else(|| mac_of(g).and_then(|m| hosts.iter().find(|h| h["mac-address"].as_str().map(str::to_uppercase) == Some(m.clone())).and_then(|h| h["on-interface"].as_str().map(str::to_string))))
-    });
-    let mut macs: Vec<&str> = hosts.iter().filter(|h| up.is_none() || h["on-interface"].as_str() != up.as_deref()).filter_map(|h| h["mac-address"].as_str()).collect();
+    let up = crate::adopted::uplink(d);
+    let mut macs: Vec<&str> = d["bridgeHosts"].as_array().into_iter().flatten()
+        .filter(|h| h["local"] != true && h["local"] != "true")
+        .filter(|h| up.is_none() || h["on-interface"].as_str() != up.as_deref())
+        .filter_map(|h| h["mac-address"].as_str()).collect();
     macs.sort_unstable();
     macs.dedup();
     macs.len()
@@ -145,18 +150,64 @@ fn policy_of(d: &Value) -> Value {
     json!({ "dns": dns, "vlans": vlans, "ssids": ssids.iter().map(|(s, sec)| json!({ "ssid": s, "security": sec })).collect::<Vec<_>>(), "adlists": adlists })
 }
 
-/// Every site with its name: the main router first, then the extra ones in the order they were added.
-fn each_site(app: &Arc<App>) -> Vec<(Arc<App>, String)> {
-    let names: Vec<(String, String)> = lock(&app.store).state.sites.iter().map(|x| (x.id.clone(), x.name.clone())).collect();
+/// Every site with its name and parent: the main router first, then the extra ones in the order they were added.
+fn each_site(app: &Arc<App>) -> Vec<(Arc<App>, String, Option<String>)> {
+    let names: Vec<(String, String, Option<String>)> = lock(&app.store).state.sites.iter().map(|x| (x.id.clone(), x.name.clone(), x.parent.clone())).collect();
     let apps = lock(&app.sites).clone();
-    let mut v = vec![(app.clone(), "Main".to_string())];
-    v.extend(names.into_iter().filter_map(|(id, n)| apps.get(&id).map(|a| (a.clone(), n))));
+    let mut v = vec![(app.clone(), "Main".to_string(), None)];
+    v.extend(names.into_iter().filter_map(|(id, n, p)| apps.get(&id).map(|a| (a.clone(), n, p))));
     v
+}
+
+/// The sites that are networks of their own (no adopted devices).
+fn networks(app: &Arc<App>) -> Vec<(Arc<App>, String)> {
+    each_site(app).into_iter().filter(|(_, _, p)| p.is_none()).map(|(a, n, _)| (a, n)).collect()
+}
+
+/// GET /api/v1/sites/adopted: the shown site's adopted devices and the clients on them, named from its gateway.
+fn adopted(app: &Arc<App>, req: &Req) -> Resp {
+    let site = req.header("x-tik-site").map(str::to_string).or_else(|| req.param("site")).unwrap_or_default();
+    let all = each_site(app);
+    let Some((g, _, gp)) = all.iter().find(|(a, _, _)| a.site == site) else { return Resp::error(404, "no such site") };
+    if gp.is_some() {
+        return Resp::json(200, &json!({ "devices": [], "clients": [], "parent": gp }));
+    }
+    let kids: Vec<_> = all.iter().filter(|(_, _, p)| p.as_deref() == Some(site.as_str())).map(|(a, n, _)| (a.snap.read().unwrap_or_else(|e| e.into_inner()), n.clone(), a.site.clone())).collect();
+    let children: Vec<crate::adopted::Child> = kids.iter().map(|(s, n, id)| crate::adopted::Child { id, name: n, data: s.data.as_deref(), error: s.error.as_deref() }).collect();
+    let gs = g.snap.read().unwrap_or_else(|e| e.into_inner());
+    let empty = json!({});
+    Resp::json(200, &crate::adopted::merge(gs.data.as_deref().unwrap_or(&empty), &children))
+}
+
+/// GET /api/v1/sites/magic?topology=mesh|hub&hub=<site id>&range=<cidr>&port=<n>: the Site Magic plan.
+fn magic(app: &Arc<App>, req: &Req) -> Resp {
+    let sites: Vec<crate::sitemagic::MagicSite> = networks(app)
+        .iter()
+        .map(|(a, n)| {
+            let snap = a.snap.read().unwrap_or_else(|e| e.into_inner());
+            crate::sitemagic::site_of(&a.site, n, snap.data.as_deref().unwrap_or(&json!({})))
+        })
+        .collect();
+    let topo = match req.param("topology").as_deref().unwrap_or("mesh") {
+        "mesh" => crate::sitemagic::Topo::Mesh,
+        "hub" => match sites.iter().position(|s| Some(s.id.as_str()) == req.param("hub").as_deref()) {
+            Some(h) => crate::sitemagic::Topo::Hub(h),
+            None => return Resp::error(400, "hub: pick one of the sites"),
+        },
+        _ => return Resp::error(400, "topology: mesh or hub"),
+    };
+    let port = match req.param("port").map(|p| p.parse::<u16>()) {
+        None => crate::sitemagic::DEFAULT_PORT,
+        Some(Ok(p)) if p >= 1024 => p,
+        _ => return Resp::error(400, "port: 1024-65535"),
+    };
+    let range = req.param("range").unwrap_or_else(|| crate::sitemagic::DEFAULT_RANGE.to_string());
+    Resp::json(200, &crate::sitemagic::plan(&sites, topo, &range, port))
 }
 
 /// Read-only views across sites (any signed-in role): subnets (Supernets) and settings (Blueprints).
 fn across(app: &Arc<App>, path: &str) -> Resp {
-    let rows: Vec<Value> = each_site(app)
+    let rows: Vec<Value> = networks(app)
         .iter()
         .map(|(a, name)| {
             let snap = a.snap.read().unwrap_or_else(|e| e.into_inner());
@@ -178,14 +229,16 @@ fn across(app: &Arc<App>, path: &str) -> Resp {
 pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Resp {
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", p @ ("/api/v1/sites/subnets" | "/api/v1/sites/policy")) => return across(app, p),
-        (_, "/api/v1/sites/subnets" | "/api/v1/sites/policy") => return Resp::error(405, "use GET"),
+        ("GET", "/api/v1/sites/adopted") => return adopted(app, req),
+        ("GET", "/api/v1/sites/magic") => return magic(app, req),
+        (_, "/api/v1/sites/subnets" | "/api/v1/sites/policy" | "/api/v1/sites/adopted" | "/api/v1/sites/magic") => return Resp::error(405, "use GET"),
         (_, "/api/v1/sites") => {}
         _ => return Resp::error(404, "not found"),
     }
     let audit = |text: String| lock(&app.live.history).event(Ev { t: now(), cat: "Admin".into(), level: "warning".into(), text: format!("{}: {text}", s.user), mac: None, port: None });
     match req.method.as_str() {
         "GET" => {
-            let list: Vec<Value> = each_site(app).iter().map(|(a, n)| entry(a, n)).collect();
+            let list: Vec<Value> = each_site(app).iter().map(|(a, n, p)| entry(a, n, p.as_deref())).collect();
             Resp::json(200, &json!(list))
         }
         _ if s.role != Role::Admin => Resp::error(403, "admin role required"),
@@ -202,7 +255,13 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Resp {
             if st.state.sites.len() >= MAX_SITES {
                 return Resp::error(409, "too many sites");
             }
-            st.state.sites.push(Site { id: id.clone(), name: b.name.trim().into(), router: None });
+            // a device is adopted into a network: the main router or a site that is not itself adopted
+            if let Some(p) = &b.parent {
+                if !p.is_empty() && !st.state.sites.iter().any(|x| &x.id == p && x.parent.is_none()) {
+                    return Resp::error(400, "parent: the main router or another site that is not an adopted device");
+                }
+            }
+            st.state.sites.push(Site { id: id.clone(), name: b.name.trim().into(), router: None, parent: b.parent.clone() });
             if st.save().is_err() {
                 st.state.sites.pop();
                 return Resp::error(500, "could not save state");
@@ -211,13 +270,16 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Resp {
             let a = Arc::new(app.for_site(&id));
             a.spawn_workers();
             lock(&app.sites).insert(id.clone(), a);
-            audit(format!("added site {}", b.name.trim()));
+            audit(format!("{} {}", if b.parent.is_some() { "adopted device" } else { "added site" }, b.name.trim()));
             Resp::json(200, &json!({ "id": id }))
         }
         "DELETE" => {
             let id = req.param("id").unwrap_or_default();
             let mut st = lock(&app.store);
             let Some(pos) = st.state.sites.iter().position(|x| x.id == id) else { return Resp::error(404, "no such site (the main router can't be removed here)") };
+            if st.state.sites.iter().any(|x| x.parent.as_deref() == Some(id.as_str())) {
+                return Resp::error(409, "remove this site's adopted devices first");
+            }
             let gone = st.state.sites.remove(pos);
             if st.save().is_err() {
                 st.state.sites.insert(pos, gone);
@@ -421,6 +483,81 @@ mod tests {
         assert_eq!(r.status, 400);
         assert!(json_of(&r)["error"].as_str().unwrap().starts_with("supernet:"));
         assert_eq!(call(req("PUT", "/api/v1/prefs", r#"{"provision":[{"board":"x","uplink":"a;b","pvid":1,"tagged":[]}]}"#)).status, 400);
+    }
+
+    #[test]
+    fn adopted_devices_are_read_only_merged_and_kept_out_of_cross_site_views() {
+        let app = new_app();
+        let (c, csrf) = admin_session(&app);
+        let call = |r| handle(&app, with_session(r, &c, &csrf));
+        let office = json_of(&call(req("POST", "/api/v1/sites", r#"{"name":"Office"}"#)))["id"].as_str().unwrap().to_string();
+        let r = call(req("POST", "/api/v1/sites", r#"{"name":"Switch","parent":""}"#));
+        assert_eq!(r.status, 200);
+        let sw = json_of(&r)["id"].as_str().unwrap().to_string();
+        assert_eq!(call(req("POST", "/api/v1/sites", &format!(r#"{{"name":"AP","parent":"{sw}"}}"#))).status, 400, "no device adopted into a device");
+        assert_eq!(call(req("POST", "/api/v1/sites", r#"{"name":"AP","parent":"nope"}"#)).status, 400);
+        let list = json_of(&call(req("GET", "/api/v1/sites", "")));
+        assert_eq!((list[1]["parent"].clone(), list[2]["parent"].as_str()), (Value::Null, Some("")));
+
+        // its reader is sealed per device like any router; a writer or read-write mode is refused
+        let pin = "a".repeat(64);
+        let ro = format!(r#"{{"host":"192.0.2.2","pin":"{pin}","reader":{{"user":"tik-read","password":"router-pass"}}}}"#);
+        assert_eq!(call(on(req("POST", "/api/v1/router", &ro), &sw)).status, 200);
+        {
+            let st = lock(&app.store);
+            assert!(st.sealer.open_str(&format!("router-password:{sw}:reader"), &st.state.sites[1].router.as_ref().unwrap().reader.password).is_some());
+        }
+        let rw = format!(r#"{{"host":"192.0.2.2","pin":"{pin}","mode":"read-write","confirm_write":true,"reader":{{"user":"tik-read","password":"router-pass"}},"writer":{{"user":"tik-write","password":"router-pass"}}}}"#);
+        let r = call(on(req("POST", "/api/v1/router", &rw), &sw));
+        assert_eq!(r.status, 400);
+        assert!(json_of(&r)["error"].as_str().unwrap().contains("read only"));
+        assert_eq!(call(on(req("PUT", "/api/v1/router/mode", r#"{"mode":"read-write","confirm_write":true}"#), &sw)).status, 400);
+        assert_eq!(call(on(req("POST", "/api/v1/router/connect", &format!(r#"{{"host":"192.0.2.2","pin":"{pin}","user":"admin","password":"x","write":true,"store_writer":true,"confirm_write":true}}"#)), &sw)).status, 400);
+        // even with a writer slipped into the state file, Safe apply refuses the device
+        {
+            let mut st = lock(&app.store);
+            let w = Cred { user: "tik-write".into(), password: st.sealer.seal(&format!("router-password:{sw}:writer"), "router-pass") };
+            let cfg = st.state.sites[1].router.as_mut().unwrap();
+            cfg.mode = Mode::ReadWrite;
+            cfg.writer = Some(w);
+        }
+        let p = json_of(&call(on(req("POST", "/api/v1/apply/preview", r#"{"intent":{"kind":"dns-record","name":"nas.lan","address":"192.168.88.4"}}"#), &sw)));
+        assert_eq!((p["canApply"].as_bool(), p["reason"].as_str()), (Some(false), Some(super::ADOPTED_READ_ONLY)));
+        let start = format!(r#"{{"id":"{}"}}"#, p["id"].as_str().unwrap());
+        assert_eq!(call(on(req("POST", "/api/v1/apply/start", &start), &sw)).status, 403);
+
+        // merged view on the gateway: the switch's client, named from the gateway's lease
+        app.snap.write().unwrap().data = Some(std::sync::Arc::new(serde_json::json!({
+            "addresses": [{ "address": "192.0.2.1/24", "interface": "bridge" }],
+            "neighbors": [{ "interface": "ether3", "mac-address": "02:00:00:00:0a:01" }],
+            "leases": [{ "mac-address": "02:00:00:00:00:01", "address": "192.0.2.50", "host-name": "laptop" }]
+        })));
+        lock(&app.sites).get(&sw).unwrap().snap.write().unwrap().data = Some(std::sync::Arc::new(serde_json::json!({
+            "identity": "Switch", "addresses": [{ "address": "192.0.2.2/24", "interface": "bridge" }],
+            "interfaces": [{ "name": "bridge", "mac-address": "02:00:00:00:0a:01" }],
+            "routes": [{ "dst-address": "0.0.0.0/0", "gateway": "192.0.2.1", "active": true }],
+            "neighbors": [{ "address": "192.0.2.1", "interface": "ether1" }],
+            "bridgeHosts": [{ "mac-address": "02:00:00:00:00:aa", "on-interface": "ether1" }, { "mac-address": "02:00:00:00:00:01", "on-interface": "ether2" }]
+        })));
+        let v = json_of(&call(req("GET", "/api/v1/sites/adopted", "")));
+        assert_eq!(v["devices"][0]["gatewayPort"], "ether3");
+        assert_eq!(v["clients"], serde_json::json!([{ "mac": "02:00:00:00:00:01", "device": sw, "deviceName": "Switch", "port": "ether2", "ip": "192.0.2.50", "name": "laptop" }]));
+        assert_eq!(json_of(&call(on(req("GET", "/api/v1/sites/adopted", ""), &office)))["devices"], serde_json::json!([]));
+        assert_eq!(call(on(req("GET", "/api/v1/sites/adopted", ""), "nope")).status, 404);
+        // the switch's address is inside the gateway's LAN: Supernets and Site Magic don't count it as a network
+        let subnets = json_of(&call(req("GET", "/api/v1/sites/subnets", "")));
+        assert_eq!(subnets["sites"].as_array().unwrap().len(), 2);
+        let m = json_of(&call(req("GET", "/api/v1/sites/magic", "")));
+        assert_eq!(m["sites"].as_array().unwrap().len(), 2);
+        assert!(m["problems"].to_string().contains("Office: no LAN subnet"));
+        assert_eq!(call(req("GET", "/api/v1/sites/magic?topology=hub&hub=nope", "")).status, 400);
+        assert_eq!(call(req("GET", "/api/v1/sites/magic?port=80", "")).status, 400);
+        assert!(json_of(&call(req("GET", "/api/v1/sites/magic?range=8.8.8.0/24", "")))["problems"][0].as_str().unwrap().starts_with("range:"));
+
+        // a gateway with adopted devices can't be removed first
+        assert_eq!(call(req("DELETE", &format!("/api/v1/sites?id={sw}"), "")).status, 200);
+        assert_eq!(call(req("POST", "/api/v1/sites", &format!(r#"{{"name":"Cam switch","parent":"{office}"}}"#))).status, 200);
+        assert_eq!(call(req("DELETE", &format!("/api/v1/sites?id={office}"), "")).status, 409);
     }
 
     #[test]

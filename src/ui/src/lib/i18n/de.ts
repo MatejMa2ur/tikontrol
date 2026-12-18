@@ -42,6 +42,7 @@ export const de: Dict = {
   'bar.theme': 'Design umschalten',
   'bar.router': 'Router',
   'bar.routerShown': 'Angezeigter Router',
+  'bar.adopted': 'übernommenes Gerät',
   'bar.signedInAs': 'Angemeldet als {user}',
   'bar.accountMenu': 'Kontomenü für {user}',
   'bar.role': 'Ihre Rolle: {role}',

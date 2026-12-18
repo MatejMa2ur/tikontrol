@@ -1,4 +1,5 @@
 //! tikontrol library: everything the binary uses, split out so it can be unit-tested.
+pub mod adopted;
 pub mod alerts;
 pub mod admins;
 pub mod api;
@@ -26,6 +27,7 @@ pub mod roles;
 pub mod ros;
 pub mod routes;
 pub mod siem;
+pub mod sitemagic;
 pub mod sites;
 pub mod smtp;
 pub mod speedtest;

@@ -561,6 +561,7 @@ pub const AREAS: &[Area] = &[
     crate::intents::webfig::compile,
     crate::intents::guard::compile,
     crate::intents::fwlog::compile,
+    crate::intents::sitemagic::compile,
 ];
 
 /// Entry point for the API: a batch, the areas, then the core intents. Unknown kinds are rejected.

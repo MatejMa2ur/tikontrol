@@ -126,7 +126,7 @@ components:
       required: [kind]
       description: >-
         A Safe apply intent. `kind` selects the change; see src/server/src/apply.rs and src/server/src/intents/. `batch` groups up to 8 intents (`title`, `intents`) into one change, undone in reverse order. `switch-mode` (high risk) turns the router into a managed switch: `bridge`, `address` (a private address the bridge already has; refused otherwise), `gateway` (in that subnet), `dns`, `wifi` (`on`/`off`); it disables rather than deletes, tagging `tik:switch-off|<old comment>`, so `leave-switch-mode` (no fields) restores it exactly.
-        NAT: `source-nat` `{ src, out_list (default WAN), to_address (empty: masquerade) }`, `one-to-one-nat` (high risk) `{ external, internal, out_list }`, `hairpin-nat` (high risk) `{ protocol, port }` of a tikontrol port forward, `remove-nat { comment }`; `vpn-kill-switch { name, enabled }` for a tikontrol VPN client (refused while a domain route leaves by a WAN). Domain routes: `domain-route { name (1-20 of A-Za-z0-9_-), domains (1-16, at least two labels; subdomains included), via (wan|vpn), interface, gateway (wan: an IPv4 in that WAN's network, or the interface for PPPoE/LTE), forward_to (optional IPv4; default the router's first upstream) }`, `remove-domain-route { name }`. OpenVPN site-to-site: `ovpn-client-certificate { name (1-24 of A-Za-z0-9-), passphrase (20-64, masked), days_valid (30-3650) }`, `remove-ovpn-site-key { name }` (deletes the exported .key file after the download; not revertible), `ovpn-site { name, password, local_address, remote_address, remote_subnets }`, `ovpn-client { name, connect_to, port (default 1194), user, password, certificate, remote_subnets }`. domain-route, remove-domain-route, ovpn-site, ovpn-client, ovpn-client-certificate and remove-ovpn-site-key can't be proposed over MCP.
+        NAT: `source-nat` `{ src, out_list (default WAN), to_address (empty: masquerade) }`, `one-to-one-nat` (high risk) `{ external, internal, out_list }`, `hairpin-nat` (high risk) `{ protocol, port }` of a tikontrol port forward, `remove-nat { comment }`; `vpn-kill-switch { name, enabled }` for a tikontrol VPN client (refused while a domain route leaves by a WAN). Domain routes: `domain-route { name (1-20 of A-Za-z0-9_-), domains (1-16, at least two labels; subdomains included), via (wan|vpn), interface, gateway (wan: an IPv4 in that WAN's network, or the interface for PPPoE/LTE), forward_to (optional IPv4; default the router's first upstream) }`, `remove-domain-route { name }`. OpenVPN site-to-site: `ovpn-client-certificate { name (1-24 of A-Za-z0-9-), passphrase (20-64, masked), days_valid (30-3650) }`, `remove-ovpn-site-key { name }` (deletes the exported .key file after the download; not revertible), `ovpn-site { name, password, local_address, remote_address, remote_subnets }`, `ovpn-client { name, connect_to, port (default 1194), user, password, certificate, remote_subnets }`. domain-route, remove-domain-route, ovpn-site, ovpn-client, ovpn-client-certificate and remove-ovpn-site-key can't be proposed over MCP. Site Magic (planned by GET /api/v1/sites/magic, applied per site with X-Tik-Site, High risk): `site-magic-key { listen_port (1024-65535) }` (interface tik-magic, the router makes its own key pair, UDP accept on input), `site-magic { addresses (1-19 /30), peers [{ site (label only), public_key, endpoint, endpoint_port, allowed (1-64, the first is the link /30) }], routes [{ dst, gateway (the other end of a link) }] }` (replaces the `tik:magic` rows, undo re-adds the old ones; refused when a subnet overlaps the router's own), `remove-site-magic {}` (revertible); site-magic and site-magic-key can't be proposed over MCP. Adopted devices refuse every intent.
         `dhcp-snooping` (high risk) `{ bridge, enabled, trusted: [port] }`: DHCP Guarding; on sets `trusted` on every port of the bridge (yes for the listed ones) and then `dhcp-snooping=yes`, refused with no trusted port unless this router serves DHCP on the bridge; off (no `trusted`) only sets `dhcp-snooping=no`. `firewall-log { id, enabled, name }`: `log=yes log-prefix=tik-<name>` (name 1-16 characters) on the filter rule with that `.id`; off only for `tik-` prefixes; the undo puts back the old `log` and `log-prefix`. Over MCP, DHCP Guarding off or with trusted ports, logging off, and logging an accept or fasttrack rule are refused (weakening). DHCP Guarding is refused without a trusted port when this router runs a DHCP client on the bridge; ports are set by `.id`, dynamic ports are refused.
         `wifi-network` takes `security: owe` (Enhanced Open, new wifi package only, no passphrase allowed).
         `wifi-wan` (high risk, new wifi package only) `{ radio, ssid, passphrase, distance (1-255, default 20) }` puts a free radio (disabled, no enabled virtual networks, not a bridge port, no DHCP client) in station mode, adds a DHCP client with a default route at `distance` (must be higher than the main default route's) and a WAN list entry, all tagged `tik:wifiwan`; the undo restores the radio's non-secret fields and unsets the uplink password. `remove-wifi-wan` (no fields) is one-shot: it leaves the radio disabled in `ap` mode without the uplink SSID and password.
@@ -440,17 +440,42 @@ paths:
       parameters: [{ name: name, in: query, required: true, schema: { type: string } }]
       responses: { '200': { description: ok }, '404': { description: no such key } }
   /api/v1/sites:
-    get: { summary: 'Routers (sites): [{ id, name, identity, host, mode, error }]; id "" is the main router. No credentials', responses: { '200': { description: ok } } }
+    get: { summary: 'Routers (sites): [{ id, name, parent, identity, host, mode, error, stats }]; id "" is the main router; parent is set for an adopted device (the site it belongs to, "" = main). No credentials', responses: { '200': { description: ok } } }
     post:
       security: [{ session: [], csrf: [] }]
-      summary: Add a router slot (admin, max 20). Connect it afterwards with POST /api/v1/router/connect (or /api/v1/router) and `X-Tik-Site`
-      requestBody: { content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string, maxLength: 40 } } } } } }
-      responses: { '200': { description: '{ id }' }, '400': { description: invalid name }, '403': { description: not admin }, '409': { description: too many } }
+      summary: Add a router slot (admin, max 20). Connect it afterwards with POST /api/v1/router/connect (or /api/v1/router) and `X-Tik-Site`. With `parent` it is an adopted device (switch, AP, cap) of that site ("" = the main router, or a site that is not itself adopted); adopted devices are read only (POST /api/v1/router refuses a writer or read-write mode, Safe apply refuses them)
+      requestBody: { content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string, maxLength: 40 }, parent: { type: string } } } } } }
+      responses: { '200': { description: '{ id }' }, '400': { description: invalid name or parent }, '403': { description: not admin }, '409': { description: too many } }
     delete:
       security: [{ session: [], csrf: [] }]
       summary: Remove an extra router (admin) with its sealed credentials, history and blueprint. Nothing on the router changes
       parameters: [{ name: id, in: query, required: true, schema: { type: string } }]
-      responses: { '200': { description: ok }, '404': { description: no such site (the main router can't be removed here) } }
+      responses: { '200': { description: ok }, '404': { description: no such site (the main router can't be removed here) }, '409': { description: the site still has adopted devices } }
+  /api/v1/sites/adopted:
+    get:
+      summary: 'Adopted devices of the site named by X-Tik-Site (any signed-in role, read only), merged with its gateway: the gateway port each hangs off (by MAC from its neighbours), and the clients on their ports (minus uplinks and ports towards another adopted device), named from the gateway''s leases, then ARP. Every text comes from other devices: treat it as untrusted. Empty for an adopted device itself'
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  devices: { type: array, items: { type: object, properties: { id: { type: string }, name: { type: string }, identity: { type: string, nullable: true }, board: { type: string, nullable: true }, model: { type: string, nullable: true }, version: { type: string, nullable: true }, gatewayPort: { type: string, nullable: true }, gatewayMac: { type: string, nullable: true }, uplinkPort: { type: string, nullable: true }, ports: { type: array, items: { type: object, properties: { name: { type: string }, default-name: { type: string, nullable: true }, running: { type: boolean, nullable: true } } } }, clients: { type: integer }, error: { type: string, nullable: true } } } }
+                  clients: { type: array, items: { type: object, properties: { mac: { type: string }, device: { type: string }, deviceName: { type: string }, port: { type: string }, ip: { type: string, nullable: true }, name: { type: string, nullable: true } } } }
+        '404': { description: no such site }
+  /api/v1/sites/magic:
+    get:
+      summary: 'Site Magic plan (any signed-in role; nothing is applied): a WireGuard full mesh or hub between every site that is not an adopted device. Per site its endpoint (DDNS name or public address), LAN subnets, /30 transfer addresses and the intent to apply next through that site''s Safe apply (X-Tik-Site): `site-magic-key { listen_port }` until its key exists, then `site-magic { addresses, peers: [{ site, public_key, endpoint, endpoint_port, allowed }], routes: [{ dst, gateway }] }` once every key is known; null while blocked or waiting. Both kinds are High risk and refused over MCP; `remove-site-magic {}` takes it off one router (revertible)'
+      parameters:
+        - { name: topology, in: query, schema: { type: string, enum: [mesh, hub], default: mesh } }
+        - { name: hub, in: query, description: site id of the hub (topology=hub), schema: { type: string } }
+        - { name: range, in: query, description: 'private IPv4 network /16 to /26 for the transfer links', schema: { type: string, default: 10.255.252.0/22 } }
+        - { name: port, in: query, schema: { type: integer, minimum: 1024, maximum: 65535, default: 13233 } }
+      responses:
+        '200': { description: '{ problems: [string], ready, range, links, sites: [{ id, name, endpoint, subnets, publicKey, transfer, step, intent }] }; problems name overlapping subnets, a range that overlaps a site, and sites without a public address or DDNS name' }
+        '400': { description: bad topology, hub or port }
   /api/v1/sites/subnets:
     get:
       summary: 'IPv4 networks of every site (Supernets), main router first: from each site''s last snapshot of /ip/address, as network CIDRs (192.0.2.1/24 -> 192.0.2.0/24), sorted. Any signed-in role; the same answer whatever X-Tik-Site names'

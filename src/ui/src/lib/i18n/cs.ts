@@ -42,6 +42,7 @@ export const cs: Dict = {
   'bar.theme': 'Přepnout motiv',
   'bar.router': 'Router',
   'bar.routerShown': 'Zobrazený router',
+  'bar.adopted': 'převzaté zařízení',
   'bar.signedInAs': 'Účet: {user}',
   'bar.accountMenu': 'Nabídka účtu {user}',
   'bar.role': 'Vaše role: {role}',
