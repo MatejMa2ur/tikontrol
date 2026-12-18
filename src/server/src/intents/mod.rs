@@ -15,6 +15,7 @@ pub mod ports;
 pub mod profiles;
 pub mod routing;
 pub mod security;
+pub mod sitemagic;
 pub mod switchmode;
 pub mod system;
 pub mod traffic;

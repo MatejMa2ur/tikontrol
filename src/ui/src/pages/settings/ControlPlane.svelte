@@ -176,13 +176,18 @@
   let sites = $state<Site[]>([])
   let siteName = $state('')
   let siteErr = $state('')
+  // a new router is a network of its own, or an adopted device (switch, AP, cap) inside the shown site's network
+  const gateway = $derived(sites.find((x) => x.id === site)?.parent ?? site)
+  const gatewayName = $derived(sites.find((x) => x.id === gateway)?.name ?? 'Main')
+  let siteKind = $state<'site' | 'adopted'>(new URLSearchParams(location.hash.split('?')[1] ?? '').get('adopt') === '1' ? 'adopted' : 'site')
   async function loadSites() { if (isBackend) try { sites = await api<Site[]>('/sites') } catch (e) { siteErr = (e as Error).message } }
   // #/settings/control?add=<ip> from the Devices setup guide: the new router's connect page starts with that address
   const adding = ((a) => (privateIp(a) ? a : ''))(new URLSearchParams(location.hash.split('?')[1] ?? '').get('add') ?? '')
   async function addSite() {
     siteErr = ''
     if (adding) sessionStorage.setItem('tik.addHost', adding)
-    try { const r = await api<{ id: string }>('/sites', { method: 'POST', body: { name: siteName } }); switchSite(r.id) } catch (e) { siteErr = (e as Error).message }
+    const body = siteKind === 'adopted' ? { name: siteName, parent: gateway } : { name: siteName }
+    try { const r = await api<{ id: string }>('/sites', { method: 'POST', body }); switchSite(r.id) } catch (e) { siteErr = (e as Error).message }
   }
   async function removeSite(s: Site) {
     if (!confirm(`Remove ${s.name}? tikontrol forgets its credentials and history. Nothing on the router changes.`)) return
@@ -245,13 +250,15 @@
 {#if isBackend}
   <Section title="Routers" desc="Other routers this tikontrol manages, each with its own read-only (and optional writer) user. Switch between them in the top bar.">
     <table><thead><tr><th>Name</th><th>Router</th><th>Address</th><th>Mode</th><th></th></tr></thead>
-      <tbody>{#each sites as s (s.id)}<tr class="nohover"><td><b>{s.name}</b>{#if s.id === site} <span class="muted small">(shown)</span>{/if}</td><td>{s.identity ?? '—'}</td><td class="mono small">{s.host ?? 'not connected'}</td>
+      <tbody>{#each sites as s (s.id)}<tr class="nohover"><td><b>{s.name}</b>{#if s.id === site} <span class="muted small">(shown)</span>{/if}{#if s.parent != null}<div class="muted small">Adopted device in {sites.find((x) => x.id === s.parent)?.name ?? 'Main'} · read only</div>{/if}</td><td>{s.identity ?? '—'}</td><td class="mono small">{s.host ?? 'not connected'}</td>
         <td>{#if s.error}<span class="pill bad" title={s.error}>error</span>{:else}<span class="pill">{s.mode ?? '—'}</span>{/if}</td>
         <td class="r">{#if s.id !== site}<button class="btn small" onclick={() => switchSite(s.id)}>Open</button>{/if}
           {#if isAdmin && s.id}<button class="btn small" onclick={() => removeSite(s)}>Remove</button>{/if}</td></tr>{/each}</tbody></table>
     {#if isAdmin}
       <form class="add" onsubmit={(e) => { e.preventDefault(); addSite() }}><input type="text" bind:value={siteName} maxlength="40" placeholder="Name, e.g. Office" aria-label="New router name" {@attach (el) => { if (adding) el.focus() }} autocomplete="off" />
+        <select bind:value={siteKind} aria-label="What the new router is"><option value="site">A site of its own (another network)</option><option value="adopted">An adopted switch or AP in {gatewayName}</option></select>
         <button class="btn primary" disabled={!siteName.trim()}><Icon name="plus" size={14} /> Add router</button></form>
+      {#if siteKind === 'adopted'}<p class="muted small" role="status">Adopted devices get their own read-only user and pinned certificate. Their clients join {gatewayName}'s client list and topology, named from its DHCP leases. tikontrol never changes an adopted device.</p>{/if}
       {#if adding}<p class="small" role="status">Adding <b class="mono">{adding}</b> from the setup guide: give it a name.</p>{/if}
       <p class="muted small">Adding opens the connect page for the new router. Your MikroTik sign-in only works on the main router: give other routers a stored writer user to make changes there.</p>
     {/if}

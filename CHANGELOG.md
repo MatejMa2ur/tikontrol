@@ -48,6 +48,16 @@ still waiting for a test on real hardware.
   see certificate errors unless the certificate is trusted for that name. Refused over MCP (the DNS name could be a real site's).
 - **Fix:** the admin log forwarding rate limit belongs to each tikontrol instance instead of the whole process, so
   parallel tests no longer trip it (`siem::tests::api_is_admin_only_validated_and_off_by_default` was flaky).
+- **Adopted devices:** a switch, AP or cap can be added to a site as an adopted device (Settings → Control plane →
+  Routers, or "Adopt into this site" in the Devices setup guide). It gets its own read-only user and pinned
+  certificate; tikontrol never stores a writer for it and Safe apply refuses it. Its clients join the site's client
+  list (with the device and port they are on, named from the gateway's DHCP leases and ARP) and the topology draws it
+  under the gateway port with its port drawing. `GET /api/v1/sites/adopted`; `POST /api/v1/sites` takes `parent`.
+  Adopted devices are left out of the site selector, Supernets and Blueprints.
+- **Site Magic** (VPN): plans a WireGuard full mesh or hub and spokes between your sites, with each site's LAN subnets
+  routed to the others, and applies it site by site through each site's own Safe apply (`site-magic-key`,
+  `site-magic`, `remove-site-magic`, High risk, not over MCP). Keys are made on each router; overlapping subnets and
+  sites without a public address or DDNS name are refused. `GET /api/v1/sites/magic`.
 
 ## [0.2.0] - 2026-12-17
 

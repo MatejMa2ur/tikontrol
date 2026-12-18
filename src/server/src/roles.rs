@@ -159,6 +159,10 @@ pub const ROUTES: &[(&str, &str, Cap)] = &[
     ("DELETE", "/api/v1/sites", Admin),
     ("GET", "/api/v1/sites/subnets", Read),
     ("GET", "/api/v1/sites/policy", Read),
+    // adopted devices of the shown site, merged with its clients (adopted.rs); read only
+    ("GET", "/api/v1/sites/adopted", Read),
+    // the Site Magic plan (sitemagic.rs): public keys, endpoints and subnets, no secrets; applying is Safe apply per site
+    ("GET", "/api/v1/sites/magic", Read),
     // off-router backup copies (backups.rs): configuration, so admins only
     ("GET", "/api/v1/backups", Admin),
     ("PUT", "/api/v1/backups", Admin),

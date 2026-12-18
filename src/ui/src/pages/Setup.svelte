@@ -3,7 +3,7 @@
   // read-only user there. Fallback: the setup token from the log, then paste commands (step 'router').
   // Read-only is enforced by the router user's group, not by this page.
   import { onMount, untrack } from 'svelte'
-  import { api, ApiError, logout, site, switchSite, type Me } from '../lib/backend'
+  import { api, ApiError, logout, site, switchSite, type Me, type Site } from '../lib/backend'
   let { step, me, hint = null }: { step: 'admin' | 'router'; me?: Me; hint?: string | null } = $props()
 
   let error = $state('')
@@ -58,6 +58,9 @@
   let tikIp = $state('')
   let reader = $state({ user: 'tikontrol-read', password: '' })
   let writer = $state({ user: 'tikontrol-write', password: '' })
+  // an adopted device (switch, AP) is read only in tikontrol: the server refuses a writer for it
+  let adopted = $state(false)
+  if (site) api<Site[]>('/sites').then((r) => { adopted = r.some((x) => x.id === site && x.parent != null); if (adopted) write = false }).catch(() => {})
   let commands = $state<string[]>([])
   $effect(() => {
     if (step !== 'router') return // needs a session; the one-step form has none yet
@@ -178,8 +181,9 @@
       <fieldset class="modes">
         <legend class="sr">Access mode</legend>
         <label class="mode" class:on={!write}><input type="radio" name="mode" checked={!write} onchange={() => (write = false)} /> <b>Read-only</b> (recommended)<span class="muted small">Shows everything, changes nothing. No write credential is stored.</span></label>
-        <label class="mode" class:on={write}><input type="radio" name="mode" checked={write} onchange={() => (write = true)} /> <b>Read and write</b><span class="muted small">Changes go through Safe apply.</span></label>
+        {#if !adopted}<label class="mode" class:on={write}><input type="radio" name="mode" checked={write} onchange={() => (write = true)} /> <b>Read and write</b><span class="muted small">Changes go through Safe apply.</span></label>{/if}
       </fieldset>
+      {#if adopted}<p class="note small" role="status">This is an adopted device (switch, AP or cap) inside a site: tikontrol reads it with its own read-only user and never changes it. Make changes in its WebFig or WinBox.</p>{/if}
       <p class="muted small">Read-only is enforced by the router: the reader's group has only <code>read</code>, <code>api</code> and <code>test</code>, and tikontrol stops if it finds more.</p>
 
       {#if manual}

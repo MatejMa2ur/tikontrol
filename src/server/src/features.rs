@@ -118,6 +118,9 @@ fn writable(app: &App, s: &Session, cmr: bool) -> Result<(), &'static str> {
     if app.demo.is_some() {
         return Err("demo mode: applying is disabled (this is sample data, not a router)");
     }
+    if app.parent().is_some() {
+        return Err(crate::sites::ADOPTED_READ_ONLY);
+    }
     if let Some(c) = crate::cmr::controller(app).filter(|_| cmr) {
         return c.writer.map(|_| ()).ok_or("read-only: the CMR controller has no write credential stored in tikontrol");
     }

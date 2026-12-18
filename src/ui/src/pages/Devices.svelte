@@ -10,6 +10,8 @@
   import { cmpVersion } from '../lib/security'
   import { privateIp, setupSteps, tooOld } from '../lib/guide'
   import { neighborHref } from '../lib/topology'
+  import { cleanAdopted, describe, type Adopted } from '../lib/adopted'
+  import DeviceFace from '../lib/DeviceFace.svelte'
   import Icon from '../lib/Icon.svelte'
   import Tabs from '../lib/ui/Tabs.svelte'
   import Section from '../lib/ui/Section.svelte'
@@ -32,7 +34,11 @@
   if (isBackend) api<Site[]>('/sites').then((r) => (sites = r)).catch(() => {})
   // match on address: two MikroTiks can share a name (both "hAP")
   const same = (d: any, n: any) => (d.address && n.address ? String(d.address).split('/')[0] === n.address : d.identity === n.identity)
-  const strangers = $derived(neighbors.filter((n) => !fleet.some((d) => same(d, n))))
+  // adopted switches and APs of this site (src/server/src/adopted.rs): own reader each, read only, clients merged here
+  let adopted = $state<Adopted>({ devices: [], clients: [] })
+  if (isBackend) api('/sites/adopted').then((r) => (adopted = cleanAdopted(r))).catch(() => {})
+  const adoptedMacs = $derived(new Set(adopted.devices.map((d) => d.gatewayMac).filter(Boolean)))
+  const strangers = $derived(neighbors.filter((n) => !fleet.some((d) => same(d, n)) && !adoptedMacs.has(String(n['mac-address'] ?? '').toUpperCase())))
   const pending = $derived(fleet.filter((d) => !d.paired))
   let adopt = $state<{ d: CmrDevice; user: string; pass: string } | null>(null)
   let labelEdit = $state<{ d: CmrDevice; text: string } | null>(null)
@@ -112,6 +118,22 @@
           {/each}
         </tbody>
       </table>
+      {#if adopted.devices.length}
+        <h3 class="adopted-h">Adopted devices in this site</h3>
+        <p class="muted small adopted-p">Switches and APs tikontrol reads with their own read-only user. Their clients are in this site's client list and topology. tikontrol never changes an adopted device: use its WebFig or WinBox.</p>
+        <table aria-label="Adopted devices">
+          <thead><tr><th>Name</th><th>Model</th><th>Where</th><th>Version</th><th>Clients</th><th>Status</th></tr></thead>
+          <tbody>{#each adopted.devices as d (d.id)}
+            <tr class="nohover">
+              <td><b>{d.name}</b>{#if d.identity && d.identity !== d.name}<div class="muted small">{d.identity}</div>{/if}<div><span class="pill tiny">read only</span></div></td>
+              <td>{d.board ?? '—'}{#if d.model}<div class="muted small mono">{d.model}</div>{/if}
+                {#if d.model && d.ports.length}<div class="face"><DeviceFace model={d.model} ethernet={d.ports} ports={Object.fromEntries(d.ports.map((p) => [p.name, { state: p.running ? 'up' : 'down' }]))} label="{d.name} ports" /></div>{/if}</td>
+              <td class="small">{describe(d) || '—'}</td><td>{d.version ?? '—'}</td><td>{d.clients}</td>
+              <td>{#if d.error}<span class="pill bad" title={d.error}>Can't read</span><div class="err small">{d.error}</div>{:else}<span class="pill ok">In tikontrol</span>{/if}
+                <button class="btn small" onclick={() => switchSite(d.id)} aria-label="Open {d.name}">Open</button></td>
+            </tr>{/each}</tbody>
+        </table>
+      {/if}
       {#if cmr.data?.available === false}
         <div class="empty muted small">No CMR server: {cmr.data.error}. Other devices' stats and adoption need the cmr package (7.26+) on this router or a controller set in Settings → Control plane.</div>
       {/if}
@@ -235,7 +257,7 @@
           <li><b>{s.title}</b><div class="muted">{s.why}</div>
             {#if s.cmds.length}<div class="cmd"><pre class="mono">{s.cmds.join('\n')}</pre><button class="btn small" onclick={() => copy(s.cmds)} aria-label="Copy: {s.title}">Copy</button></div>
             {:else if !s.title.startsWith('Add')}<div class="muted">{isBackend ? 'Loading the commands…' : 'The commands come from the tikontrol server (they include its own address).'}</div>{/if}
-            {#if s.add}<div><a class="btn small primary" href="#/settings/control?add={s.add}" onclick={() => (guide = null)}>Add as router</a></div>
+            {#if s.add}<div class="row wrap"><a class="btn small primary" href="#/settings/control?add={s.add}&adopt=1" onclick={() => (guide = null)}>Adopt into this site (read only)</a><a class="btn small" href="#/settings/control?add={s.add}" onclick={() => (guide = null)}>Add as its own site</a></div>
             {:else if s.title.startsWith('Add')}<div class="muted">Its address is not a LAN address: type the one tikontrol reaches it on under Settings → Control Plane → Routers.</div>{/if}
           </li>
         {/each}
@@ -253,6 +275,9 @@
 {/if}
 
 <style>
+  .adopted-h { margin: 14px 14px 2px; font-size: 13px; }
+  .adopted-p { margin: 0 14px 8px; }
+  .face { max-width: 220px; margin-top: 4px; }
   .flush { padding: 4px 6px; overflow-x: auto; }
   .empty { padding: 14px 10px; }
   .r { text-align: right; }

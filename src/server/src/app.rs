@@ -216,6 +216,15 @@ impl App {
         st.save()
     }
 
+    /// The gateway site this router is adopted into (switch, AP, cap), or None for a site of its own. Adopted
+    /// devices are read only in tikontrol: no writer is stored and Safe apply refuses them (sites.rs).
+    pub fn parent(&self) -> Option<String> {
+        if self.site.is_empty() {
+            return None;
+        }
+        lock(&self.store).state.sites.iter().find(|x| x.id == self.site).and_then(|x| x.parent.clone())
+    }
+
     pub fn router_cfg(&self) -> Option<RouterCfg> {
         let st = lock(&self.store);
         self.cfg(&st.state).cloned()

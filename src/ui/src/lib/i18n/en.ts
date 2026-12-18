@@ -47,6 +47,7 @@ export const en = {
   'bar.theme': 'Toggle theme',
   'bar.router': 'Router',
   'bar.routerShown': 'Router shown',
+  'bar.adopted': 'adopted device',
   'bar.signedInAs': 'Signed in as {user}',
   'bar.accountMenu': 'Account menu for {user}',
   'bar.role': 'Your role: {role}',

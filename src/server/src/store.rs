@@ -297,6 +297,11 @@ pub struct Site {
     pub id: String,
     pub name: String,
     pub router: Option<RouterCfg>,
+    /// An adopted device (switch, AP, cap) inside another site: that site's id ("" = the main router). Adopted
+    /// devices are read only in tikontrol (no writer, no Safe apply) and their clients merge into the parent's.
+    /// Absent in state files written before adoption existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
 }
 
 /// One browser that chose "keep me signed in". Only the token's SHA-256 is stored; a MikroTik password,

@@ -15,6 +15,7 @@
   import { inviteLink } from '../../lib/invite'
   import VpnInvites from './VpnInvites.svelte'
   import OvpnSites from './OvpnSites.svelte'
+  import SiteMagic from './SiteMagic.svelte'
 
   const wg: any[] = raw.wireguard ?? []
   const peers: any[] = raw.wgPeers ?? []
@@ -309,6 +310,8 @@
 </Section>
 
 <OvpnSites />
+
+<SiteMagic />
 
 <Section title="VPN users" desc="Logins for L2TP/IPsec and OpenVPN. Passwords are sent to the router once and never stored or shown by tikontrol." ros="/ppp/secret/print proplist=name,service,profile,disabled,comment; /ppp/profile/print">
   {#if pppSecrets.length}

@@ -135,7 +135,7 @@
       <!-- site switcher: every request then carries this router's id (lib/backend.ts) -->
       <label class="site"><span class="dot ok"></span><span class="sr">{t('bar.router')}</span>
         <select value={site} onchange={(e) => switchSite(e.currentTarget.value)} aria-label={t('bar.routerShown')}>
-          {#each sites as s (s.id)}<option value={s.id}>{s.name}{s.identity ? ` · ${s.identity}` : ''}</option>{/each}
+          {#each sites.filter((s) => s.parent == null || s.id === site) as s (s.id)}<option value={s.id}>{s.name}{s.identity ? ` · ${s.identity}` : ''}{s.parent != null ? ` (${t('bar.adopted')})` : ''}</option>{/each}
         </select></label>
     {:else}
       <span class="site hide-sm"><span class="dot ok"></span><span class="led"></span>{router.board?.startsWith(router.identity) ? router.board : `${router.identity} ${router.board}`}<Icon name="down" size={11} /></span>
