@@ -328,8 +328,13 @@ fn status() -> serde_json::Value {
     }
 }
 
-static LAST_TEST: AtomicU64 = AtomicU64::new(0);
-static LAST_PUT: AtomicU64 = AtomicU64::new(0);
+/// When the settings were last saved and the last test was sent. Held by the App (not a global), so tests that each
+/// build their own App don't share it; sites share their main App's, as they share its settings.
+#[derive(Default)]
+pub struct Rate {
+    put: AtomicU64,
+    test: AtomicU64,
+}
 
 pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
     if !req.path.starts_with("/api/v1/siem") {
@@ -352,7 +357,7 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
             };
             // each save restarts the sender and is audited: one every few seconds, like the test
             let t = now();
-            if LAST_PUT.swap(t, Ordering::SeqCst) + 3 > t {
+            if app.siem_rate.put.swap(t, Ordering::SeqCst) + 3 > t {
                 return Some(Resp::error(429, "wait a few seconds between changes"));
             }
             let was = {
@@ -385,7 +390,7 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
         }
         ("POST", "/api/v1/siem/test") => {
             let t = now();
-            if LAST_TEST.swap(t, Ordering::SeqCst) + 3 > t {
+            if app.siem_rate.test.swap(t, Ordering::SeqCst) + 3 > t {
                 return Some(Resp::error(429, "wait a few seconds between tests"));
             }
             match lock(&OUT).as_mut() {

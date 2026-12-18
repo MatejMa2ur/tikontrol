@@ -119,7 +119,7 @@
   const pageIntent = () => ({ kind: 'hotspot-page', title: portal.title, message: portal.text, color: portal.color, lang: langTag(extra.lang || 'en') ?? 'en',
     translations: extra.translations.map((t) => ({ lang: langTag(t.lang) ?? t.lang, title: t.title, message: t.message })), redirect: extra.redirect.trim(), image: imageFile })
   const uploadPage = () => review('Branded login page', ['/file/add name=tik-guest-html type=directory', '/file/add name=tik-guest-html/login.html contents=…', '/ip/hotspot/profile/set [find name="tik-guest"] html-directory=tik-guest-html'], pageIntent())
-  const defaultPage = () => review("Use RouterOS's default login page", ['/ip/hotspot/profile/set [find name="tik-guest"] html-directory=hotspot', '/file/remove [find name="tik-guest-html"]', '/ip/hotspot/walled-garden/remove [find comment~"^tik:portal:"]'], { kind: 'remove-hotspot-page' })
+  const defaultPage = () => review("Use RouterOS's default login page", ['/ip/hotspot/profile/set [find name="tik-guest"] html-directory=hotspot', '/file/remove [find name="tik-guest-html"]', '/ip/hotspot/walled-garden/remove [find comment~"^tik:portal:"]', '/ip/hotspot/walled-garden/ip/remove [find comment~"^tik:portal:"]'], { kind: 'remove-hotspot-page' })
 
   // guest login: RADIUS, an external captive portal, HTTPS. Read back from the guest profile and the walled garden.
   const yes = (v: unknown) => v === true || v === 'true' || v === 'yes'
@@ -135,7 +135,7 @@
   let ext = $state('')
   const extParsed = $derived(ext.trim() ? httpsUrl(ext) : undefined)
   const extErr = $derived(typeof extParsed === 'string' ? extParsed : '')
-  const applyExternal = () => { if (typeof extParsed !== 'object') return; review(`External captive portal at ${extParsed.host}`, ['/file/set [find name="tik-guest-html/login.html"] contents=… (redirect page)', `/ip/hotspot/walled-garden/add dst-host=${extParsed.host} action=allow comment=tik:portal:${extParsed.host}`], { kind: 'hotspot-external-portal', url: extParsed.url }) }
+  const applyExternal = () => { if (typeof extParsed !== 'object') return; review(`External captive portal at ${extParsed.host}`, ['/file/set [find name="tik-guest-html/login.html"] contents=… (redirect page)', `/ip/hotspot/walled-garden/add dst-host=${extParsed.host} action=allow comment=tik:portal:${extParsed.host}`, `/ip/hotspot/walled-garden/ip/add dst-host=${extParsed.host} action=accept comment=tik:portal:${extParsed.host}`], { kind: 'hotspot-external-portal', url: extParsed.url }) }
   let tls = $state({ certificate: String(hprof?.['ssl-certificate'] ?? '') === 'none' ? '' : String(hprof?.['ssl-certificate'] ?? ''), dns: String(hprof?.['dns-name'] ?? '') })
   const tlsWhy = $derived(!tls.certificate ? 'Pick a certificate (with its private key) on the router.' : !dnsNameOk(tls.dns) ? 'DNS name: a full name such as wifi.example.net.' : '')
   const applyHttps = () => review('Guest login page over HTTPS', [`/ip/hotspot/profile/set [find name="tik-guest"] login-by=…,https ssl-certificate=${tls.certificate} dns-name=${tls.dns.trim()}`], { kind: 'hotspot-https', certificate: tls.certificate, dns_name: tls.dns.trim() })
@@ -218,7 +218,7 @@
         {/each}
         {#if extra.translations.length < 4}<div><button class="btn small" onclick={() => (extra.translations = [...extra.translations, { lang: '', title: '', message: '' }])}><Icon name="plus" size={12} /> Add a language</button> <span class="muted small">Guests see the one their browser prefers and can switch.</span></div>{/if}
         <Field label="After login, open" help="An https page instead of the one the guest asked for; empty to keep theirs"><input type="url" bind:value={extra.redirect} maxlength="300" placeholder="https://www.example.net/welcome" /></Field>
-        <Field label="Image" help="PNG, JPEG or WebP, up to about 100 KB. You upload it to the router yourself (WinBox or WebFig: Files); tikontrol checks it and names the file.">
+        <Field label="Image" help="PNG, JPEG or WebP, up to about 100 KB. You upload it to the router yourself (WinBox or WebFig: Files). tikontrol checks the file you pick here and names it, but never sees the one you upload: the check is advisory, so upload this same file.">
           <input type="file" accept="image/png,image/jpeg,image/webp" onchange={pickImage} />
         </Field>
         {#if extra.image}<Field label="Show it as"><select bind:value={extra.imageUse}><option value="logo">Logo above the title</option><option value="background">Page background</option></select></Field>
@@ -254,7 +254,7 @@
           <div class="r"><span class="muted small" aria-live="polite">{rad.address ? radWhy : ''} </span><button class="btn primary" disabled={!!radWhy} onclick={applyRadius}>Review & apply</button></div>
         {/if}
         <h3 class="sub">External captive portal</h3>
-        <div class="muted small">{portalHost ? `Guests are sent to ${portalHost}. "Use default page" above stops it.` : 'Send guests to a login page on another site (a hotspot service you use). It sees each guest\'s MAC and IP address and decides who gets online.'}</div>
+        <div class="muted small">{portalHost ? `Guests are sent to ${portalHost}. "Use default page" above stops it.` : 'Send guests to a login page on another site (a hotspot service you use). It sees each guest\'s MAC and IP address and decides who gets online. Its host opens before login by name and, for HTTPS, by its addresses: on a shared hosting or CDN address that opens other sites too.'}</div>
         <div class="row wg">
           <label for="ext-url" class="small">Portal URL</label>
           <input id="ext-url" type="url" bind:value={ext} maxlength="300" placeholder="https://portal.example.net/login" aria-describedby={extErr ? 'ext-err' : undefined} aria-invalid={!!extErr} />

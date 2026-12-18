@@ -12,7 +12,8 @@ export function httpsUrl(s: string): { url: string; host: string } | string {
   if (t.length > 300) return 'At most 300 characters.'
   if (!/^https:\/\//i.test(t)) return 'The URL must start with https://'
   const rest = t.slice(8)
-  if (!/^[\x21-\x7e]*$/.test(rest) || /["'<>\\`{}|^$#]/.test(rest)) return 'No spaces, quotes, <, >, $ or #.'
+  // ; too: a meta refresh may read `;url=` in its content as another URL
+  if (!/^[\x21-\x7e]*$/.test(rest) || /["'<>\\`{}|^$#;]/.test(rest)) return 'No spaces, quotes, <, >, $, # or ;.'
   const end = rest.search(/[/?]/)
   const auth = end < 0 ? rest : rest.slice(0, end)
   const path = end < 0 ? '' : rest.slice(end)
