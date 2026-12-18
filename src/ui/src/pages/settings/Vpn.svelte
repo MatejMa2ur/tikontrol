@@ -9,6 +9,8 @@
   import Toggle from '../../lib/ui/Toggle.svelte'
   import Modal from '../../lib/ui/Modal.svelte'
   import Qr from '../../lib/ui/Qr.svelte'
+  import DeviceProfiles from '../../lib/ui/DeviceProfiles.svelte'
+  import { profileNets } from '../../lib/profiles'
   import { confName, endpointOf, lanSubnets, nextPeerAddress, parseCidr, peerConfig, serverOf } from '../../lib/wgpeer'
   import { inviteLink } from '../../lib/invite'
   import VpnInvites from './VpnInvites.svelte'
@@ -384,6 +386,10 @@
         {#if conf}
           <Qr text={conf} size={220} label="QR code of the WireGuard profile for {add.name}" />
           <button class="btn" onclick={download}><Icon name="download" size={14} /> Download {confName(add.name)}</button>
+          <details class="more">
+            <summary class="small">Apple, Windows and Wi-Fi profiles</summary>
+            <DeviceProfiles device={add.name.trim() || 'device'} ssids={profileNets(raw.wifi)} wg={{ name: add.name.trim() || 'device', conf, file: confName(add.name) }} />
+          </details>
           {#if inv.link}
             <span class="muted small">The profile with its private key is now stored on the tikontrol server, encrypted, until the link is opened, revoked or expires; then it is erased. Whoever holds the link gets the key. Delete a downloaded file once it is imported: it holds the key.</span>
           {:else}
@@ -417,6 +423,11 @@
 <style>
   .cols { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 18px; }
   .qr { display: grid; justify-items: center; align-content: start; gap: 8px; text-align: center; }
+  .more { width: 100%; text-align: left; }
+  .more summary { cursor: pointer; }
+  /* the column is narrow: label above the control */
+  .more :global(.field) { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .more :global(.ctl) { justify-content: flex-start; }
   .invite { display: grid; gap: 6px; width: 100%; border-top: 1px solid var(--line); padding-top: 8px; margin-top: 4px; }
   .invite input { width: 100%; box-sizing: border-box; font-size: 11px; }
   .r { text-align: right; margin-top: 10px; }

@@ -14,7 +14,8 @@
   import Field from '../../lib/ui/Field.svelte'
   import Toggle from '../../lib/ui/Toggle.svelte'
   import Modal from '../../lib/ui/Modal.svelte'
-  import Qr from '../../lib/ui/Qr.svelte'
+  import DeviceProfiles from '../../lib/ui/DeviceProfiles.svelte'
+  import { profileNets } from '../../lib/profiles'
   import { cmr, loadCmr } from '../../lib/cmr.svelte'
   import { nightOptimise, validTime, tuningOf, tuningIntent, tuningValid, validRekey, MIN_RATES, sigRangeOf, sigRangeIntent, SIG_MIN, SIG_MAX, type Tuning } from '../../lib/wifiplus'
   import { wifiDoctor } from '../../lib/wifidoctor'
@@ -54,7 +55,6 @@
   let edit = $state<Ssid | null>(null)
   let editIdx = $state(-1)
   let qr = $state<Ssid | null>(null)
-  let qrPass = $state('')
 
   // PMF, DTIM, rekey, multicast to unicast, minimum rate (server: wifi-tuning), read from the SSID's first interface
   let tune = $state<Tuning | null>(null), tuneWas = $state<Tuning | null>(null)
@@ -126,10 +126,6 @@
   // MLO: only offered when a radio reports a multi-link group (Wi-Fi 7)
   const wifiNets: { name: string; mlo?: boolean }[] = raw.wifiNetworks ?? []
   const mloOk = !legacy && (raw.wifiRadios ?? []).some((r: any) => r['ml-group'])
-  // WIFI: QR payload; \ ; , : " are escaped (zxing spec). The password is typed here and never leaves the browser.
-  const esc = (v: string) => v.replace(/([\\;,:"])/g, '\\$1')
-  const noPass = (s: Ssid) => s.security === 'open' || s.security === 'owe'
-  const wifiQr = (s: Ssid) => `WIFI:T:${noPass(s) ? 'nopass' : 'WPA'};S:${esc(s.name)};${noPass(s) ? '' : `P:${esc(qrPass)};`}${s.hidden ? 'H:true;' : ''};`
   const SEC_LABEL: Record<string, string> = { wpa2: 'WPA2', wpa3: 'WPA3', open: 'Open', owe: 'Enhanced Open', 'wpa2-wpa3': 'WPA2/WPA3' }
 
   // nightly channel optimisation (wifi package): a tik-chanopt scheduler re-picks channels at a quiet hour
@@ -240,7 +236,7 @@
           <td>{netName(s.network)}</td>
           <td>{clients.filter((c) => c.ssid === s.name).length}</td>
           <td class="r">
-            <button class="btn small" onclick={(e) => { e.stopPropagation(); qr = s; qrPass = '' }}>QR code</button>
+            <button class="btn small" onclick={(e) => { e.stopPropagation(); qr = s }} aria-label="QR code and profiles for {s.name}">QR & profiles</button>
             {#if guestOf(s)}{@const g = guestOf(s)}<button class="btn small" onclick={(e) => { e.stopPropagation(); review(`Remove guest network ${s.name}`, [`${pkgPath}/remove [find comment="${g.comment}"]`, ...(legacy ? [`/interface/wireless/security-profiles/remove [find comment="${g.comment}"]`] : [])], { kind: 'remove-wifi-guest', package: pkg, master: g['master-interface'], ssid: s.name }) }}>Remove</button>{/if}
           </td>
         </tr>
@@ -432,10 +428,9 @@
 {/if}
 
 {#if qr}
-  <Modal title="Join {qr.name}" onclose={() => { qr = null; qrPass = '' }}>
-    <p class="muted small">tikontrol never reads Wi-Fi passwords from the router. Type it to make the code; it stays in this browser.</p>
-    {#if !noPass(qr)}<Field label="Password"><input type="password" bind:value={qrPass} autocomplete="off" /></Field>{/if}
-    <div class="qrbox">{#if noPass(qr) || qrPass.length >= 8}<Qr text={wifiQr(qr)} />{:else}<span class="muted small">Type the password to show the code</span>{/if}<span class="muted small">Point a phone camera at it</span></div>
+  <!-- QR code and provisioning profiles (lib/profiles.ts): made in this browser from the password typed here -->
+  <Modal title="Join {qr.name}" onclose={() => (qr = null)}>
+    <DeviceProfiles device={qr.name} ssids={profileNets(W)} ssid={qr.name} showQr />
   </Modal>
 {/if}
 
@@ -449,7 +444,6 @@
   details { margin-top: 6px; }
   summary { cursor: pointer; color: var(--muted); padding: 6px 0; }
   .small { font-size: 12px; }
-  .qrbox { display: grid; justify-items: center; gap: 8px; margin-top: 12px; }
   .pill { margin-left: 6px; }
   .sig { gap: 6px; margin-right: 12px; }
   .script { width: 100%; font-size: 12px; margin: 6px 0; resize: vertical; }
