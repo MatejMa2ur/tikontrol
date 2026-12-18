@@ -1,6 +1,6 @@
 # tikontrol installer for RouterOS 7.22+ (container package, /app).
 # Install with one paste in a RouterOS terminal:
-#   /tool/fetch url="https://raw.githubusercontent.com/MatejMa2ur/tikontrol/v0.2.0/deploy/install.rsc" dst-path=tikontrol-install.rsc; /import tikontrol-install.rsc
+#   /tool/fetch url="https://raw.githubusercontent.com/MatejMa2ur/tikontrol/v0.3.0/deploy/install.rsc" dst-path=tikontrol-install.rsc; /import tikontrol-install.rsc
 #
 # Safe to run again: it skips what is already done. It never formats a disk, never touches the plain
 # `api` service, the firewall or any user. Everything it creates carries a comment starting with "tik:".

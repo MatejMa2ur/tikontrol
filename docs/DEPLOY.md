@@ -103,8 +103,8 @@ The risk: anyone with `ca-key.pem` could impersonate sites to devices that trust
 On any Linux machine, NAS or Raspberry Pi with Docker (with the compose plugin) or Podman:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/MatejMa2ur/tikontrol/v0.2.0/deploy/selfhost.sh
-curl -fsSLO https://github.com/MatejMa2ur/tikontrol/releases/download/v0.2.0/SHA256SUMS
+curl -fsSLO https://raw.githubusercontent.com/MatejMa2ur/tikontrol/v0.3.0/deploy/selfhost.sh
+curl -fsSLO https://github.com/MatejMa2ur/tikontrol/releases/download/v0.3.0/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS   # must say selfhost.sh: OK
 less selfhost.sh   # read what it does first
 sh selfhost.sh

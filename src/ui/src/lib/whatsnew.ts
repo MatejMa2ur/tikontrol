@@ -8,6 +8,18 @@ export type Release = { version: string; date: string; items: WhatsNewItem[] }
 
 export const releases: Release[] = [
   {
+    version: '0.3.0',
+    date: '2026-12-18',
+    items: [
+      { icon: 'wifi', title: 'WiFi Doctor and wireless uplink', text: 'WiFi Doctor now flags WPS, and a second access point can connect to the router over Wi-Fi.' },
+      { icon: 'download', title: 'Setup profiles', text: 'One download per device sets up Wi-Fi and the VPN on iPhone, Mac, Windows and Android.' },
+      { icon: 'globe', title: 'Your language', text: 'tikontrol speaks Slovak, Czech and German, starting with the main screens and Settings.' },
+      { icon: 'ticket', title: 'Guest login options', text: 'Guests can sign in through RADIUS or an external portal, on an HTTPS page with your logo and languages.' },
+      { icon: 'topology', title: 'Adopted devices', text: 'Switches and access points join their site read-only, with one client list and topology.' },
+      { icon: 'vpn', title: 'Site Magic', text: 'Plans WireGuard tunnels between all your sites and sets them up one site at a time.' },
+    ],
+  },
+  {
     version: '0.2.0',
     date: '2026-12-17',
     items: [

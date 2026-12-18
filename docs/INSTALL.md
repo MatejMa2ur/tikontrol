@@ -26,7 +26,7 @@ One paste in the router's terminal installs tikontrol as a RouterOS App. The scr
 Open a terminal (WinBox → New Terminal, WebFig → Terminal, or SSH) and paste:
 
 ```
-/tool/fetch url="https://raw.githubusercontent.com/MatejMa2ur/tikontrol/v0.2.0/deploy/install.rsc" dst-path=tikontrol-install.rsc; /import tikontrol-install.rsc
+/tool/fetch url="https://raw.githubusercontent.com/MatejMa2ur/tikontrol/v0.3.0/deploy/install.rsc" dst-path=tikontrol-install.rsc; /import tikontrol-install.rsc
 ```
 
 Run the same line again after fixing anything it reports; it skips what is already done. At the end it prints:
@@ -62,12 +62,12 @@ App data (settings, encryption key, history) lives in `<disk>/apps/tikontrol/` a
 
 ## Update
 
-`auto-update=yes` installs each new release (the `:stable` image) automatically. Installs from before v0.2.0 follow `:latest`, which moves with each release too, so they get the same updates. Running the installer again doesn't change that: RouterOS deletes an app's data when its definition is replaced, so the installer never touches an existing app. To update now: `/app/update tikontrol`. Your data stays.
+`auto-update=yes` installs each new release (the `:stable` image) automatically. Installs from before v0.3.0 follow `:latest`, which moves with each release too, so they get the same updates. Running the installer again doesn't change that: RouterOS deletes an app's data when its definition is replaced, so the installer never touches an existing app. To update now: `/app/update tikontrol`. Your data stays.
 
 ## Uninstall
 
 ```
-/tool/fetch url="https://raw.githubusercontent.com/MatejMa2ur/tikontrol/v0.2.0/deploy/uninstall.rsc" dst-path=tikontrol-uninstall.rsc; /import tikontrol-uninstall.rsc
+/tool/fetch url="https://raw.githubusercontent.com/MatejMa2ur/tikontrol/v0.3.0/deploy/uninstall.rsc" dst-path=tikontrol-uninstall.rsc; /import tikontrol-uninstall.rsc
 ```
 
 It removes the static lease and DNS name, removes the certificate if no service uses it, and disables the app but keeps it and its data. To delete the app and its data too, run `:global keepData "no"` first. It never changes api-ssl, users, the firewall or the disk. The read-only user setup created stays; remove it with `/user/remove [find where comment="tik: tikontrol"]` and `/user/group/remove [find where comment="tik: tikontrol"]`. To remove the memory limit: `/container/config/set memory-high=unlimited memory-max=unlimited`.
@@ -92,8 +92,8 @@ It removes the static lease and DNS name, removes the certificate if no service 
 Any Linux machine, NAS or Raspberry Pi with Docker works and is the safer host (see [FEASIBILITY.md](FEASIBILITY.md)). The easiest way is the setup script ([details](DEPLOY.md#home-server-in-one-command)):
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/MatejMa2ur/tikontrol/v0.2.0/deploy/selfhost.sh
-curl -fsSLO https://github.com/MatejMa2ur/tikontrol/releases/download/v0.2.0/SHA256SUMS
+curl -fsSLO https://raw.githubusercontent.com/MatejMa2ur/tikontrol/v0.3.0/deploy/selfhost.sh
+curl -fsSLO https://github.com/MatejMa2ur/tikontrol/releases/download/v0.3.0/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS   # must say selfhost.sh: OK
 less selfhost.sh   # read what it does first
 sh selfhost.sh

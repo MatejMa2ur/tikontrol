@@ -7,6 +7,22 @@ still waiting for a test on real hardware.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-18
+
+### Highlights
+
+- **WiFi Doctor and wireless uplink:** WiFi Doctor now flags WPS, and a second access point can connect to the router over Wi-Fi.
+- **Setup profiles:** one download per device sets up Wi-Fi and the VPN on iPhone, Mac, Windows and Android.
+- **Your language:** tikontrol speaks Slovak, Czech and German, starting with the main screens and Settings.
+- **Guest login options:** guests can sign in through RADIUS or an external portal, on an HTTPS page with your logo and languages.
+- **Adopted devices:** switches and access points join their site read-only, with one client list and topology.
+- **Site Magic:** plans WireGuard tunnels between all your sites and sets them up one site at a time.
+
+These changes are still waiting for a test on real hardware where [docs/HARDWARE_TESTS.md](docs/HARDWARE_TESTS.md) lists
+them.
+
+### Changes
+
 ### Changes
 
 - **WiFi Doctor: WPS and hotspot networks.** WPS switched on is now a finding, with a "Turn WPS off" fix through Safe
@@ -349,6 +365,7 @@ done and tested against real router data, and 132 are built but still wait for a
 - Untrusted values from other devices (host names, SSIDs, comments) are escaped in the UI and never joined into
   RouterOS commands; the server validates every input again.
 
-[Unreleased]: https://github.com/MatejMa2ur/tikontrol/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/MatejMa2ur/tikontrol/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/MatejMa2ur/tikontrol/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/MatejMa2ur/tikontrol/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/MatejMa2ur/tikontrol/releases/tag/v0.1.0
