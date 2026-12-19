@@ -293,6 +293,8 @@ impl App {
             }
             Ok((p, queries::snapshot(r, with_latency)))
         });
+        // read before the snapshot lock: /me takes the store first and then the snapshot, the other way round deadlocks
+        let rogue = lock(&self.store).state.rogue.get(&self.site).cloned();
         let mut s = self.snap.write().unwrap_or_else(|e| e.into_inner());
         match result {
             Ok((p, mut data)) => {
@@ -304,8 +306,7 @@ impl App {
                 }
                 // the newest Wi-Fi scan, for the rogue AP check (wifiwatch.rs)
                 if let Some(o) = data.as_object_mut() {
-                    let cfg = lock(&self.store).state.rogue.get(&self.site).cloned();
-                    crate::wifiwatch::attach(&self.site, cfg.as_ref(), o);
+                    crate::wifiwatch::attach(&self.site, rogue.as_ref(), o);
                 }
                 if let Some(lat) = data.get("latency").and_then(Value::as_object) {
                     let worst = lat.values().filter_map(|v| v["ms"].as_f64()).fold(0.0, f64::max);
@@ -392,6 +393,29 @@ pub mod tests {
     #[test]
     fn polling_backs_off_when_the_router_is_busy() {
         assert_eq!([None, Some(10), Some(70), Some(95)].map(backoff_for), [1, 1, 2, 4]);
+    }
+
+    /// /me takes the store and then the snapshot. A poll that takes them the other way round stops the whole server.
+    #[test]
+    fn polling_and_requests_do_not_deadlock() {
+        let app = Arc::new(app_with_router("read,api,test", Mode::ReadOnly));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let a = app.clone();
+        std::thread::spawn(move || {
+            (0..2000).for_each(|_| a.poll(false));
+            let _ = tx.send(());
+        });
+        // requests for as long as the polls last
+        std::thread::spawn(move || loop {
+            let st = lock(&app.store);
+            std::hint::black_box((app.cfg(&st.state).is_some(), app.snap.read().unwrap().at));
+            drop(st);
+            std::thread::yield_now();
+            if Arc::strong_count(&app) == 1 {
+                break;
+            }
+        });
+        rx.recv_timeout(Duration::from_secs(60)).expect("deadlock between the store and the snapshot");
     }
 
     #[test]

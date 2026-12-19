@@ -611,7 +611,7 @@ fn default_gateway(route: &str) -> Option<String> {
 }
 
 fn snapshot(app: &App) -> Resp {
-    let s = app.snap.read().unwrap_or_else(|e| e.into_inner());
+    let s = app.snap.read().unwrap_or_else(|e| e.into_inner()).clone(); // no lock held: router_cfg takes the store
     match &s.data {
         Some(d) => {
             let mut r = Resp::new(200, "application/json", serde_json::to_vec(d.as_ref()).unwrap_or_default());

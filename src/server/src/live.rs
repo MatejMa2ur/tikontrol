@@ -683,8 +683,8 @@ pub fn spawn(app: Arc<App>, path: PathBuf) {
                     conn = app.open(As::Reader).ok();
                 }
                 let (wan_if, names) = {
-                    let s = app.snap.read().unwrap_or_else(|e| e.into_inner());
-                    let d = s.data.as_deref();
+                    let s = app.snap.read().unwrap_or_else(|e| e.into_inner()).data.clone(); // no lock held: the store is next
+                    let d = s.as_deref();
                     let wan = d.and_then(|d| d["wan"].get(0)).and_then(|w| w["interface"].as_str()).unwrap_or("ether1").to_string();
                     let mut names: BTreeMap<String, String> = d
                         .and_then(|d| d["leases"].as_array())
