@@ -258,6 +258,17 @@ fn rule_args(chain: &str, action: &str, m: &Match) -> Result<Vec<(&'static str, 
     Ok(a)
 }
 
+/// A drop or reject rule on the input chain that matches everything would cut off tikontrol and everyone else.
+fn no_lockout(action: &str, src: &str, src_list: &str, dst_port: &str) -> Result<(), String> {
+    // written out in full, "everyone" and "every port" are still everything
+    let anyone = src_list.trim().is_empty() && (src.trim().is_empty() || src.trim().ends_with("/0") || src.trim().ends_with("-255.255.255.255") && src.trim().starts_with("0."));
+    let any_port = dst_port.trim().is_empty() || dst_port.split(',').any(|p| matches!(p.trim().split_once('-'), Some(("0" | "1", "65535"))));
+    if action != "accept" && anyone && any_port {
+        return Err("an input drop rule needs a source or a port: dropping everything locks you out".into());
+    }
+    Ok(())
+}
+
 /// Like `rebuild` for filter rules tagged `c` in `chain`, but the re-created rules go back where they
 /// were (before the rule that followed them), not to the end of the chain. Order matters: an input
 /// `accept` re-added after "drop all not coming from LAN" would never match.
@@ -387,9 +398,7 @@ fn build(i: &S, r: &mut dyn Router) -> Result<Plan, String> {
             let name = ros_name(name)?;
             let c = format!("tik:input:{name}");
             let args = rule_args("input", action, &Match { protocol, src, src_list, dst: "", dst_list: "", dst_port })?;
-            if action != "accept" && src.trim().is_empty() && src_list.trim().is_empty() && dst_port.trim().is_empty() {
-                return Err("an input drop rule needs a source or a port: dropping everything locks you out".into());
-            }
+            no_lockout(action, src, src_list, dst_port)?;
             if exists(r, FILTER, &c)? {
                 return Err(format!("a rule named {name} already exists"));
             }
@@ -777,6 +786,17 @@ mod tests {
             let q: Vec<(&str, &str)> = w.iter().filter_map(|x| x.strip_prefix('?')).filter_map(|x| x.split_once('=')).collect();
             let rows = if cmd.path().starts_with(STATIC) { &self.1 } else { &self.0 };
             Ok(rows.iter().filter(|r| q.iter().all(|(k, v)| r.get(*k).map(String::as_str) == Some(*v))).cloned().collect())
+        }
+    }
+
+    #[test]
+    fn everything_written_out_still_counts_as_a_lockout() {
+        for (src, list, port) in [("", "", ""), ("0.0.0.0/0", "", ""), ("0.0.0.0-255.255.255.255", "", "1-65535"), ("", "", "22,0-65535")] {
+            assert!(no_lockout("drop", src, list, port).is_err(), "{src} {port}");
+            assert!(no_lockout("accept", src, list, port).is_ok());
+        }
+        for (src, list, port) in [("10.0.0.5", "", ""), ("", "guests", ""), ("", "", "8291")] {
+            assert!(no_lockout("reject", src, list, port).is_ok(), "{src} {list} {port}");
         }
     }
 

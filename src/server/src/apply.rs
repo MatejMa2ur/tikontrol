@@ -617,6 +617,10 @@ fn batch(v: &serde_json::Value, r: &mut dyn Router, top: bool) -> Result<Plan, S
         return Err("invalid batch title".into());
     }
     let parts = b.intents.iter().map(|i| compile_one(i, r, false)).collect::<Result<Vec<_>, _>>()?;
+    // one part without an undo takes the automatic revert from all of them: never from a change that can lock people out
+    if parts.iter().any(|p| !p.revertible) && parts.iter().any(|p| p.revertible && p.risk == Risk::High) {
+        return Err("a high-risk change can't be combined with one that has no undo, because it would lose its automatic revert: apply them one after the other".into());
+    }
     let mut plan = Plan { title: title.to_string(), risk: Risk::Low, warnings: vec![], ops: vec![], undo: vec![], revertible: true };
     for p in &parts {
         plan.risk = plan.risk.max(p.risk);
@@ -801,6 +805,17 @@ mod tests {
         assert!(c(serde_json::json!({"kind": "backup-schedule", "enabled": true, "interval": "5m"}), &mut Fake::default()).is_err());
         assert!(c(serde_json::json!({"kind": "restore-backup", "name": "x.rsc"}), &mut Fake::default()).is_err());
         assert!(c(serde_json::json!({"kind": "restore-backup", "name": "x.backup"}), &mut Fake::default()).unwrap_err().contains("no such file"));
+    }
+
+    /// A high-risk change keeps its automatic revert: it can't be bundled with something that has no undo.
+    #[test]
+    fn a_batch_never_takes_the_revert_from_a_high_risk_change() {
+        let b = |parts: serde_json::Value| compile_value(&serde_json::json!({ "kind": "batch", "title": "t", "intents": parts }), &mut Fake::default());
+        let input = serde_json::json!({ "kind": "input-rule", "name": "x", "action": "drop", "src": "10.0.0.5" });
+        let reboot = serde_json::json!({ "kind": "reboot" });
+        assert!(b(serde_json::json!([reboot, input])).unwrap_err().contains("automatic revert"));
+        assert!(b(serde_json::json!([input])).unwrap().revertible);
+        assert!(!b(serde_json::json!([reboot])).unwrap().revertible);
     }
 
     #[test]

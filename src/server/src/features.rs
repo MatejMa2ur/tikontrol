@@ -230,7 +230,7 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
                 Err(e) => {
                     ch.state = State::Failed(e.clone());
                     drop(c);
-                    audit(app, s, format!("change \"{}\" failed and was undone", plan.title), "error");
+                    audit(app, s, format!("change \"{}\" failed{}", plan.title, if plan.revertible { " and was undone" } else { "; it has no undo, so what ran before the failure stays" }), "error");
                     Resp::error(502, &e)
                 }
             }

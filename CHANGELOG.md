@@ -10,6 +10,13 @@ still waiting for a test on real hardware.
 - **Port drawings always fit:** the router drawing on the Dashboard, drawers and pages scales to the space it has
   instead of scrolling sideways. On dense switches the ports in the list under the drawing are buttons too, so each
   port still has a full-size target.
+- **Fixed: the server could freeze.** Reading the router at the same moment as a page request could make both wait for each
+  other, and tikontrol stopped answering until a restart.
+- **Fixed: one slow site held up the others,** and Stop did not work on an extra site while a tool ran.
+- **Safer assistant proposals (MCP):** an assistant can no longer propose rules that allow traffic, removing rules or block
+  lists, SSH keys, DNS and gateway changes for clients, sending traffic or logs elsewhere, or restoring old backups.
+- **High-risk changes always keep their automatic revert:** they can no longer be combined with one that has no undo.
+- **Router access rules:** "from everywhere" or "every port" written out in full is now refused for a block too.
 
 ## [0.3.0] - 2026-12-18
 

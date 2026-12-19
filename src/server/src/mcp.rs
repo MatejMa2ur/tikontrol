@@ -790,7 +790,9 @@ fn has_secret_field(v: &Value) -> bool {
 /// are key material. Hotspot RADIUS (a RADIUS server then decides which guests get online, and the intent carries its secret)
 /// and an external captive portal (guests are sent to a third-party site) are refused too, and so are the HTTPS login page
 /// (its DNS name could be a real site's, which the hotspot then answers for guests) and a branded page with a redirect. These are made in the web UI only.
-const ACCESS_KINDS: &[&str] = &["wifi-ap-lock", "wifi-enterprise", "remove-wifi-enterprise", "wireguard-peer", "wireguard-server", "wireguard-peer-enabled", "vpn-server", "vpn-user", "site-to-site", "back-to-home", "port-forward", "one-to-one-nat", "set-service", "set-upnp", "dhcp-relay", "igmp-proxy", "walled-garden", "wan-failover", "wan-balance", "wan-weights", "domain-route", "remove-domain-route", "ovpn-site", "ovpn-client", "ovpn-client-certificate", "remove-ovpn-site-key", "wifi-mesh-uplink", "remove-wifi-mesh-uplink", "hotspot-radius", "hotspot-external-portal", "hotspot-https", "site-magic", "site-magic-key", "remove-site-magic"];
+/// So are an SSH key (permanent admin access), removing a firewall rule or a block list, the DNS server and gateway
+/// clients are given, a copy of the traffic or the log sent elsewhere, and going back to an older firmware or backup.
+const ACCESS_KINDS: &[&str] = &["wifi-ap-lock", "wifi-enterprise", "remove-wifi-enterprise", "wireguard-peer", "wireguard-server", "wireguard-peer-enabled", "vpn-server", "vpn-user", "site-to-site", "back-to-home", "port-forward", "one-to-one-nat", "set-service", "set-upnp", "dhcp-relay", "igmp-proxy", "walled-garden", "wan-failover", "wan-balance", "wan-weights", "domain-route", "remove-domain-route", "ovpn-site", "ovpn-client", "ovpn-client-certificate", "remove-ovpn-site-key", "wifi-mesh-uplink", "remove-wifi-mesh-uplink", "hotspot-radius", "hotspot-external-portal", "hotspot-https", "site-magic", "site-magic-key", "remove-site-magic", "remove-firewall-rule", "remove-input-rule", "remove-region-block", "remove-threat-feed", "ssh-key", "wan-dns", "set-dhcp-network", "set-port-mirror", "remote-syslog", "remove-remote-syslog", "set-traffic-flow", "restore-backup", "firmware-rollback"];
 
 /// Whether the intent, or any intent inside a batch, grants access (or takes DNS protection away).
 fn grants_access(v: &Value) -> bool {
@@ -822,6 +824,10 @@ fn grants_access(v: &Value) -> bool {
             let kind = m.get("kind").and_then(Value::as_str);
             let opens = (kind == Some("set-network-isolation") && m.get("isolation").and_then(Value::as_str) != Some("both"))
                 || (kind == Some("wifi-guest") && (m.get("vlan").is_some_and(|v| !v.is_null()) || m.get("isolated").and_then(Value::as_bool) == Some(false)));
+            // a rule that allows traffic: an input rule without a source opens the router to the internet. Only a block may be proposed
+            let opens = opens
+                || (matches!(kind, Some("firewall-rule" | "input-rule")) && !matches!(m.get("action").and_then(Value::as_str), Some("drop" | "reject")))
+                || (kind == Some("zone-policy") && m.get("policy").and_then(Value::as_str) != Some("block"));
             fwd || widen || weaken || pinned || opens || m.get("kind").and_then(Value::as_str).is_some_and(|k| ACCESS_KINDS.contains(&k)) || m.values().any(grants_access)
         }
         Value::Array(a) => a.iter().any(grants_access),
@@ -1129,6 +1135,14 @@ mod tests {
         assert!(grants_access(&json!({ "kind": "batch", "title": "t", "intents": [{ "kind": "dns-policy", "name": "com", "type": "fwd", "value": "10.0.0.9" }] })));
         assert!(!grants_access(&json!({ "kind": "dns-policy", "name": "nas.lan", "type": "CNAME", "value": "files.lan" })));
         assert!(grants_access(&json!({ "kind": "remove-force-local-dns" })));
+        // what the blocked rule edits do must not be possible by adding or removing a rule instead
+        for (kind, field, opens, blocks) in [("input-rule", "action", "accept", "drop"), ("firewall-rule", "action", "accept", "reject"), ("zone-policy", "policy", "allow", "block")] {
+            assert!(grants_access(&json!({ "kind": kind, field: opens })) && grants_access(&json!({ "kind": kind })), "{kind}");
+            assert!(!grants_access(&json!({ "kind": kind, field: blocks })), "{kind}");
+        }
+        for kind in ["remove-input-rule", "remove-firewall-rule", "ssh-key", "wan-dns", "set-port-mirror", "restore-backup"] {
+            assert!(grants_access(&json!({ "kind": "batch", "title": "t", "intents": [{ "kind": kind }] })), "{kind}");
+        }
         assert!(grants_access(&json!({ "kind": "set-network-isolation", "name": "IoT", "isolation": "one-way" })));
         assert!(grants_access(&json!({ "kind": "set-network-isolation", "name": "IoT", "isolation": "none" })));
         assert!(!grants_access(&json!({ "kind": "set-network-isolation", "name": "IoT", "isolation": "both" })), "isolating more stays allowed");

@@ -348,6 +348,25 @@ mod tests {
         std::fs::remove_dir_all(d).ok();
     }
 
+    /// Stop, the site list and other sites must answer while one site's slow router is being read.
+    #[test]
+    fn a_waiting_site_does_not_hold_up_the_others() {
+        let app = new_app();
+        let (c, csrf) = admin_session(&app);
+        let id = json_of(&handle(&app, with_session(req("POST", "/api/v1/sites", r#"{"name":"Office"}"#), &c, &csrf)))["id"].as_str().unwrap().to_string();
+        let site = crate::app::lock(&app.sites).get(&id).cloned().unwrap();
+        let busy = site.snap.write().unwrap(); // the request below waits for this
+        let h = {
+            let (app, r) = (app.clone(), on(with_session(req("GET", "/api/v1/snapshot", ""), &c, &csrf), &id));
+            std::thread::spawn(move || handle(&app, r).status)
+        };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!h.is_finished(), "the request is still waiting");
+        assert!(app.sites.try_lock().is_ok(), "a waiting request holds the list of sites");
+        drop(busy);
+        h.join().unwrap();
+    }
+
     #[test]
     fn sites_are_scoped_sealed_and_admin_only() {
         let app = new_app();

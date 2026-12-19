@@ -106,7 +106,9 @@ fn on_site(app: &Arc<App>, req: &Req, s: &Session) -> Resp {
     if id.is_empty() || id == app.site {
         return route(app, req, s);
     }
-    match lock(&app.sites).get(&id).cloned() {
+    // on its own line: as the match's scrutinee the lock would be held while the site's router answers
+    let site = lock(&app.sites).get(&id).cloned();
+    match site {
         Some(a) => route(&a, req, s),
         None => Resp::error(404, "no such site"),
     }
