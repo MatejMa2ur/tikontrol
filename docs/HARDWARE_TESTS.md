@@ -246,6 +246,26 @@ Cross-cutting questions (dotted proplists, Safe apply under device mode or after
 - [ ] **Wi-Fi and VPN provisioning profiles: an Apple `.mobileconfig`, Android/Windows Wi-Fi profiles and a WireGuard tunnel in one download per device (Identity Endpoint pushes Wi-Fi and VPN). Settings → WiFi (QR & profiles, per SSID) and VPN → Connect a device: Apple `.mobileconfig` (Wi-Fi payload; the WireGuard VPN through the WireGuard app's provider, so that app must be installed first; unsigned, iOS shows it as “Unsigned”), Android Wi-Fi QR code (`WIFI:`), Windows WLAN profile XML, the WireGuard `.conf`, all in one `.zip`. WPA-Enterprise SSIDs, and ones whose security the router doesn't report, get no profile. Escaping, stable UUIDs, WPA2/WPA3 types and the zip tested (`lib/profiles.ts`)** 🟨: install the profile on a real iPhone (Wi-Fi joins, the VPN shows in the WireGuard app), scan the QR on Android, `netsh wlan add profile` on Windows 11 for a WPA2, a WPA3 and a WPA2/WPA3 SSID
 - [ ] **Scheduled speed tests: off by default; daily or weekly at a chosen hour, the same outside server as Run Now (Cloudflare by default, said in the card), the last 50 results with scheduled ones marked, and a `speedTestSlow` warning alert on the alert channels when download or upload is below a set minimum (`speedtest.rs` Schedule, tested)** 🟨: a week of scheduled runs on a real WAN: they run in the chosen hour and an alert arrives when the minimum is above the line speed
 
+## Gaps from the UniFi OS Server walkthrough
+
+- [ ] **Switch ACL rules: allow or drop by MAC, IP, VLAN or port in the switch chip** ⬜: a CRS3xx or CRS5xx switch chip applies the rule
+- [ ] **Device auto-recovery: power-cycle a device on a PoE port when it stops answering for a set time (heartbeat interval and silence threshold per port; works for any device, not only MikroTik)** ⬜: a hung PoE device gets power-cycled and comes back
+- [ ] **MLAG: two MikroTik switches act as one for a bonded device below them (peer port, MLAG ID per bond, status of both sides)** ⬜: two CRS3xx or CRS5xx switches with a bonded server
+- [ ] **Channel plan: a grid of every channel per band and width that shows in use, DFS and not allowed in the country; click a channel to keep automatic selection away from it; country setting** ⬜: a real AP never picks an excluded channel
+- [ ] **Default Wi-Fi speeds for the site: maximum, conservative or custom channel width per band, used by every radio on automatic width** ⬜: radios on a real AP follow the site setting
+- [ ] **IoT optimisation per SSID (lock 2.4 GHz to one channel, Wi-Fi 4 only, fixed DTIM) and a multicast and broadcast blocker** ⬜: check what each Wi-Fi package can set on a real AP
+- [ ] **More triggers from the 11.1 list: DHCP pool exhausted, monthly data limit on a WAN, bridge host (MAC) table near capacity, port errors or dropped traffic, fan fault, several devices restarted at once, slow RADIUS replies** ⬜: each trigger fires on real hardware
+- [ ] **TX retries and airtime per radio (dashboard chart)** ⬜: check what each Wi-Fi package reports on a real AP
+
+## RouterOS features beyond UniFi
+
+- [ ] **Ethernet link settings per port: auto-negotiation, advertised speeds, forced speed and duplex** ⬜: a physical port links at the forced speed
+- [ ] **LTE / 5G modem: signal (RSRP, RSRQ, SINR), band, operator, APN settings, SMS inbox** ⬜: a router with an LTE or 5G modem
+- [ ] **OSPF and BGP configuration (instances, areas, peers, route filters); today they are show-only** ⬜: routers with real neighbours
+- [ ] **Storage: USB and NVMe disks, SMB and NFS shares (rose-storage package)** ⬜: a router with a disk
+- [ ] **GPS position from routers with a GPS module** ⬜: a router with GPS
+- [ ] **IoT package: Bluetooth tags, LoRa gateways, MQTT publish** ⬜: a router with the iot package and a Bluetooth or LoRa radio
+
 ## Opening tikontrol from RouterOS
 
 - [ ] **Package tikontrol as a custom RouterOS App, with a `ui-url` link** 🟨: install `deploy/routeros-app.yaml` on a 7.22+ arm64/x86 router and check the generated `ui-url` opens tikontrol over HTTPS

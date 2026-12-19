@@ -13,7 +13,7 @@ Clean-room: we copy the behaviour, never the assets.
 **Backing:** `ROS` = RouterOS API on the router · `CMR` = MikroTik CMR server · `tik` = our own logic/DB · `✗` = nothing can back it
 
 <!-- progress:start -->
-**Progress:** 140 ✅ · 189 🟨 · 0 🎨 · 1 ⬜ · 18 ➖ (348 items, 42% done) · 188 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
+**Progress:** 140 ✅ · 189 🟨 · 0 🎨 · 60 ⬜ · 25 ➖ (414 items, 36% done) · 202 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
 <!-- progress:end -->
 
 ---
@@ -435,6 +435,88 @@ before building it. Each row names the RouterOS feature that could back it.
 | Platform | Remote desktop (companion): a short list of home computers (name, address, RDP or VNC, port) in the companion's Settings and tray menu; each opens in the OS's own client (Windows: Remote Desktop Connection; macOS: Screen Sharing, or a minimal .rdp file in Windows App; Linux: Remmina through `xdg-open`), with the VPN brought up first when away. Reachability is one TCP connect per saved computer, only while the window is open, never on another network with the VPN off. No own protocol, relay, cloud or port forwarding ([COMPANION.md](COMPANION.md#remote-desktop)). Checks, commands and the .rdp file tested; opening and the error path run on Linux under Xvfb. 🔌 open a Windows PC from Windows and macOS, and a Mac (Screen Sharing) from macOS and Linux, at home and over the VPN; check the .rdp file opens in Windows App | tik companion · OS remote desktop clients | 4 | 🟨 |
 | Platform | Wi-Fi and VPN provisioning profiles: an Apple `.mobileconfig`, Android/Windows Wi-Fi profiles and a WireGuard tunnel in one download per device (Identity Endpoint pushes Wi-Fi and VPN). Settings → WiFi (QR & profiles, per SSID) and VPN → Connect a device: Apple `.mobileconfig` (Wi-Fi payload; the WireGuard VPN through the WireGuard app's provider, so that app must be installed first; unsigned, iOS shows it as “Unsigned”), Android Wi-Fi QR code (`WIFI:`), Windows WLAN profile XML, the WireGuard `.conf`, all in one `.zip`. WPA-Enterprise SSIDs, and ones whose security the router doesn't report, get no profile. Escaping, stable UUIDs, WPA2/WPA3 types and the zip tested (`lib/profiles.ts`) 🔌 install the profile on a real iPhone (Wi-Fi joins, the VPN shows in the WireGuard app), scan the QR on Android, `netsh wlan add profile` on Windows 11 for a WPA2, a WPA3 and a WPA2/WPA3 SSID | tik generates profiles in the browser; secrets never stored | 4 | 🟨 |
 | Dashboard | Scheduled speed tests: off by default; daily or weekly at a chosen hour, the same outside server as Run Now (Cloudflare by default, said in the card), the last 50 results with scheduled ones marked, and a `speedTestSlow` warning alert on the alert channels when download or upload is below a set minimum (`speedtest.rs` Schedule, tested) 🔌 a week of scheduled runs on a real WAN: they run in the chosen hour and an alert arrives when the minimum is above the line speed | tik server scheduler (opt-in, outbound) | 3 | 🟨 |
+
+## Gaps from the UniFi OS Server walkthrough
+From a page-by-page walkthrough of UniFi OS Server 6.0.24 with UniFi Network 11.1.61 on 2026-12-19: every page,
+tab and Create form, read from a local test install with no UniFi hardware. Only features that had no row above are
+listed. The walkthrough's screenshots and texts are Ubiquiti's UI and stay outside this repo.
+
+| Area | Feature | Backing | Phase | Status |
+|---|---|---|---|---|
+| Routing | Policy table: every rule the router enforces in one list (firewall, NAT, port forwards, policy-based and static routes, QoS, DNS records, switch ACLs) with a type filter, built-in rules shown on request, search and column choice; each row opens its own editor | tik over ROS filter, nat, route, routing rule, mangle, queue, dns static | 3 | ⬜ |
+| Routing | Object manager: say once what a device, network or client group may do (internet: allow list, block list or none, for everything or for apps, domains, IPs or regions, with a schedule; local access: inherit, allow, block or quarantine; send all or some traffic through a chosen WAN or VPN; limit or prioritise its traffic on a WAN), and tikontrol creates and keeps the matching rules and routes, shown as one object in the policy table | tik composite → ROS filter, address lists, routing rules, queues (Safe apply) | 4 | ⬜ |
+| Routing | Routing table: every active route (connected, static, DHCP, VPN, OSPF, BGP) with gateway, interface, distance and where it came from, IPv4 and IPv6, read-only | ROS `/ip/route`, `/ipv6/route` | 3 | ⬜ |
+| Routing | Switch ACL rules: allow or drop by MAC, IP, VLAN or port in the switch chip 🔌 a CRS3xx or CRS5xx switch chip applies the rule | ROS `/interface/ethernet/switch/rule` | 4 | ⬜ |
+| Security / CyberSecure | Default security posture: a site setting that new networks follow, either allow all traffic between networks or block it (then allow per rule) | ROS filter (Safe apply) | 3 | ⬜ |
+| Ports | Device auto-recovery: power-cycle a device on a PoE port when it stops answering for a set time (heartbeat interval and silence threshold per port; works for any device, not only MikroTik) 🔌 a hung PoE device gets power-cycled and comes back | ROS PoE `power-cycle-ping-enabled`, `power-cycle-ping-address`, `power-cycle-interval` | 4 | ⬜ |
+| Ports | MLAG: two MikroTik switches act as one for a bonded device below them (peer port, MLAG ID per bond, status of both sides) 🔌 two CRS3xx or CRS5xx switches with a bonded server | ROS bridge `mlag`, bonding `mlag-id` | 4 | ⬜ |
+| Ports | Switch stacking (up to four switches managed as one) | ✗ RouterOS has no stacking; MLAG and adopted devices cover the use | – | ➖ |
+| WiFi settings | Channel plan: a grid of every channel per band and width that shows in use, DFS and not allowed in the country; click a channel to keep automatic selection away from it; country setting 🔌 a real AP never picks an excluded channel | ROS wifi `channel.frequency`, `skip-dfs-channels`; legacy `scan-list` | 3 | ⬜ |
+| WiFi settings | Default Wi-Fi speeds for the site: maximum, conservative or custom channel width per band, used by every radio on automatic width 🔌 radios on a real AP follow the site setting | ROS wifi `channel.width`, legacy `channel-width` | 3 | ⬜ |
+| WiFi settings | IoT optimisation per SSID (lock 2.4 GHz to one channel, Wi-Fi 4 only, fixed DTIM) and a multicast and broadcast blocker 🔌 check what each Wi-Fi package can set on a real AP | ROS wifi channel and datapath settings (per package) | 4 | ⬜ |
+| Client Devices | Bulk edit: select several clients and set their group, network, block or pause in one change | tik → the per-client actions as one Safe apply batch | 3 | ⬜ |
+| UniFi Devices / Topology | Device tags: free tags on devices as on clients, shown on rows, with a tag filter and search | tik | 3 | ⬜ |
+| Insights / Traffic | Flow view live refresh (10, 30, 45 or 60 s) and filters by zone, network, region, interface in and out and matching rule | tik collector | 3 | ⬜ |
+| Alarm Manager | More triggers from the 11.1 list: DHCP pool exhausted, monthly data limit on a WAN, bridge host (MAC) table near capacity, port errors or dropped traffic, fan fault, several devices restarted at once, slow RADIUS replies 🔌 each trigger fires on real hardware | ROS health, bridge host, ethernet stats, DHCP pools + tik | 3 | ⬜ |
+| Alarm Manager | Alarm actions beyond a notification: call a webhook for one alarm, or power-cycle a PoE port | tik + ROS PoE | 4 | ⬜ |
+| Alarm Manager | Per-admin notification choices: each admin picks push or email per alarm and can mute their own notifications; repeats of an alarm can be ignored for a while | tik | 3 | ⬜ |
+| Control plane / System | Import admins from a CSV file (name, e-mail, role), checked on the server row by row | tik | 4 | ⬜ |
+| Control plane / System | API key expiry and status: a description, expiry (never, 1, 3 or 6 months, 1 or 3 years), active, expiring soon or expired, and when it was last used | tik `apikeys.rs` | 3 | ⬜ |
+| Control plane / System | "Keep me signed in" duration setting (1 day to 1 year; fixed at 30 days now) | tik `auth.rs` | 3 | ⬜ |
+| Control plane / System | Upload your own HTTPS certificate for tikontrol instead of the local CA's | tik | 4 | ⬜ |
+| Control plane / System | Support file: one download with tikontrol's diagnostics (versions, health, recent errors, no secrets) and, if asked, the router's `supout.rif`, with a warning that it describes the network (check which policy `sup-output` needs) | tik + ROS `/system/sup-output` | 4 | ⬜ |
+| Control plane / System | Notifications about tikontrol itself: update available, updated, update failed, rolled back; admin added, removed or role changed; backup created or restored; server under load | tik alert rules | 3 | ⬜ |
+| Control plane / System | Roll tikontrol back to the previous version from Updates | tik + RouterOS App / image tag | 4 | ⬜ |
+| Control plane / System | Time format setting (12 or 24 hours) | tik | 2 | ⬜ |
+| Control plane / System | Export a site (settings, names, history) and import it into another tikontrol | tik | 4 | ⬜ |
+| Control plane / System | Usage analytics sent to the maker | ✗ no telemetry by design | – | ➖ |
+| Dashboard | TX retries and airtime per radio (dashboard chart) 🔌 check what each Wi-Fi package reports on a real AP | ROS wifi registration table and monitor | 3 | ⬜ |
+
+## RouterOS features beyond UniFi
+Step 2 after the UniFi rows: what RouterOS 7 can do that UniFi Network has no page for, so tikontrol can offer it too.
+Every write still goes through Safe apply, and the rows marked High risk need the explicit warnings from docs/PLAN.md §3.
+Packet capture stays out (it needs the `sniff` policy, see Control plane / System).
+
+| Area | Feature | Backing | Phase | Status |
+|---|---|---|---|---|
+| Interfaces | Tunnels: EoIP, GRE, IPIP and VXLAN (create, keepalive, optional IPsec secret kept masked, remove) | ROS `/interface/eoip`, `gre`, `ipip`, `vxlan` | 4 | ⬜ |
+| Interfaces | ZeroTier networks: join, status, peers (needs the zerotier package) | ROS `/zerotier` | 4 | ⬜ |
+| Interfaces | Ethernet link settings per port: auto-negotiation, advertised speeds, forced speed and duplex 🔌 a physical port links at the forced speed | ROS `/interface/ethernet` | 3 | ⬜ |
+| Interfaces | PPPoE server (profiles, users, active sessions) for a building or a lab | ROS `/interface/pppoe-server`, `/ppp` | 5 | ⬜ |
+| Interfaces | LTE / 5G modem: signal (RSRP, RSRQ, SINR), band, operator, APN settings, SMS inbox 🔌 a router with an LTE or 5G modem | ROS `/interface/lte` | 4 | ⬜ |
+| Routing | OSPF and BGP configuration (instances, areas, peers, route filters); today they are show-only 🔌 routers with real neighbours | ROS `/routing/ospf`, `/routing/bgp`, `/routing/filter` | 5 | ⬜ |
+| Routing | VRF: separate routing tables for a network or a VPN | ROS `/ip/vrf` | 5 | ⬜ |
+| Routing | MPLS / VPLS | ✗ carrier features, out of scope for a home or small-office tool | – | ➖ |
+| Security / CyberSecure | Connection tracking: live connections (source, destination, state, timeout, bytes) with filters, and the tracking settings (timeouts, maximum entries) | ROS `/ip/firewall/connection`, `/ip/firewall/connection/tracking` | 3 | ⬜ |
+| Security / CyberSecure | FastTrack on or off, with the warning that it bypasses queues and some rules; raw rules for early drops | ROS filter `fasttrack-connection`, `/ip/firewall/raw` | 4 | ⬜ |
+| Security / CyberSecure | Temporary blocks: address-list entries that expire after a set time | ROS address-list `timeout` | 3 | ⬜ |
+| Security / CyberSecure | Web proxy / SOCKS | ✗ legacy; DNS-based filtering covers blocking | – | ➖ |
+| Profiles | Fair share per client (PCQ): every client gets an equal part of the WAN when it is busy | ROS PCQ queue types + queue tree | 4 | ⬜ |
+| Hotspot / Guest portal | User Manager page: the router's RADIUS server (users, profiles, limits, active sessions) beyond voucher batches | ROS `/user-manager` | 4 | ⬜ |
+| Debug tools | Torch: live traffic on one interface by source, destination, port and protocol | ROS `/tool/torch` | 3 | ⬜ |
+| Debug tools | Bandwidth test to another MikroTik (client only; the btest server stays off) | ROS `/tool/bandwidth-test` | 4 | ⬜ |
+| Debug tools | Wake-on-LAN from a client's panel | ROS `/tool/wol` | 2 | ⬜ |
+| Debug tools | IP scan of a network: who answers, MAC, DNS name | ROS `/tool/ip-scan` | 3 | ⬜ |
+| Debug tools | CPU profile: which RouterOS process uses the CPU | ROS `/tool/profile` | 3 | ⬜ |
+| Debug tools | Host monitors for LAN devices (NAS, cameras, printers): ICMP, TCP, HTTP(S) or DNS checks with up/down history and alerts | ROS `/tool/netwatch` | 3 | ⬜ |
+| Control plane / System | Scripts and scheduler: list, run and edit RouterOS scripts and schedules (admin only, High risk; tikontrol's own `tik-*` jobs shown read-only) | ROS `/system/script`, `/system/scheduler` | 4 | ⬜ |
+| Control plane / System | Files: browse, upload, download and delete router files (exports, backups, packages, certificates) with free space | ROS `/file` | 3 | ⬜ |
+| Control plane / System | Packages: installed and available packages (wifi drivers, zerotier, container, iot, rose-storage), enable or disable, reboot needed (High risk) | ROS `/system/package` | 4 | ⬜ |
+| Control plane / System | Device mode: show the router's device-mode and what it allows (container, scheduler, fetch, traffic generator) and how to change it with the button | ROS `/system/device-mode` (read) | 2 | ⬜ |
+| Control plane / System | Certificates page: every certificate on the router with issuer, use and expiry, plus an alarm before one expires | ROS `/certificate` | 3 | ⬜ |
+| Control plane / System | Let's Encrypt certificate for the router's DDNS name (needs port 80 reachable while it runs; warn first) | ROS `/certificate/enable-ssl-certificate` | 4 | ⬜ |
+| Control plane / System | RouterOS change history (who changed what and when, also from WinBox or SSH) next to Safe apply | ROS `/system/history` | 3 | ⬜ |
+| Control plane / System | RouterBOARD settings: RouterBOOT auto-upgrade, boot device, CPU frequency, protected bootloader status (changes High risk) | ROS `/system/routerboard/settings` | 4 | ⬜ |
+| Control plane / System | Watchdog: reboot when a chosen host stops answering, automatic support output after a crash | ROS `/system/watchdog` | 4 | ⬜ |
+| Control plane / System | Logging rules: which topics go to memory, disk or a remote server | ROS `/system/logging` | 3 | ⬜ |
+| Control plane / System | RoMON: reach MikroTik devices behind others by MAC | ROS `/tool/romon` | 5 | ⬜ |
+| Control plane / System | Reset to default configuration | ✗ it would remove tikontrol's own access; use the reset button or WinBox | – | ➖ |
+| Platform | Containers on the router: list, start and stop, logs, memory limit, pull an image (needs device-mode container; High risk; tikontrol's own container cannot be touched) | ROS `/container` | 5 | ⬜ |
+| Platform | Storage: USB and NVMe disks, SMB and NFS shares (rose-storage package) 🔌 a router with a disk | ROS `/disk` | 5 | ⬜ |
+| Platform | GPS position from routers with a GPS module 🔌 a router with GPS | ROS `/system/gps` | 5 | ⬜ |
+| Platform | IoT package: Bluetooth tags, LoRa gateways, MQTT publish 🔌 a router with the iot package and a Bluetooth or LoRa radio | ROS `/iot` | 5 | ⬜ |
+| Platform | The Dude (MikroTik's network monitor) | ✗ separate MikroTik product; tikontrol's topology and alerts cover it | – | ➖ |
+| Platform | Built-in graphing | ✗ tikontrol keeps its own history | – | ➖ |
 
 ## Themes
 Not a UniFi feature: this is our own addition. Light or dark, the colour theme and the design theme are three separate choices. Themes are sets of CSS variables, so they need no router support.
