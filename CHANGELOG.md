@@ -7,6 +7,14 @@ still waiting for a test on real hardware.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-20
+
+- **Dashboard fits every screen:** the WiFi Technology card no longer cuts off its Clients column, and the Dashboard no longer
+  scrolls sideways on phones.
+- **Fixed: a wrong DHCP Guarding warning.** When tikontrol runs as a container on the router's bridge, it was mistaken for the
+  router getting its own address there, and DHCP Guarding couldn't be turned on without a trusted port.
+- **Ports:** the drawing keeps its size when you switch between Link and VLAN.
+
 ## [0.3.0] - 2026-12-20
 
 ### Highlights
@@ -378,7 +386,8 @@ done and tested against real router data, and 132 are built but still wait for a
 - Untrusted values from other devices (host names, SSIDs, comments) are escaped in the UI and never joined into
   RouterOS commands; the server validates every input again.
 
-[Unreleased]: https://github.com/MatejMa2ur/tikontrol/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/MatejMa2ur/tikontrol/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/MatejMa2ur/tikontrol/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/MatejMa2ur/tikontrol/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/MatejMa2ur/tikontrol/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/MatejMa2ur/tikontrol/releases/tag/v0.1.0
