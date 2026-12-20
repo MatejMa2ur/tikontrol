@@ -4,3 +4,4 @@
 src/ui/dist
 **/snapshot.json
 .git
+.research
