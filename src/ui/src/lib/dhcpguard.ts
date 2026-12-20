@@ -35,7 +35,9 @@ export function dhcpGuard(raw: any, bridge?: string): Guard | null {
   const vlansOn = list(raw?.vlans).filter((v) => v?.interface === name).map((v) => String(v.name))
   const localServer = list(raw?.dhcpServers).some((s) => !yes(s?.disabled) && (s?.interface === name || vlansOn.includes(s?.interface)))
 
-  const clientsOn = list(raw?.wan).filter((w) => w?.interface === name || vlansOn.includes(w?.interface))
+  // a container's veth on the bridge is listed as a DHCP client too; when this router gave out its address, no port is involved
+  const own = list(raw?.addresses).map((a) => String(a?.address ?? '').split('/')[0]).filter(Boolean)
+  const clientsOn = list(raw?.wan).filter((w) => (w?.interface === name || vlansOn.includes(w?.interface)) && !own.includes(String(w?.['dhcp-server'] ?? '')))
   const suggested: { port: string; why: string }[] = []
   const add = (port: string, why: string) => { if (ports.includes(port) && !suggested.some((s) => s.port === port)) suggested.push({ port, why }) }
   // a DHCP client on the bridge (an AP or switch behind another router): follow its gateway's MAC to the port it was learned on

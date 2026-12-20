@@ -118,7 +118,11 @@ fn build(g: G, r: &mut dyn Router) -> Result<Plan, String> {
     let ifaces = on_bridge(r, &bridge)?;
     let local = !running_on(r, "/ip/dhcp-server", &[], &ifaces)?.is_empty();
     // this router gets its own address by DHCP on the bridge: its server is behind a port, which must be trusted
-    let client = running_on(r, "/ip/dhcp-client", &["gateway"], &ifaces)?.into_iter().next();
+    let clients = running_on(r, "/ip/dhcp-client", &["gateway", "dhcp-server"], &ifaces)?;
+    // unless this router gave out that address itself: a container's veth on the bridge (tikontrol's own, for one) is
+    // listed as a DHCP client too, and its server is not behind any port
+    let own: Vec<String> = if clients.is_empty() { vec![] } else { print(r, "/ip/address", &["address"], None)?.iter().filter_map(|a| a.get("address")?.split('/').next().map(String::from)).collect() };
+    let client = clients.into_iter().find(|c| !c.get("dhcp-server").is_some_and(|s| own.contains(s)));
     let gw_port = match &client {
         Some(c) => gateway_port(r, c.get("gateway").map_or("", String::as_str))?,
         None => None,
@@ -259,6 +263,13 @@ mod tests {
         assert!(e.contains("trust ether3"), "{e}");
         let p = compile(&json!({"kind":"dhcp-snooping","bridge":"bridge","enabled":true,"trusted":["ether1"]}), &mut f).unwrap().unwrap();
         assert!(p.warnings.iter().any(|w| w.contains("gateway is on ether3")));
+        // a container on the bridge that got its address from this router doesn't count, another server's client still does
+        f.answers.insert("/ip/address/print".into(), Ok(vec![row(&[("address", "192.0.2.254/24")])]));
+        let local = row(&[("interface", "bridge"), ("disabled", "false"), ("gateway", "192.0.2.254"), ("dhcp-server", "192.0.2.254")]);
+        f.answers.insert("/ip/dhcp-client/print".into(), Ok(vec![local.clone()]));
+        assert!(compile(&json!({"kind":"dhcp-snooping","bridge":"bridge","enabled":true,"trusted":[]}), &mut f).unwrap().is_ok());
+        f.answers.insert("/ip/dhcp-client/print".into(), Ok(vec![local, row(&[("interface", "bridge"), ("disabled", "false"), ("gateway", "192.0.2.1"), ("dhcp-server", "192.0.2.1")])]));
+        assert!(compile(&json!({"kind":"dhcp-snooping","bridge":"bridge","enabled":true,"trusted":[]}), &mut f).unwrap().unwrap_err().contains("trust ether3"));
         // a disabled client doesn't count
         f.answers.insert("/ip/dhcp-client/print".into(), Ok(vec![row(&[("interface", "bridge"), ("disabled", "true")])]));
         assert!(compile(&json!({"kind":"dhcp-snooping","bridge":"bridge","enabled":true,"trusted":[]}), &mut f).unwrap().is_ok());

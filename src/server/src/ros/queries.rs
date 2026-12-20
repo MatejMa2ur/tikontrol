@@ -51,7 +51,7 @@ const QUERIES: &[Q] = &[
     one("resource", "/system/resource/print", &["uptime", "version", "build-time", "free-memory", "total-memory", "cpu", "cpu-count", "cpu-frequency", "cpu-load", "free-hdd-space", "total-hdd-space", "architecture-name", "board-name", "platform"]),
     one("routerboard", "/system/routerboard/print", &["model", "current-firmware", "upgrade-firmware"]),
     one("update", "/system/package/update/print", &["channel", "installed-version", "latest-version"]),
-    q("wan", "/ip/dhcp-client/print", &["interface", "address", "gateway", "status", "dhcp-options"]).arrays(&["dhcp-options"]),
+    q("wan", "/ip/dhcp-client/print", &["interface", "address", "gateway", "dhcp-server", "status", "dhcp-options"]).arrays(&["dhcp-options"]),
     q("dhcpClientOptions", "/ip/dhcp-client/option/print", &["name", "code", "value", "comment"]),
     q("pppoe", "/interface/pppoe-client/print", &["name", "interface", "max-mtu", "max-mru", "running", "disabled"]),
     q("mangle", "/ip/firewall/mangle/print", &["chain", "action", "protocol", "out-interface", "new-mss", "per-connection-classifier", "new-connection-mark", "disabled", "dynamic", "comment"]),

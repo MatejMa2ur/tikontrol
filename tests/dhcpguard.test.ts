@@ -51,3 +51,13 @@ test('WAN list members in the bridge are suggested; no bridge or no setting is r
   assert.equal(dhcpGuard({}), null)
   assert.equal(dhcpGuard({ bridges: 'x', bridgePorts: null }), null)
 })
+
+test("a container that got its address from this router doesn't count as the router's own DHCP client", () => {
+  const own = { interface: 'bridge', gateway: '198.51.100.1', 'dhcp-server': '198.51.100.1' }
+  const raw = { ...gateway, addresses: [{ address: '198.51.100.1/24', interface: 'bridge' }], wan: [...gateway.wan, own] }
+  assert.equal(dhcpGuard(raw)!.localClient, false)
+  assert.equal(guardProblem(dhcpGuard(raw)!, []), '')
+  // another router's server on the bridge still needs its port trusted
+  const other = { ...raw, wan: [...raw.wan, { interface: 'bridge', gateway: '198.51.100.9', 'dhcp-server': '198.51.100.9' }] }
+  assert.match(guardProblem(dhcpGuard(other)!, []), /trust the port toward its DHCP server/)
+})

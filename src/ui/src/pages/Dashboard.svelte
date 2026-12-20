@@ -477,14 +477,15 @@
   h3 { margin: 0; font-size: 13px; font-weight: 650; display: flex; gap: 10px; align-items: baseline; }
   header { margin-bottom: 12px; gap: 12px; flex-wrap: wrap; }
   header .row { gap: 12px; }
-  .split { display: flex; gap: 22px; align-items: center; }
+  .split { display: flex; flex-wrap: wrap; gap: 14px 22px; align-items: center; }
+  .split > table { flex: 1 1 300px; width: auto; min-width: 0; }
   .mini { font-size: 12px; }
   .mini th { border: 0; padding: 4px 6px; cursor: default; }
   .mini td { border: 0; padding: 5px 6px; }
   .r { text-align: right; }
   .sw { width: 7px; height: 7px; border-radius: 50%; flex: none; }
   .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
-  .act { width: 100px; height: 5px; border-radius: 3px; background: var(--line); }
+  .act { width: 100%; min-width: 36px; max-width: 100px; height: 5px; border-radius: 3px; background: var(--line); }
   .act i { display: block; height: 100%; border-radius: 3px; background: var(--accent); transition: width .5s; }
   .note { margin-top: 8px; }
   .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 10px 8px; }
@@ -508,5 +509,5 @@
   .bub { position: absolute; top: 3px; transform: translateX(-50%); width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; background: var(--panel); border: 1.5px solid var(--ok); color: var(--text); }
 
   @media (max-width: 1100px) { .cards { grid-template-columns: minmax(0, 1fr); } .wide { grid-column: auto; } }
-  @media (max-width: 760px) { .dash { grid-template-columns: minmax(0, 1fr); } .side { border-right: 0; border-bottom: 1px solid var(--line); } .split { flex-direction: column; align-items: stretch; } }
+  @media (max-width: 760px) { .dash { grid-template-columns: minmax(0, 1fr); } .side { border-right: 0; border-bottom: 1px solid var(--line); } .split { flex-direction: column; align-items: stretch; } .split > table { flex: none; width: 100%; } .mini th, .mini td { padding-inline: 4px; } .ell { max-width: 96px; } .act { min-width: 24px; } }
 </style>
