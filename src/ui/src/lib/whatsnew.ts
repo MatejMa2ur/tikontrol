@@ -9,7 +9,7 @@ export type Release = { version: string; date: string; items: WhatsNewItem[] }
 export const releases: Release[] = [
   {
     version: '0.3.0',
-    date: '2026-12-18',
+    date: '2026-12-20',
     items: [
       { icon: 'wifi', title: 'WiFi Doctor and wireless uplink', text: 'WiFi Doctor now flags WPS, and a second access point can connect to the router over Wi-Fi.' },
       { icon: 'download', title: 'Setup profiles', text: 'One download per device sets up Wi-Fi and the VPN on iPhone, Mac, Windows and Android.' },
