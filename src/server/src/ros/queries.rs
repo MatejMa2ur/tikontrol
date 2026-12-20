@@ -334,7 +334,7 @@ pub fn snapshot(r: &mut dyn Router, with_latency: bool) -> Value {
     }
 
     // queries that depend on what was read above
-    let wan_if = out["wan"].get(0).and_then(|w| w["interface"].as_str()).unwrap_or("ether1").to_string();
+    let wan_if = out.get("wan").and_then(|w| w.get(0)).and_then(|w| w["interface"].as_str()).unwrap_or("ether1").to_string();
     run(&mut out, "wanTraffic", Cmd::new("/interface/monitor-traffic").arg("interface", &wan_if).arg("once", "").proplist(&["name", "rx-bits-per-second", "tx-bits-per-second"]), Shape::One, &[]);
     run(&mut out, "wanStats", Cmd::new("/interface/print").arg("stats", "").proplist(&["name", "rx-byte", "tx-byte"]).query("name", &wan_if), Shape::List, &[]);
     let names = |key: &str| -> Vec<String> {
@@ -506,6 +506,20 @@ pub mod tests {
         assert_eq!(rtt_ms(""), None);
         assert_eq!(rtt_ms("12"), None);
         assert_eq!(rtt_ms("x"), None);
+    }
+
+    /// A read that fails drops only its key: the WAN query failing once crashed the whole server.
+    #[test]
+    fn snapshot_survives_any_failing_read() {
+        struct Dead;
+        impl Router for Dead {
+            fn run(&mut self, _: &Cmd) -> Result<Vec<Row>, String> {
+                Err("no such item".into())
+            }
+        }
+        let s = snapshot(&mut Dead, true);
+        assert!(s.get("wan").is_none());
+        assert!(s["_errors"].as_array().unwrap().iter().any(|e| e["key"] == "wan"));
     }
 
     #[test]

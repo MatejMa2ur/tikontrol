@@ -12,6 +12,8 @@ still waiting for a test on real hardware.
   port still has a full-size target.
 - **Fixed: the server could freeze.** Reading the router at the same moment as a page request could make both wait for each
   other, and tikontrol stopped answering until a restart.
+- **Fixed: the server could crash** when the router failed to answer the question about the internet connection. Only that
+  part is now missing until the next read.
 - **Fixed: one slow site held up the others,** and Stop did not work on an extra site while a tool ran.
 - **Safer assistant proposals (MCP):** an assistant can no longer propose rules that allow traffic, removing rules or block
   lists, SSH keys, DNS and gateway changes for clients, sending traffic or logs elsewhere, or restoring old backups.
