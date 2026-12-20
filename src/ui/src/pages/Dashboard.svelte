@@ -509,5 +509,5 @@
   .bub { position: absolute; top: 3px; transform: translateX(-50%); width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; background: var(--panel); border: 1.5px solid var(--ok); color: var(--text); }
 
   @media (max-width: 1100px) { .cards { grid-template-columns: minmax(0, 1fr); } .wide { grid-column: auto; } }
-  @media (max-width: 760px) { .dash { grid-template-columns: minmax(0, 1fr); } .side { border-right: 0; border-bottom: 1px solid var(--line); } .split { flex-direction: column; align-items: stretch; } .split > table { flex: none; width: 100%; } .mini th, .mini td { padding-inline: 4px; } .ell { max-width: 96px; } .act { min-width: 24px; } }
+  @media (max-width: 760px) { .dash { grid-template-columns: minmax(0, 1fr); } .side { border-right: 0; border-bottom: 1px solid var(--line); } .split { flex-direction: column; align-items: stretch; } .split > table { flex: none; width: 100%; } .mini { font-size: 11px; } .mini th, .mini td { padding-inline: 2px; } .ell { max-width: 84px; } .act { min-width: 24px; } }
 </style>
