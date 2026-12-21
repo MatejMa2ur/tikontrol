@@ -133,10 +133,21 @@ export function wifiDoctor(raw: any): Finding[] {
       fix: { label: 'Use channel 36', title: `Move ${r.name} to channel 36`, intent: { kind: 'wifi-radio', package: pkg, interface: r.name, frequency: '5180', ...(width ? { width } : {}) } },
     })
   }
+  for (const r of phys.filter((x) => is5(x) && /ac|ax|be/.test(x.band) && x.width && !/80|160|320|xxxx/i.test(x.width))) add({
+    id: `narrow5:${r.name}`, level: 'info', title: `5 GHz radio ${r.name} uses at most ${/40/.test(r.width) ? 40 : 20} MHz`,
+    detail: `This radio can use 80 MHz, which is about ${/40/.test(r.width) ? 'twice' : 'four times'} as fast close by. Keep it narrow if many neighbours use 5 GHz or devices far away matter more.${pkg === 'wireless' ? ' The fix also sets channel 36, where 80 MHz never waits for radar.' : ''}`,
+    fix: { label: 'Use 80 MHz', title: `Set ${r.name} to 80 MHz`, intent: { kind: 'wifi-radio', package: pkg, interface: r.name, ...(pkg === 'wireless' ? { frequency: '5180' } : {}), width: widthAt36(pkg, '80')! } },
+  })
   if (pkg === 'wireless') for (const r of phys.filter((x) => /^2ghz-b\//.test(x.band))) {
-    if (r.rateSet === 'default' || (r.rateSet === 'configured' && r.bRates.length)) add({
+    // devices linked at an 802.11b rate right now, on this radio or a virtual AP on it: the fix could cut them off
+    const slow = list(raw?.stations).filter((s) => rows.some((x) => x.name === s?.interface && (x.name === r.name || x.master === r.name)) && [s['tx-rate'], s['rx-rate']].some((v) => /^(1|2|5\.5|11)Mbps$/.test(str(v)))).length
+    if (slow && (r.rateSet === 'default' || r.bRates.length)) add({
+      id: `minrate:${r.name}`, level: 'info', title: `${r.name} needs its 1 to 11 Mbps (802.11b) rates`,
+      detail: `Turning these old rates off usually saves airtime, but ${slow === 1 ? '1 connected device is' : `${slow} connected devices are`} using them now and could lose Wi-Fi. Leave them on while you have such devices (often speakers, sensors and other smart home devices).`,
+    })
+    else if (r.rateSet === 'default' || (r.rateSet === 'configured' && r.bRates.length)) add({
       id: `minrate:${r.name}`, level: 'info', title: `${r.name} still allows 1 Mbps (802.11b) rates`,
-      detail: 'Old 802.11b rates take far more airtime per byte, and phones at the edge cling to a slow link instead of moving to a better band or access point. A 6 Mbps minimum drops only 802.11b-only devices, which are very rare now.',
+      detail: 'Old 802.11b rates take far more airtime per byte, and phones at the edge cling to a slow link instead of moving to a better band or access point. No connected device uses them right now. A 6 Mbps minimum cuts off devices that only know 802.11b, such as some older smart home devices, so check that yours are online first.',
       fix: { label: 'Set 6 Mbps minimum', title: `Minimum rate 6 Mbps on ${r.name}`, intent: { kind: 'wifi-tuning', package: pkg, interfaces: [r.name], min_rate: 6 } },
     })
   }

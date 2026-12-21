@@ -3,13 +3,13 @@
 use crate::auth::{Limiter, Sessions};
 use crate::live::Live;
 use crate::policy::{self, Policies};
-use crate::ros::conn::{Conn, Router, Target};
+use crate::ros::conn::{Conn, Redial, Router, Target};
 use crate::ros::queries;
 use crate::store::{Mode, RouterCfg, State, Store};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use serde_json::Value;
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, TryLockError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub fn now() -> u64 {
@@ -17,6 +17,9 @@ pub fn now() -> u64 {
 }
 
 /// Poisoned locks only mean another thread panicked mid-update; the data is still usable.
+/// New connections one poll may open when the router stops answering.
+const REDIALS: u8 = 3;
+
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -254,20 +257,37 @@ impl App {
         retry_busy(|| (self.connector)(&cfg, user, pw), std::thread::sleep)
     }
 
-    /// Runs `f` on the shared reader connection, reconnecting once if it dropped.
+    /// Runs `f` on the shared reader connection, reconnecting once if the connection dropped (not when `f` just refuses).
     pub fn with_reader<T>(&self, f: impl Fn(&mut dyn Router) -> Result<T, String>) -> Result<T, String> {
-        let mut g = lock(&self.reader);
-        if g.is_none() {
-            *g = Some(self.open(As::Reader)?);
+        self.on_reader(&mut lock(&self.reader), f)
+    }
+
+    /// The same for a person who is waiting (a Safe apply preview): while a poll holds the shared connection, which takes
+    /// a while on a slow router, it opens its own.
+    pub fn with_reader_now<T>(&self, f: impl Fn(&mut dyn Router) -> Result<T, String>) -> Result<T, String> {
+        match self.reader.try_lock() {
+            Ok(mut g) => self.on_reader(&mut g, f),
+            Err(TryLockError::Poisoned(e)) => self.on_reader(&mut e.into_inner(), f),
+            Err(TryLockError::WouldBlock) => self.on_reader(&mut None, f),
         }
-        match f(g.as_mut().unwrap().as_mut()) {
-            Ok(v) => Ok(v),
-            Err(e) => {
-                eprintln!("tikontrol: reader connection failed, reconnecting: {e}");
-                *g = Some(self.open(As::Reader)?);
-                f(g.as_mut().unwrap().as_mut())
-            }
+    }
+
+    fn on_reader<T>(&self, g: &mut Option<Box<dyn Router + Send>>, f: impl Fn(&mut dyn Router) -> Result<T, String>) -> Result<T, String> {
+        let mut r = match g.take() {
+            Some(r) => r,
+            None => self.open(As::Reader)?,
+        };
+        let mut out = f(r.as_mut());
+        if let (Err(e), true) = (&out, r.broken()) {
+            eprintln!("tikontrol: reader connection failed, reconnecting: {e}");
+            r = self.open(As::Reader)?;
+            out = f(r.as_mut());
         }
+        // a broken connection is never kept for the next caller
+        if !r.broken() {
+            *g = Some(r);
+        }
+        out
     }
 
     pub fn drop_reader(&self) {
@@ -291,7 +311,13 @@ impl App {
                     p.read_only_violations().join(", ")
                 ));
             }
-            Ok((p, queries::snapshot(r, with_latency)))
+            let mut r = Redial::new(r, REDIALS, || self.open(As::Reader));
+            let data = queries::snapshot(&mut r, with_latency);
+            // half a snapshot would show empty pages: keep the last good one and say why
+            if r.broken() {
+                return Err("the router stopped answering while tikontrol was reading it".into());
+            }
+            Ok((p, data))
         });
         // read before the snapshot lock: /me takes the store first and then the snapshot, the other way round deadlocks
         let rogue = lock(&self.store).state.rogue.get(&self.site).cloned();
@@ -425,6 +451,29 @@ pub mod tests {
         let s = app.snap.read().unwrap();
         assert_eq!(s.error, None);
         assert_eq!(s.data.as_ref().unwrap()["identity"], "TestRouter");
+    }
+
+    /// Reading the router can take minutes when it is slow: a Safe apply preview must not wait for that.
+    #[test]
+    fn a_preview_does_not_wait_for_a_running_poll() {
+        let app = Arc::new(app_with_router("read,api,test", Mode::ReadOnly));
+        let _poll = lock(&app.reader);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let a = app.clone();
+        std::thread::spawn(move || tx.send(a.with_reader_now(|r| r.run(&crate::ros::cmd::Cmd::new("/system/identity/print"))).map(|x| x.len())));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).expect("the preview waited for the poll"), Ok(1));
+    }
+
+    #[test]
+    fn a_refused_change_does_not_reconnect() {
+        let app = app_with_router("read,api,test", Mode::ReadOnly);
+        let n = std::cell::Cell::new(0);
+        let r: Result<(), String> = app.with_reader(|_| {
+            n.set(n.get() + 1);
+            Err("invalid name".into())
+        });
+        assert_eq!((r, n.get()), (Err("invalid name".into()), 1));
+        assert!(lock(&app.reader).is_some(), "a working connection is kept");
     }
 
     #[test]

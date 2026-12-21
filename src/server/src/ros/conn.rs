@@ -21,6 +21,10 @@ pub type Row = BTreeMap<String, String>;
 /// Anything that can run a RouterOS command. The real connection and test fakes implement it.
 pub trait Router {
     fn run(&mut self, cmd: &Cmd) -> Result<Vec<Row>, String>;
+    /// The connection failed (not just the command): every later command fails too, so open a new one.
+    fn broken(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,21 +124,45 @@ pub fn probe(host: &str, port: u16) -> Result<String, String> {
 pub struct Conn {
     s: Tls,
     buf: Vec<u8>,
+    /// Why the connection can't be used any more. After a timeout the late answer is still on its way, and the next
+    /// command would take it as its own.
+    dead: Option<String>,
 }
 
 impl Conn {
     pub fn connect(t: &Target, user: &str, password: &str) -> Result<Conn, String> {
         let (s, _) = tls(&t.host, t.port, Some(t.pin.clone()))?;
-        let mut c = Conn { s, buf: Vec::new() };
+        let mut c = Conn { s, buf: Vec::new(), dead: None };
         // credentials are passed as validated words and never logged or echoed in errors
         c.run(&Cmd::new("/login").arg("name", user).arg("password", password))
             .map_err(|e| if e.contains("invalid user") || e.contains("cannot log in") { "router rejected the login".into() } else { e })?;
         Ok(c)
     }
 
+    /// Remembers a failure of the connection itself and passes it on.
+    fn fail<T>(&mut self, r: Result<T, String>) -> Result<T, String> {
+        if let Err(e) = &r {
+            self.dead.get_or_insert_with(|| e.clone());
+        }
+        r
+    }
+
     fn send(&mut self, words: &[String]) -> Result<(), String> {
-        self.s.write_all(&encode_sentence(words)).map_err(|e| format!("router write failed: {e}"))?;
-        self.s.flush().map_err(|e| format!("router write failed: {e}"))
+        if let Some(e) = &self.dead {
+            return Err(e.clone());
+        }
+        let r = self.s.write_all(&encode_sentence(words)).and_then(|()| self.s.flush()).map_err(|e| format!("router write failed: {e}"));
+        self.fail(r)
+    }
+
+    /// The next reply. The router ending the session counts as a failed connection.
+    fn reply(&mut self) -> Result<super::proto::Reply, String> {
+        let r = self.recv().and_then(|w| parse_reply(&w).map_err(String::from));
+        let r = self.fail(r)?;
+        if matches!(r.kind, Kind::Fatal) {
+            self.dead = Some("router ended the session".into());
+        }
+        Ok(r)
     }
 
     fn recv(&mut self) -> Result<Vec<String>, String> {
@@ -161,7 +189,7 @@ impl Conn {
         let tagged = cmd.clone().tag(1);
         self.send(tagged.words()?)?;
         loop {
-            let r = parse_reply(&self.recv()?)?;
+            let r = self.reply()?;
             match r.kind {
                 Kind::Re => {
                     if !each(r.attrs) {
@@ -169,7 +197,8 @@ impl Conn {
                     }
                 }
                 Kind::Trap if r.attrs.get("category").map(String::as_str) == Some("2") => {} // interrupted by our /cancel
-                Kind::Trap => return Err(r.attrs.get("message").cloned().unwrap_or_else(|| "router error".into())),
+                // the command's own !done is still unread, so this connection can't take another command
+                Kind::Trap => return self.fail(Err(r.attrs.get("message").cloned().unwrap_or_else(|| "router error".into()))),
                 Kind::Fatal => return Err(format!("router ended the session: {}", r.attrs.get("message").map_or("", |s| s))),
                 Kind::Done if r.tag.as_deref() == Some("1") => return Ok(()),
                 _ => {}
@@ -183,13 +212,49 @@ impl Router for Conn {
         self.send(cmd.words()?)?;
         let dbg = std::env::var_os("TIK_DEBUG_API").is_some();
         collect(|| {
-            let r = parse_reply(&self.recv()?)?;
+            let r = self.reply()?;
             if dbg {
                 // reply types only, never values
                 eprintln!("api {} <- {:?} tag={:?} keys={}", cmd.path(), r.kind, r.tag, r.attrs.len());
             }
             Ok(r)
         })
+    }
+
+    fn broken(&self) -> bool {
+        self.dead.is_some()
+    }
+}
+
+/// A router connection that is replaced when it breaks, at most `left` times. Reading everything is about a hundred
+/// commands: one that times out costs only its own answer, and a router that stopped answering is given up on.
+pub struct Redial<'a, F: FnMut() -> Result<Box<dyn Router + Send>, String>> {
+    first: &'a mut dyn Router,
+    next: Option<Box<dyn Router + Send>>,
+    open: F,
+    left: u8,
+}
+
+impl<'a, F: FnMut() -> Result<Box<dyn Router + Send>, String>> Redial<'a, F> {
+    pub fn new(first: &'a mut dyn Router, left: u8, open: F) -> Self {
+        Redial { first, next: None, open, left }
+    }
+}
+
+impl<F: FnMut() -> Result<Box<dyn Router + Send>, String>> Router for Redial<'_, F> {
+    fn run(&mut self, cmd: &Cmd) -> Result<Vec<Row>, String> {
+        if self.broken() && self.left > 0 {
+            self.left -= 1;
+            self.next = Some((self.open)()?);
+        }
+        match &mut self.next {
+            Some(r) => r.run(cmd),
+            None => self.first.run(cmd),
+        }
+    }
+
+    fn broken(&self) -> bool {
+        self.next.as_ref().map_or_else(|| self.first.broken(), |r| r.broken())
     }
 }
 
@@ -285,6 +350,92 @@ mod tests {
         let ok = Target { host: "127.0.0.1".into(), port: port2, pin: fp2 };
         assert!(Conn::connect(&ok, "reader", "pw").is_ok());
         assert_eq!(h2.join().unwrap(), ["/login", "=name=reader", "=password=pw"]);
+    }
+
+    /// Answers `/login`, then stays silent on the second command until `late`, then sends that late answer.
+    fn silent_router(late: Duration) -> (u16, String) {
+        use rustls::pki_types::PrivateKeyDer;
+        let cert = rcgen::generate_simple_self_signed(vec!["router.test".into()]).unwrap();
+        let der = cert.cert.der().clone();
+        let fp = fingerprint(&der);
+        let key = PrivateKeyDer::Pkcs8(cert.key_pair.serialize_der().into());
+        let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![der], key)
+            .unwrap();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (tcp, _) = l.accept().unwrap();
+            let mut s = StreamOwned::new(rustls::ServerConnection::new(Arc::new(cfg)).unwrap(), tcp);
+            let (mut buf, mut chunk, mut n) = (Vec::new(), [0u8; 512], 0);
+            while let Ok(k) = s.read(&mut chunk) {
+                if k == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..k]);
+                while let Ok(Some((_, used))) = decode_sentence(&buf) {
+                    buf.drain(..used);
+                    n += 1;
+                    if n == 2 {
+                        std::thread::sleep(late);
+                        let _ = s.write_all(&encode_sentence(&["!re".into(), "=name=late".into()]));
+                    }
+                    let _ = s.write_all(&encode_sentence(&["!done".into()]));
+                    let _ = s.flush();
+                }
+            }
+        });
+        (port, fp)
+    }
+
+    #[test]
+    fn a_timed_out_connection_is_never_used_again() {
+        let (port, pin) = silent_router(Duration::from_millis(400));
+        let mut c = Conn::connect(&Target { host: "127.0.0.1".into(), port, pin }, "reader", "pw").unwrap();
+        assert!(!c.broken());
+        c.s.sock.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        let first = c.run(&Cmd::new("/system/identity/print")).unwrap_err();
+        assert!(c.broken());
+        // the late answer has arrived by now: it must not become the next command's answer
+        std::thread::sleep(Duration::from_millis(600));
+        let t = std::time::Instant::now();
+        assert_eq!(c.run(&Cmd::new("/user/print")).unwrap_err(), first);
+        assert!(t.elapsed() < Duration::from_millis(50), "the next commands fail at once instead of waiting again");
+    }
+
+    /// Works for `ok` commands, then stays broken.
+    struct Weak {
+        ok: usize,
+        dead: bool,
+    }
+    impl Router for Weak {
+        fn run(&mut self, _: &Cmd) -> Result<Vec<Row>, String> {
+            self.dead |= self.ok == 0;
+            self.ok = self.ok.saturating_sub(1);
+            if self.dead { Err("timed out".into()) } else { Ok(vec![]) }
+        }
+        fn broken(&self) -> bool {
+            self.dead
+        }
+    }
+
+    #[test]
+    fn redial_loses_one_answer_per_break_and_gives_up() {
+        let cmd = Cmd::new("/system/identity/print");
+        let mut opened = 0;
+        let mut first = Weak { ok: 1, dead: false };
+        let mut r = Redial::new(&mut first, 2, || {
+            opened += 1;
+            Ok(Box::new(Weak { ok: 1, dead: false }))
+        });
+        let got: Vec<bool> = (0..8).map(|_| r.run(&cmd).is_ok()).collect();
+        assert_eq!(got, [true, false, true, false, true, false, false, false]);
+        assert!(r.broken());
+        drop(r);
+        assert_eq!(opened, 2);
     }
 
     #[test]

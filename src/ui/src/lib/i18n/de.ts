@@ -69,6 +69,8 @@ export const de: Dict = {
   'apply.review': 'Änderungen prüfen · {title}',
   'apply.manual': 'tikontrol kann diese Änderung noch nicht selbst anwenden. Dies sind die RouterOS-Befehle für ein Terminal (WinBox → New Terminal); prüfen Sie sie zuerst.',
   'apply.intro': 'Diese RouterOS-Befehle werden ausgeführt. Zuerst wird ein Rückgängig vorbereitet: Bestätigen Sie nicht innerhalb von 5 Minuten (etwa weil Sie den Zugriff verloren haben), stellt der Router die vorige Konfiguration selbst wieder her.',
+  'apply.loading': 'Aktuelle Einstellungen werden vom Router gelesen…',
+  'apply.slow': 'Das dauert länger als üblich: Der Router antwortet langsam. Es wurde nichts geändert; Sie können abbrechen und es erneut versuchen.',
   'apply.highRisk': 'Hohes Risiko',
   'apply.undo': 'Befehle zum Rückgängigmachen (vom Router ausgeführt, wenn Sie nicht bestätigen)',
   'apply.mockup': 'Vorschau: Es wird nichts an den Router gesendet.',

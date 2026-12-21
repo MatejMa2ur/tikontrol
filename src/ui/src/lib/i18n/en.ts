@@ -76,6 +76,8 @@ export const en = {
   'apply.review': 'Review changes · {title}',
   'apply.manual': 'tikontrol can’t apply this change itself yet. These are the RouterOS commands to run in a terminal (WinBox → New Terminal); check them first.',
   'apply.intro': 'These RouterOS commands will run. A revert is armed first: if you don’t confirm within 5 minutes (for example because you lost access), the router restores the previous config by itself.',
+  'apply.loading': 'Reading the current settings from the router…',
+  'apply.slow': 'This is taking longer than usual: the router is slow to answer. Nothing has been changed; you can cancel and try again.',
   'apply.highRisk': 'High risk',
   'apply.undo': 'Undo commands (run by the router if you don’t confirm)',
   'apply.mockup': 'Mockup: nothing is sent to the router.',

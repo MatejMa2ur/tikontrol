@@ -171,7 +171,7 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
             // demo mode: the sample snapshot answers the reads; it refuses anything else (ros/demo.rs)
             let compiled = if let Some(d) = &app.demo {
                 apply::compile_value(&b.intent, &mut crate::ros::demo::Demo::new(d.clone()))
-            } else if cmr { crate::cmr::open(app, As::Reader).and_then(|mut r| apply::compile_value(&b.intent, r.as_mut())) } else { app.with_reader(|r| apply::compile_value(&b.intent, r)) };
+            } else if cmr { crate::cmr::open(app, As::Reader).and_then(|mut r| apply::compile_value(&b.intent, r.as_mut())) } else { app.with_reader_now(|r| apply::compile_value(&b.intent, r)) };
             let plan = match compiled {
                 Ok(p) => p,
                 Err(e) => return Some(Resp::error(400, &e)),

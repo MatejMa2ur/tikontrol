@@ -10,6 +10,8 @@
   const left = $derived(Math.max(0, Math.round((apply.deadline - now) / 1000)))
   const p = $derived(apply.preview)
   const manual = $derived(isBackend && !apply.intent)
+  // the commands shown so far are a placeholder: the server is still working out the real ones
+  const loading = $derived(isBackend && !manual && !p && !apply.error)
 </script>
 
 <!-- closing the tab while a change waits for Keep: the router undoes it at the deadline, so warn first -->
@@ -24,7 +26,8 @@
     {/if}
     {#if p?.risk === 'high'}<p class="pill bad" role="alert">{t('apply.highRisk')}</p>{/if}
     {#each p?.warnings ?? [] as w}<p class="warn small" role="note"><Icon name="alert" size={13} /> {w}</p>{/each}
-    <pre class="cmds">{#each apply.cmds as c, i}<span class="n">{i + 1}</span>{c}{'\n'}{/each}</pre>
+    {#if loading}<p class="small" role="status"><span class="spin" aria-hidden="true"></span> {t(now - apply.since > 8000 ? 'apply.slow' : 'apply.loading')}</p>{/if}
+    <pre class="cmds" class:wait={loading}>{#each apply.cmds as c, i}<span class="n">{i + 1}</span>{c}{'\n'}{/each}</pre>
     {#if p?.undo?.length}<details><summary class="muted small">{t('apply.undo')}</summary><pre class="cmds">{p.undo.join('\n')}</pre></details>{/if}
     {#if apply.error}<p class="err" role="alert">{apply.error}</p>{/if}
     {#if p && !p.canApply}<p class="muted small" role="note"><Icon name="lock" size={13} /> {p.reason}</p>{/if}
@@ -54,6 +57,10 @@
 
 <style>
   .cmds { background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; font: 12px/1.7 var(--mono); white-space: pre-wrap; max-height: 50vh; overflow: auto; }
+  .wait { opacity: .5; }
+  .spin { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; vertical-align: -2px; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
   .n { display: inline-block; width: 22px; color: var(--muted); user-select: none; }
   .tiny { font-size: 11.5px; }
   .warn { color: var(--warn); margin: 4px 0; display: flex; gap: 6px; align-items: flex-start; }

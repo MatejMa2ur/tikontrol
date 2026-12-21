@@ -69,6 +69,8 @@ export const cs: Dict = {
   'apply.review': 'Kontrola změn · {title}',
   'apply.manual': 'tikontrol zatím neumí tuto změnu použít sám. Toto jsou příkazy RouterOS ke spuštění v terminálu (WinBox → New Terminal); nejdřív je zkontrolujte.',
   'apply.intro': 'Spustí se tyto příkazy RouterOS. Nejdřív se připraví návrat: pokud změnu nepotvrdíte do 5 minut (například proto, že ztratíte přístup), router sám obnoví předchozí konfiguraci.',
+  'apply.loading': 'Načítám aktuální nastavení z routeru…',
+  'apply.slow': 'Trvá to déle než obvykle: router odpovídá pomalu. Nic se nezměnilo, můžete to zrušit a zkusit znovu.',
   'apply.highRisk': 'Vysoké riziko',
   'apply.undo': 'Příkazy pro návrat (router je spustí, pokud nepotvrdíte)',
   'apply.mockup': 'Ukázka: do routeru se nic neodešle.',

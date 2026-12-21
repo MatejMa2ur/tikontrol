@@ -11,7 +11,7 @@ type Preview = { id: string; title: string; risk: 'low' | 'medium' | 'high'; war
 
 export const apply = $state({
   open: false, title: '', cmds: [] as string[], armed: false, deadline: 0, done: [] as { title: string; at: string }[],
-  intent: null as Intent | null, preview: null as Preview | null, busy: false, error: '', id: '', notice: '',
+  intent: null as Intent | null, preview: null as Preview | null, busy: false, error: '', id: '', notice: '', since: 0,
 })
 
 export function review(title: string, cmds: string | string[], intent?: Intent) {
@@ -32,10 +32,13 @@ export function review(title: string, cmds: string | string[], intent?: Intent) 
   apply.open = true
   if (isBackend && intent) {
     apply.busy = true
+    const mine = (apply.since = Math.max(Date.now(), apply.since + 1))
+    // a late answer for a dialog that was closed and opened for another change must not replace that one
+    const current = () => apply.since === mine
     api<Preview>('/apply/preview', { method: 'POST', body: { intent } })
-      .then((p) => { apply.preview = p; apply.title = p.title; apply.cmds = p.commands })
-      .catch((e) => (apply.error = e.message))
-      .finally(() => (apply.busy = false))
+      .then((p) => { if (current()) { apply.preview = p; apply.title = p.title; apply.cmds = p.commands } })
+      .catch((e) => { if (current()) apply.error = e.message })
+      .finally(() => { if (current()) apply.busy = false })
   }
 }
 

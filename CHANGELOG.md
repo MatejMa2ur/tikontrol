@@ -7,6 +7,13 @@ still waiting for a test on real hardware.
 
 ## [Unreleased]
 
+- **Fixed: Apply could stay grey for many minutes.** After the router missed one answer, tikontrol kept using the same
+  connection. It is now replaced at once, one slow answer costs only itself, and a change you are reviewing no longer
+  waits for tikontrol's regular reading of the router.
+- **Reviewing a change** shows that tikontrol is still reading the router, and says so when it takes long.
+- **WiFi Doctor** no longer offers to turn off the old 1 to 11 Mbps rates while a connected device uses them, and points
+  out a 5 GHz radio that is set narrower than 80 MHz.
+
 ## [0.3.1] - 2026-12-20
 
 - **Dashboard fits every screen:** the WiFi Technology card no longer cuts off its Clients column, and the Dashboard no longer

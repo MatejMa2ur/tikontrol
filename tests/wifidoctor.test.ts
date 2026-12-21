@@ -116,7 +116,7 @@ test('WPS on: one finding per SSID with a wifi-tuning fix, on both packages', ()
   const legacyWps = {
     wifi: [
       { name: 'wlan1', ssid: 'Net', band: '2ghz-g/n', frequency: 2412, 'channel-width': '20mhz', 'security-profile': 'p', 'wps-mode': 'push-button', disabled: false },
-      { name: 'wlan2', ssid: 'Net', band: '5ghz-a/n/ac', frequency: 5180, 'channel-width': '20mhz', 'security-profile': 'p', 'wps-mode': 'push-button-virtual-only', disabled: false },
+      { name: 'wlan2', ssid: 'Net', band: '5ghz-a/n/ac', frequency: 5180, 'channel-width': '20/40/80mhz-Ceee', 'security-profile': 'p', 'wps-mode': 'push-button-virtual-only', disabled: false },
       { name: 'wlan3', ssid: 'Other', 'master-interface': 'wlan1', 'security-profile': 'p', 'wps-mode': 'disabled', disabled: false },
     ],
     secProfiles: [{ name: 'p', mode: 'dynamic-keys', 'authentication-types': ['wpa2-psk'] }],
@@ -147,5 +147,29 @@ test('wifi package: a missing security.wps is read as on (the default is push-bu
   const f = wifiDoctor({ wifiNew: [{ name: 'wifi1', 'channel.band': '5ghz-ax', 'channel.frequency': '5180', 'configuration.ssid': 'N', 'security.authentication-types': ['wpa2-psk'], disabled: false }] })
   assert.deepEqual(f.map((x) => [x.id, x.fix?.intent]), [['wps:N', { kind: 'wifi-tuning', package: 'wifi', interfaces: ['wifi1'], wps: false }]])
   // legacy wireless: a missing wps-mode is not a finding
-  assert.deepEqual(wifiDoctor({ wifi: [{ name: 'wlan1', ssid: 'N', band: '5ghz-a/n/ac', frequency: 5180, 'channel-width': '20mhz', 'security-profile': 'p', disabled: false }], secProfiles: [{ name: 'p', mode: 'dynamic-keys', 'authentication-types': ['wpa2-psk'] }] }), [])
+  assert.deepEqual(wifiDoctor({ wifi: [{ name: 'wlan1', ssid: 'N', band: '5ghz-a/n/ac', frequency: 5180, 'channel-width': '20/40/80mhz-Ceee', 'security-profile': 'p', disabled: false }], secProfiles: [{ name: 'p', mode: 'dynamic-keys', 'authentication-types': ['wpa2-psk'] }] }), [])
+})
+
+test('minimum rate: no fix while a connected device uses an 802.11b rate, also through a virtual AP', () => {
+  const wifi = [
+    { name: 'wlan1', ssid: 'Home', band: '2ghz-b/g/n', 'rate-set': 'default', 'channel-width': '20mhz', mode: 'ap-bridge' },
+    { name: 'wlan-iot', ssid: 'IoT', 'master-interface': 'wlan1', mode: 'ap-bridge' },
+  ]
+  const min = (stations: any[]) => byId(wifiDoctor({ wifi, stations })).minrate
+  assert.ok(min([{ interface: 'wlan1', 'tx-rate': '130Mbps-20MHz/2S', 'rx-rate': '11Mbps-20MHz/1S' }]).fix)
+  assert.ok(min([{ interface: 'wlan2', 'tx-rate': '2Mbps' }]).fix, 'a device on another radio does not count')
+  const g = min([{ interface: 'wlan-iot', 'tx-rate': '2Mbps' }, { interface: 'wlan1', 'rx-rate': '5.5Mbps' }, { interface: 'wlan1', 'tx-rate': '54Mbps' }])
+  assert.equal(g.fix, undefined)
+  assert.match(g.detail, /2 connected devices are using them/)
+})
+
+test('a narrow 5 GHz channel is a hint with an 80 MHz fix, only on radios that can do it', () => {
+  const at = (w: any) => byId(wifiDoctor({ wifi: [{ name: 'wlan2', ssid: 'Home', mode: 'ap-bridge', frequency: '5180', ...w }] })).narrow5
+  const f = at({ band: '5ghz-a/n/ac', 'channel-width': '20/40mhz-XX' })
+  assert.equal(f.level, 'info')
+  assert.deepEqual(f.fix!.intent, { kind: 'wifi-radio', package: 'wireless', interface: 'wlan2', frequency: '5180', width: '20/40/80mhz-Ceee' })
+  assert.equal(at({ band: '5ghz-a/n/ac', 'channel-width': '20/40/80mhz-XXXX' }), undefined)
+  assert.equal(at({ band: '5ghz-a/n', 'channel-width': '20mhz' }), undefined)
+  const n = byId(wifiDoctor({ wifiNew: [{ name: 'wifi1', 'configuration.ssid': 'Home', 'configuration.mode': 'ap', 'channel.band': '5ghz-ax', 'channel.width': '20/40mhz' }] })).narrow5
+  assert.deepEqual(n.fix!.intent, { kind: 'wifi-radio', package: 'wifi', interface: 'wifi1', width: '20/40/80mhz' })
 })
