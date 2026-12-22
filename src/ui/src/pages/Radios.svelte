@@ -193,7 +193,7 @@
   .histo { display: grid; grid-template-columns: repeat(12, 1fr); gap: 6px; height: 140px; align-items: end; }
   .col { display: flex; flex-direction: column; justify-content: flex-end; height: 100%; text-align: center; gap: 4px; }
   .col i { display: block; min-height: 2px; border-radius: 4px 4px 0 0; font: 600 11px var(--font); color: #fff; background: var(--line); }
-  .col i.ok { background: var(--ok); } .col i.warn { background: var(--warn); } .col i.bad { background: var(--bad); }
+  .col i.ok { background: var(--ok); } .col i.warn { background: var(--warn); } .col i.bad { background: var(--bad); } .col :is(i.ok, i.warn, i.bad) { color: var(--bg); }
   .col span { font-size: 10.5px; color: var(--muted); }
   .journey { padding: 8px 0; border-top: 1px solid var(--line); gap: 14px; }
   .journey:first-of-type { border-top: 0; }
