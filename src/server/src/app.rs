@@ -16,10 +16,10 @@ pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// Poisoned locks only mean another thread panicked mid-update; the data is still usable.
 /// New connections one poll may open when the router stops answering.
 const REDIALS: u8 = 3;
 
+/// Poisoned locks only mean another thread panicked mid-update; the data is still usable.
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }

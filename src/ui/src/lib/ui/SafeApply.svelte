@@ -9,6 +9,7 @@
   $effect(() => { const i = setInterval(() => { now = Date.now(); if (apply.armed && now > apply.deadline) apply.armed = false }, 1000); return () => clearInterval(i) })
   const left = $derived(Math.max(0, Math.round((apply.deadline - now) / 1000)))
   const p = $derived(apply.preview)
+  const close = () => { if (!apply.starting) apply.open = false }
   const manual = $derived(isBackend && !apply.intent)
   // the commands shown so far are a placeholder: the server is still working out the real ones
   const loading = $derived(isBackend && !manual && !p && !apply.error)
@@ -18,7 +19,7 @@
 <svelte:window onbeforeunload={(e) => { if (apply.armed) e.preventDefault() }} />
 
 {#if apply.open}
-  <Modal title={t('apply.review', { title: apply.title })} onclose={() => (apply.open = false)} wide>
+  <Modal title={t('apply.review', { title: apply.title })} onclose={close} wide>
     {#if manual}
       <p class="muted small">{t('apply.manual')}</p>
     {:else}
@@ -33,7 +34,7 @@
     {#if p && !p.canApply}<p class="muted small" role="note"><Icon name="lock" size={13} /> {p.reason}</p>{/if}
     {#if !isBackend}<p class="muted tiny">{t('apply.mockup')}</p>{/if}
     {#snippet footer()}
-      <button class="btn" onclick={() => (apply.open = false)}>{manual || (p && !p.canApply) ? t('common.close') : t('common.cancel')}</button>
+      <button class="btn" disabled={apply.starting} onclick={close}>{manual || (p && !p.canApply) ? t('common.close') : t('common.cancel')}</button>
       {#if manual}
         <button class="btn" onclick={() => navigator.clipboard?.writeText(apply.cmds.join('\n'))}><Icon name="code" size={14} /> {t('apply.copy')}</button>
       {:else}

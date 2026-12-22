@@ -227,7 +227,7 @@ impl Router for Conn {
 }
 
 /// A router connection that is replaced when it breaks, at most `left` times. Reading everything is about a hundred
-/// commands: one that times out costs only its own answer, and a router that stopped answering is given up on.
+/// commands: one that times out is asked once more, and a router that stopped answering is given up on. For reads only.
 pub struct Redial<'a, F: FnMut() -> Result<Box<dyn Router + Send>, String>> {
     first: &'a mut dyn Router,
     next: Option<Box<dyn Router + Send>>,
@@ -239,18 +239,25 @@ impl<'a, F: FnMut() -> Result<Box<dyn Router + Send>, String>> Redial<'a, F> {
     pub fn new(first: &'a mut dyn Router, left: u8, open: F) -> Self {
         Redial { first, next: None, open, left }
     }
-}
 
-impl<F: FnMut() -> Result<Box<dyn Router + Send>, String>> Router for Redial<'_, F> {
-    fn run(&mut self, cmd: &Cmd) -> Result<Vec<Row>, String> {
+    /// The connection to use now: a new one when the last one broke.
+    fn cur(&mut self) -> Result<&mut dyn Router, String> {
         if self.broken() && self.left > 0 {
             self.left -= 1;
             self.next = Some((self.open)()?);
         }
-        match &mut self.next {
-            Some(r) => r.run(cmd),
-            None => self.first.run(cmd),
-        }
+        Ok(match &mut self.next {
+            Some(r) => r.as_mut(),
+            None => &mut *self.first,
+        })
+    }
+}
+
+impl<F: FnMut() -> Result<Box<dyn Router + Send>, String>> Router for Redial<'_, F> {
+    fn run(&mut self, cmd: &Cmd) -> Result<Vec<Row>, String> {
+        let r = self.cur()?.run(cmd);
+        // ask again on a new connection: only for reads, which is all a poll does
+        if r.is_err() && self.broken() && self.left > 0 { self.cur()?.run(cmd) } else { r }
     }
 
     fn broken(&self) -> bool {
@@ -423,7 +430,7 @@ mod tests {
     }
 
     #[test]
-    fn redial_loses_one_answer_per_break_and_gives_up() {
+    fn redial_asks_again_after_a_break_and_gives_up() {
         let cmd = Cmd::new("/system/identity/print");
         let mut opened = 0;
         let mut first = Weak { ok: 1, dead: false };
@@ -432,7 +439,7 @@ mod tests {
             Ok(Box::new(Weak { ok: 1, dead: false }))
         });
         let got: Vec<bool> = (0..8).map(|_| r.run(&cmd).is_ok()).collect();
-        assert_eq!(got, [true, false, true, false, true, false, false, false]);
+        assert_eq!(got, [true, true, true, false, false, false, false, false]);
         assert!(r.broken());
         drop(r);
         assert_eq!(opened, 2);

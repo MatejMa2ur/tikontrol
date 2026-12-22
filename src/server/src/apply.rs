@@ -723,22 +723,45 @@ pub fn undo_now(r: &mut dyn Router, plan: &Plan) -> Vec<String> {
     plan.undo.iter().filter_map(|op| op.run(r).err().map(|e| format!("{}: {e}", op.to_cli()))).collect()
 }
 
-/// Arms the revert, then applies. On any failure it undoes what ran and removes the job.
-pub fn start(r: &mut dyn Router, id: &str, plan: &Plan) -> Result<(), String> {
+/// Why a change was not applied. `pending`: the revert job may still be on the router and will run at its time.
+#[derive(Debug)]
+pub struct Failed {
+    pub msg: String,
+    pub pending: bool,
+}
+
+impl From<String> for Failed {
+    fn from(msg: String) -> Self {
+        Failed { msg, pending: false }
+    }
+}
+
+/// Arms the revert, then applies. On any failure it undoes what ran and removes the job. When the connection itself
+/// broke, a command may still be running on the router: then nothing is undone from here and the armed job does it.
+pub fn start(r: &mut dyn Router, id: &str, plan: &Plan) -> Result<(), Failed> {
     if plan.revertible {
         let clock = r.run(&Cmd::new("/system/clock/print").proplist(&["date", "time"]))?;
-        let c = clock.first().ok_or("cannot read the router clock")?;
+        let c = clock.first().ok_or_else(|| "cannot read the router clock".to_string())?;
         let arm = arm_cmd(id, plan, (c.get("date").map_or("", |s| s), c.get("time").map_or("", |s| s)))?;
-        r.run(&arm).map_err(|e| format!("could not arm the automatic revert, nothing was changed: {e} (the scheduler is unavailable in home device-mode)"))?;
+        if let Err(e) = r.run(&arm) {
+            let hint = if r.broken() { "" } else { " (the scheduler is unavailable in home device-mode)" };
+            return Err(Failed { msg: format!("could not arm the automatic revert, nothing was changed: {e}{hint}"), pending: r.broken() });
+        }
     }
     for op in &plan.ops {
         // a `set` or `remove` on one row by its .id that finds nothing would "succeed" without changing anything:
         // the row was removed or replaced since the preview, so the change is not what was reviewed
         let res = op.run(r).and_then(|n| if n == 0 && op.find.as_ref().is_some_and(|(k, _)| *k == ".id") { Err("matched nothing: that row is gone, reload and try again".into()) } else { Ok(n) });
         if let Err(e) = res {
-            let left = undo_now(r, plan);
-            let _ = disarm(r, id);
-            return Err(format!("{} failed: {e}. Undone{}", op.to_cli(), if left.is_empty() { String::new() } else { format!(" except: {}", left.join("; ")) }));
+            if !plan.revertible {
+                return Err(format!("{} failed: {e}. This change has no undo: what ran before it stays", op.to_cli()).into());
+            }
+            let left = if r.broken() { vec![] } else { undo_now(r, plan) };
+            if r.broken() || disarm(r, id).is_err() {
+                let msg = format!("{} failed: {e}. The router undoes this change by itself within 6 minutes; wait for that before you try again", op.to_cli());
+                return Err(Failed { msg, pending: true });
+            }
+            return Err(format!("{} failed: {e}. Undone{}", op.to_cli(), if left.is_empty() { String::new() } else { format!(" except: {}", left.join("; ")) }).into());
         }
     }
     Ok(())
@@ -930,7 +953,7 @@ mod tests {
         f.answers.insert("/system/scheduler/print".into(), Ok(vec![row(&[(".id", "*A")])]));
         let p = plan(Intent::DnsRecord { name: "nas.lan".into(), address: "10.0.0.4".into() });
         let e = start(&mut f, "id1", &p).unwrap_err();
-        assert!(e.contains("Undone"));
+        assert!(e.msg.contains("Undone") && !e.pending);
         let paths: Vec<&str> = f.seen.iter().map(|w| w[0].as_str()).collect();
         let arm = paths.iter().position(|p| *p == "/system/scheduler/add").unwrap();
         let add = paths.iter().position(|p| *p == "/ip/dns/static/add").unwrap();
@@ -942,13 +965,39 @@ mod tests {
         assert!(sched.iter().any(|w| w.starts_with("=on-event=/system/scheduler/remove [find name=\"tik-revert-id1\"]")));
     }
 
+    /// Answers like `Fake` until a command under `at` is sent, then the connection is gone.
+    struct Drops(Fake, &'static str, bool);
+    impl Router for Drops {
+        fn run(&mut self, cmd: &Cmd) -> Result<Vec<crate::ros::conn::Row>, String> {
+            self.2 |= cmd.path() == self.1;
+            if self.2 { Err("router read failed: timed out".into()) } else { self.0.run(cmd) }
+        }
+        fn broken(&self) -> bool {
+            self.2
+        }
+    }
+
+    #[test]
+    fn a_change_that_times_out_is_left_to_the_routers_revert_job() {
+        let run = |at| {
+            let mut f = Fake::default();
+            f.answers.insert("/system/clock/print".into(), Ok(vec![row(&[("date", "2026-01-15"), ("time", "10:00:00")])]));
+            let p = plan(Intent::DnsRecord { name: "nas.lan".into(), address: "10.0.0.4".into() });
+            start(&mut Drops(f, at, false), "id1", &p).unwrap_err()
+        };
+        let e = run("/ip/dns/static/add");
+        assert!(e.pending && e.msg.contains("by itself") && !e.msg.contains("Undone"), "{e:?}");
+        assert!(run("/system/scheduler/add").pending, "the job may have been made before the answer got lost");
+        assert!(!run("/system/clock/print").pending, "nothing was sent that could be undone later");
+    }
+
     #[test]
     fn no_scheduler_means_no_change() {
         let mut f = Fake::default();
         f.answers.insert("/system/clock/print".into(), Ok(vec![row(&[("date", "2026-01-15"), ("time", "10:00:00")])]));
         f.answers.insert("/system/scheduler/add".into(), Err("not allowed by device-mode".into()));
         let p = plan(Intent::BlockClient { mac: "AA:BB:CC:DD:EE:FF".into() });
-        assert!(start(&mut f, "x", &p).unwrap_err().contains("nothing was changed"));
+        assert!(start(&mut f, "x", &p).unwrap_err().msg.contains("nothing was changed"));
         assert!(!f.seen.iter().any(|w| w[0] == "/ip/firewall/filter/add"));
     }
 

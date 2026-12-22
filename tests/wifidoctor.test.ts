@@ -161,6 +161,7 @@ test('minimum rate: no fix while a connected device uses an 802.11b rate, also t
   const g = min([{ interface: 'wlan-iot', 'tx-rate': '2Mbps' }, { interface: 'wlan1', 'rx-rate': '5.5Mbps' }, { interface: 'wlan1', 'tx-rate': '54Mbps' }])
   assert.equal(g.fix, undefined)
   assert.match(g.detail, /2 connected devices are using them/)
+  assert.equal(byId(wifiDoctor({ wifi, _errors: [{ key: 'stations' }] })).minrate, undefined, 'clients could not be read')
 })
 
 test('a narrow 5 GHz channel is a hint with an 80 MHz fix, only on radios that can do it', () => {

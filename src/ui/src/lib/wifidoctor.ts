@@ -145,6 +145,8 @@ export function wifiDoctor(raw: any): Finding[] {
       id: `minrate:${r.name}`, level: 'info', title: `${r.name} needs its 1 to 11 Mbps (802.11b) rates`,
       detail: `Turning these old rates off usually saves airtime, but ${slow === 1 ? '1 connected device is' : `${slow} connected devices are`} using them now and could lose Wi-Fi. Leave them on while you have such devices (often speakers, sensors and other smart home devices).`,
     })
+    // the list of connected devices got lost on the way: unknown is not "nobody needs them"
+    else if (list(raw?._errors).some((e) => e?.key === 'stations')) continue
     else if (r.rateSet === 'default' || (r.rateSet === 'configured' && r.bRates.length)) add({
       id: `minrate:${r.name}`, level: 'info', title: `${r.name} still allows 1 Mbps (802.11b) rates`,
       detail: 'Old 802.11b rates take far more airtime per byte, and phones at the edge cling to a slow link instead of moving to a better band or access point. No connected device uses them right now. A 6 Mbps minimum cuts off devices that only know 802.11b, such as some older smart home devices, so check that yours are online first.',

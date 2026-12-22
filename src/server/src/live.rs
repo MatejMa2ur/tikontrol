@@ -529,6 +529,10 @@ pub fn read(r: &mut dyn Router, wan_if: &str) -> Result<Reading, String> {
             }
         }
     }
+    // a lost answer is not "everyone left the Wi-Fi": drop this reading
+    if r.broken() {
+        return Err("the router stopped answering".into());
+    }
     // optional: kid-control's device table counts per-device bytes for wired clients too
     let wired = r.run(&Cmd::new("/ip/kid-control/device/print").proplist(&["mac-address", "bytes-down", "bytes-up"])).map(|rows| wired_counters(&rows, &stations)).unwrap_or_default();
     Ok(Reading {

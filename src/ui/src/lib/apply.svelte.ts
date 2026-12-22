@@ -12,6 +12,7 @@ type Preview = { id: string; title: string; risk: 'low' | 'medium' | 'high'; war
 export const apply = $state({
   open: false, title: '', cmds: [] as string[], armed: false, deadline: 0, done: [] as { title: string; at: string }[],
   intent: null as Intent | null, preview: null as Preview | null, busy: false, error: '', id: '', notice: '', since: 0,
+  starting: false, // the change is on its way to the router: the dialog stays until the answer
 })
 
 export function review(title: string, cmds: string | string[], intent?: Intent) {
@@ -30,9 +31,10 @@ export function review(title: string, cmds: string | string[], intent?: Intent) 
   apply.preview = null
   apply.error = ''
   apply.open = true
+  apply.busy = false
+  const mine = (apply.since = Math.max(Date.now(), apply.since + 1))
   if (isBackend && intent) {
     apply.busy = true
-    const mine = (apply.since = Math.max(Date.now(), apply.since + 1))
     // a late answer for a dialog that was closed and opened for another change must not replace that one
     const current = () => apply.since === mine
     api<Preview>('/apply/preview', { method: 'POST', body: { intent } })
@@ -44,15 +46,16 @@ export function review(title: string, cmds: string | string[], intent?: Intent) 
 
 export async function confirm() {
   if (isBackend && apply.preview) {
-    apply.busy = true
+    const { id } = apply.preview
+    apply.busy = apply.starting = true
     apply.error = ''
     try {
-      const r = await api<{ state: string; deadline: number | null }>('/apply/start', { method: 'POST', body: { id: apply.preview.id } })
-      apply.id = apply.preview.id
+      const r = await api<{ state: string; deadline: number | null }>('/apply/start', { method: 'POST', body: { id } })
+      apply.id = id
       apply.open = false
       if (r.state === 'armed' && r.deadline) { apply.armed = true; apply.deadline = r.deadline * 1000 }
       else apply.done = [{ title: apply.title, at: new Date().toLocaleTimeString() }, ...apply.done]
-    } catch (e) { apply.error = (e as Error).message } finally { apply.busy = false }
+    } catch (e) { apply.error = (e as Error).message } finally { apply.busy = apply.starting = false }
     return
   }
   apply.open = false

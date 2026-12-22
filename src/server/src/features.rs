@@ -4,7 +4,7 @@
 
 use crate::api::body;
 use crate::app::{lock, now, App, As};
-use crate::apply::{self, Plan, WINDOW_SECS};
+use crate::apply::{self, Failed, Plan, WINDOW_SECS};
 use crate::auth::Session;
 use crate::http::{Req, Resp};
 use crate::live::Ev;
@@ -22,6 +22,8 @@ enum State {
     Kept,
     Reverted,
     Failed(String),
+    /// the connection broke while applying: the router may hold part of the change until its revert job runs
+    Undoing { error: String, until: u64 },
 }
 
 struct Change {
@@ -51,6 +53,7 @@ const PREVIEWS_PER_USER: usize = 50;
 fn make_room(c: &mut BTreeMap<String, Change>, user: &str, now: u64) -> bool {
     c.retain(|_, x| match x.state {
         State::Armed { .. } => true,
+        State::Undoing { until, .. } if now < until => true,
         State::Previewed => now - x.created < 3600,
         _ => now - x.created < 600,
     });
@@ -65,6 +68,13 @@ fn make_room(c: &mut BTreeMap<String, Change>, user: &str, now: u64) -> bool {
 /// Seconds before the router's own revert at which "keep" is refused, so the two can't race.
 const MARGIN: u64 = 15;
 
+/// How long a revert job left on the router can still run: the window, plus the minute until its next interval.
+const UNDO_WAIT: u64 = WINDOW_SECS + 60;
+
+fn undoing(c: &BTreeMap<String, Change>, site: &str, now: u64) -> bool {
+    c.values().any(|x| x.site == site && matches!(x.state, State::Undoing { until, .. } if now < until))
+}
+
 fn state_json(c: &Change) -> serde_json::Value {
     let (state, deadline) = match &c.state {
         State::Previewed => ("previewed", None),
@@ -72,9 +82,9 @@ fn state_json(c: &Change) -> serde_json::Value {
         State::Armed { deadline } => ("armed", Some(*deadline)),
         State::Kept => ("kept", None),
         State::Reverted => ("reverted", None),
-        State::Failed(_) => ("failed", None),
+        State::Failed(_) | State::Undoing { .. } => ("failed", None),
     };
-    let error = if let State::Failed(e) = &c.state { Some(e.clone()) } else { None };
+    let error = if let State::Failed(e) | State::Undoing { error: e, .. } = &c.state { Some(e.clone()) } else { None };
     json!({ "title": c.plan.title, "risk": c.plan.risk, "state": state, "deadline": deadline, "user": c.user, "created": c.created, "error": error })
 }
 
@@ -202,6 +212,10 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
             };
             let (plan, cmr, kinds) = {
                 let c = lock(changes());
+                // the waiting revert job would also undo a new change to the same thing
+                if undoing(&c, &app.site, now()) {
+                    return Some(Resp::error(409, "the router is still undoing a change that failed: try again in a few minutes"));
+                }
                 match c.get(&b.id).filter(|x| x.site == app.site) {
                     Some(x) if x.state == State::Previewed && x.user == s.user => (x.plan.clone(), x.cmr, x.kinds.clone()),
                     Some(_) => return Some(Resp::error(409, "this change was already applied or belongs to someone else")),
@@ -228,9 +242,10 @@ pub fn route(app: &Arc<App>, req: &Req, s: &Session) -> Option<Resp> {
                     Resp::json(200, &r)
                 }
                 Err(e) => {
-                    ch.state = State::Failed(e.clone());
+                    let Failed { msg: e, pending } = e;
+                    ch.state = if pending { State::Undoing { error: e.clone(), until: now() + UNDO_WAIT } } else { State::Failed(e.clone()) };
                     drop(c);
-                    audit(app, s, format!("change \"{}\" failed{}", plan.title, if plan.revertible { " and was undone" } else { "; it has no undo, so what ran before the failure stays" }), "error");
+                    audit(app, s, format!("change \"{}\" failed{}", plan.title, if pending { "; the router undoes it by itself within 6 minutes" } else if plan.revertible { " and was undone" } else { "; it has no undo, so what ran before the failure stays" }), "error");
                     Resp::error(502, &e)
                 }
             }
@@ -292,6 +307,16 @@ mod room_tests {
 
     fn ch(user: &str, created: u64, state: State) -> Change {
         Change { plan: Plan { title: String::new(), risk: Risk::Low, warnings: vec![], ops: vec![], undo: vec![], revertible: true }, user: user.into(), created, state, site: String::new(), cmr: false, kinds: vec![] }
+    }
+
+    #[test]
+    fn a_change_the_router_is_still_undoing_blocks_new_ones_on_that_router_only() {
+        let mut c = BTreeMap::new();
+        c.insert("x".into(), ch("a", 1000, State::Undoing { error: "timed out".into(), until: 1000 + UNDO_WAIT }));
+        c.get_mut("x").unwrap().created = 0; // previewed long before it was applied
+        assert!(undoing(&c, "", 1000 + WINDOW_SECS) && !undoing(&c, "", 1000 + UNDO_WAIT));
+        assert!(!undoing(&c, "other-router", 1001));
+        assert!(make_room(&mut c, "a", 1000 + WINDOW_SECS) && c.contains_key("x"), "housekeeping keeps it that long");
     }
 
     #[test]

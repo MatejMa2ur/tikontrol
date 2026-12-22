@@ -167,7 +167,7 @@ mod tests {
         let p = compile(&json!({"kind":"firewall-log","id":"*A","enabled":true,"name":"iot"}), &mut fake()).unwrap().unwrap();
         let mut gone = Fake::default();
         gone.answers.insert("/system/clock/print".into(), Ok(vec![row(&[("date", "2026-01-15"), ("time", "10:00:00")])]));
-        let e = crate::apply::start(&mut gone, "x", &p).unwrap_err();
+        let e = crate::apply::start(&mut gone, "x", &p).unwrap_err().msg;
         assert!(e.contains("matched nothing"), "{e}");
         assert!(gone.seen.iter().any(|w| w[0] == "/system/scheduler/remove" || w[0] == "/system/scheduler/print"), "disarmed");
     }
