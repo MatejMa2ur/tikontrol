@@ -28,6 +28,7 @@
   .tiny { font-size: 11.5px; margin-top: 2px; }
   .ctl { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
   .ctl :global(input[type='text']), .ctl :global(input[type='number']), .ctl :global(input[type='password']), .ctl :global(select) { width: 100%; max-width: 300px; }
-  .na { opacity: .55; }
+  .na .lbl { color: var(--muted); }
+  .na .ctl :global(:is(input, select, button)) { opacity: .55; } /* the reason beside it stays readable */
   @media (max-width: 700px) { .field { grid-template-columns: 1fr; gap: 6px; } .ctl { justify-content: flex-start; } }
 </style>

@@ -12,6 +12,7 @@ still waiting for a test on real hardware.
   waits for tikontrol's regular reading of the router.
 - **A change that times out** is no longer reported as undone. The router undoes it by itself, tikontrol says so, and
   new changes to that router wait until it has.
+- **Easier to read:** better contrast for small labels, and the Topology page fits on phones.
 - **Reviewing a change** shows that tikontrol is still reading the router, and says so when it takes long.
 - **WiFi Doctor** no longer offers to turn off the old 1 to 11 Mbps rates while a connected device uses them, and points
   out a 5 GHz radio that is set narrower than 80 MHz.

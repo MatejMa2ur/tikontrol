@@ -200,7 +200,8 @@
   .who { width: 190px; color: var(--text); flex: none; }
   .steps { display: flex; gap: 4px; flex-wrap: wrap; }
   .step { display: grid; padding: 2px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 600; text-align: center; }
-  .step small { font-weight: 400; font-size: 10px; opacity: .8; }
+  .steps .step { color: var(--text); }
+  .step small { font-weight: 400; font-size: 10px; }
   .b5 { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
   .b2 { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
   .chk { display: flex; gap: 6px; align-items: center; margin: 8px 0; }

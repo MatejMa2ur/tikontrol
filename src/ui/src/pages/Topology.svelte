@@ -160,8 +160,8 @@
 <div class="topo">
   <div class="main">
     <div class="row between toolbar wrap">
-      <div class="row">
-        <div class="stats row small muted">
+      <div class="row wrap">
+        <div class="stats row wrap small muted">
           <span><b>{2 + map.all.filter((n) => n.id.startsWith('nb:') || n.id.startsWith('ad:')).length}</b> network devices</span><span><b>{wiredN}</b> wired</span><span><b>{wifiN}</b> WiFi</span><span><b>{portsUp}</b>/{mon.length} ports up</span>
         </div>
         <input type="search" placeholder="Spotlight: name, IP, MAC…" bind:value={q} />
@@ -275,7 +275,7 @@
   .net .ic { border-style: dashed; }
   .ic.ok { border-color: var(--ok); } .ic.warn { border-color: var(--warn); } .ic.bad { border-color: var(--bad); }
   .node:hover .ic, .hit .ic { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 25%, transparent); }
-  .legend { gap: 16px; margin-top: 8px; }
+  .legend { flex-wrap: wrap; gap: 4px 16px; margin-top: 8px; }
   .hist { padding: 12px 14px; margin-bottom: 12px; }
   .hist h3 { margin: 0; font-size: 13px; }
   .hist h4 { margin: 10px 0 6px; }
