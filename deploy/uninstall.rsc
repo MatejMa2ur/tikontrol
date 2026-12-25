@@ -1,5 +1,5 @@
 # tikontrol uninstaller: undoes deploy/install.rsc.
-#   /tool/fetch url="https://raw.githubusercontent.com/MatejMa2ur/tikontrol/v0.3.1/deploy/uninstall.rsc" dst-path=tikontrol-uninstall.rsc; /import tikontrol-uninstall.rsc
+#   /tool/fetch url="https://raw.githubusercontent.com/MatejMa2ur/tikontrol/v0.3.2/deploy/uninstall.rsc" dst-path=tikontrol-uninstall.rsc; /import tikontrol-uninstall.rsc
 #
 # By default tikontrol's data (settings, encryption key, history) stays on the disk and the app is only
 # disabled, so it can be enabled again. To delete the app AND its data for good, first run:

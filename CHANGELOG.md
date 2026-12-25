@@ -7,6 +7,12 @@ still waiting for a test on real hardware.
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-25
+
+- **Fixed: the router's own undo.** After a lost connection the router could not undo removing a WAN probe, weighted load
+  balancing or a domain route, or turning off a VPN kill switch, because it refused one word in the undo job. A new SSH
+  key also stayed, and a removed WAN probe could come back without its safety route.
+- **Fixed: router services.** Turning a service such as SSH on or off failed while somebody was connected to it.
 - **Fixed: Apply could stay grey for many minutes.** After the router missed one answer, tikontrol kept using the same
   connection. It is now replaced at once, one slow answer is asked for again, and a change you are reviewing no longer
   waits for tikontrol's regular reading of the router.
@@ -398,7 +404,8 @@ done and tested against real router data, and 132 are built but still wait for a
 - Untrusted values from other devices (host names, SSIDs, comments) are escaped in the UI and never joined into
   RouterOS commands; the server validates every input again.
 
-[Unreleased]: https://github.com/MatejMa2ur/tikontrol/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/MatejMa2ur/tikontrol/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/MatejMa2ur/tikontrol/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/MatejMa2ur/tikontrol/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/MatejMa2ur/tikontrol/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/MatejMa2ur/tikontrol/compare/v0.1.0...v0.2.0

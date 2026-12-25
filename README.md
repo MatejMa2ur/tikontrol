@@ -124,7 +124,7 @@ The hAP be³ Media preview is simulated from MikroTik's spec sheet:
 One paste in the router terminal installs tikontrol as a RouterOS App. [INSTALL.md](docs/INSTALL.md) lists what you need (RouterOS 7.22+, the `container` package, an ext4 USB stick or microSD card) and every change the script makes.
 
 ```
-/tool/fetch url="https://raw.githubusercontent.com/MatejMa2ur/tikontrol/v0.3.1/deploy/install.rsc" dst-path=tikontrol-install.rsc; /import tikontrol-install.rsc
+/tool/fetch url="https://raw.githubusercontent.com/MatejMa2ur/tikontrol/v0.3.2/deploy/install.rsc" dst-path=tikontrol-install.rsc; /import tikontrol-install.rsc
 ```
 
 Then open `https://tikontrol.lan:8443` (or **App → tikontrol** in WebFig) and sign in with your MikroTik admin account. tikontrol creates its own read-only user on the router and never stores your admin password. New releases install automatically, and your settings survive updates.
@@ -134,8 +134,8 @@ Then open `https://tikontrol.lan:8443` (or **App → tikontrol** in WebFig) and 
 Any Linux machine, NAS or Raspberry Pi with Docker or Podman. One script sets it up, finds your router and prints the link and setup token; it also updates, backs up and restores ([DEPLOY.md](docs/DEPLOY.md#home-server-in-one-command)):
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/MatejMa2ur/tikontrol/v0.3.1/deploy/selfhost.sh
-curl -fsSLO https://github.com/MatejMa2ur/tikontrol/releases/download/v0.3.1/SHA256SUMS
+curl -fsSLO https://raw.githubusercontent.com/MatejMa2ur/tikontrol/v0.3.2/deploy/selfhost.sh
+curl -fsSLO https://github.com/MatejMa2ur/tikontrol/releases/download/v0.3.2/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS   # must say selfhost.sh: OK
 less selfhost.sh   # read what it does first
 sh selfhost.sh
