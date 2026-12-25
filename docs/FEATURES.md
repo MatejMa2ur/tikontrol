@@ -13,7 +13,7 @@ Clean-room: we copy the behaviour, never the assets.
 **Backing:** `ROS` = RouterOS API on the router · `CMR` = MikroTik CMR server · `tik` = our own logic/DB · `✗` = nothing can back it
 
 <!-- progress:start -->
-**Progress:** 140 ✅ · 189 🟨 · 0 🎨 · 60 ⬜ · 25 ➖ (414 items, 36% done) · 202 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
+**Progress:** 139 ✅ · 190 🟨 · 0 🎨 · 60 ⬜ · 25 ➖ (414 items, 36% done) · 202 🔌 waiting for a hardware test ([list](HARDWARE_TESTS.md))
 <!-- progress:end -->
 
 ---
@@ -221,7 +221,7 @@ Clean-room: we copy the behaviour, never the assets.
 | Network isolation | ROS firewall | 3 | ✅ |
 | IPv6 (prefix delegation, SLAAC, DHCPv6 server per network) 🔌 a real ISP prefix: check `address-pool` with a delegated pool on 7.18+, a client getting an address with the RA managed flag, and remove + revert | ROS ipv6 | 4 | 🟨 |
 | IGMP snooping / multicast | ROS bridge igmp-snooping | 4 | ✅ |
-| mDNS reflector across networks | ROS `/ip/dns mdns-repeat-ifaces` | 3 | ✅ |
+| mDNS reflector across networks (gap: adds no input rule for UDP 5353, so it has no effect for isolated networks whose input is dropped, see [research](research/smart_tv_isolated_network.md)) | ROS `/ip/dns mdns-repeat-ifaces` | 3 | 🟨 |
 | Content filtering per network (DHCP DNS: family-safe resolver or router ad list; bypassable) 🔌 a client on that network gets the filtered DNS | ROS DNS / adlist per network (limited) | 4 | 🟨 |
 | Domain name / local DNS 🔌 the DHCP domain reaches clients; names resolve | ROS dhcp network domain + dns static | 3 | 🟨 |
 

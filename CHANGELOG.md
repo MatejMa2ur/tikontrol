@@ -16,6 +16,8 @@ still waiting for a test on real hardware.
 - **Reviewing a change** shows that tikontrol is still reading the router, and says so when it takes long.
 - **WiFi Doctor** no longer offers to turn off the old 1 to 11 Mbps rates while a connected device uses them, and points
   out a 5 GHz radio that is set narrower than 80 MHz.
+- **Known gap:** the mDNS switch doesn't add the firewall rule that isolated networks need, so devices there may not be
+  found. [The notes](docs/research/smart_tv_isolated_network.md) explain the rule to add by hand.
 
 ## [0.3.1] - 2026-12-20
 
