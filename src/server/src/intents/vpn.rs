@@ -611,7 +611,7 @@ fn build(x: V, r: &mut dyn Router) -> Result<Plan, String> {
             if !tables.iter().any(|x| x.get("name") == Some(&table)) {
                 return Err(format!("{n} routes no devices (no table {table}): add sources first"));
             }
-            let keys = ["dst-address", "blackhole", "routing-table", "distance", "disabled"];
+            let keys = ["dst-address", "routing-table", "distance", "disabled"];
             let mut props = keys.to_vec();
             props.push("comment");
             let rows: Vec<Row> = r.run(&Cmd::new("/ip/route/print").proplist(&props).query("comment", &ks))?.into_iter().filter(|x| x.get("comment") == Some(&ks)).collect();
@@ -637,7 +637,9 @@ fn build(x: V, r: &mut dyn Router) -> Result<Plan, String> {
                 let undo = rows
                     .iter()
                     .map(|x| {
-                        let mut a: Vec<(&'static str, String)> = keys.iter().filter_map(|k| x.get(*k).filter(|v| !v.is_empty()).map(|v| (*k, if matches!(*k, "blackhole" | "disabled") { yn(is_true(v)) } else { v.clone() }))).collect();
+                        let mut a: Vec<(&'static str, String)> = keys.iter().filter_map(|k| x.get(*k).filter(|v| !v.is_empty()).map(|v| (*k, if *k == "disabled" { yn(is_true(v)) } else { v.clone() }))).collect();
+                        // the kill switch is a blackhole or nothing: without it an undo would leave the devices unprotected
+                        a.push(("blackhole", "yes".into()));
                         a.push(("comment", ks.clone()));
                         Op::add("/ip/route", a)
                     })
@@ -1084,18 +1086,18 @@ mod tests {
         assert!(compile_value(&json!({"kind": "vpn-kill-switch", "name": "vpn1", "enabled": true}), &mut f).unwrap_err().contains("no table"));
         f.answers.insert("/routing/table/print".into(), Ok(vec![row(&[("name", "tik-vpn-vpn1")])]));
         let p = compile_value(&json!({"kind": "vpn-kill-switch", "name": "vpn1", "enabled": true}), &mut f).unwrap();
-        assert_eq!(p.cli(), ["/ip/route/add dst-address=0.0.0.0/0 blackhole=yes routing-table=tik-vpn-vpn1 distance=250 comment=tik:killsw:vpn1"]);
+        assert_eq!(p.cli(), ["/ip/route/add dst-address=0.0.0.0/0 blackhole routing-table=tik-vpn-vpn1 distance=250 comment=tik:killsw:vpn1"]);
         assert_eq!(p.undo_cli(), [r#"/ip/route/remove [find comment="tik:killsw:vpn1"]"#]);
         assert!(compile_value(&json!({"kind": "vpn-kill-switch", "name": "vpn1", "enabled": false}), &mut f).unwrap_err().contains("no kill switch"));
         // Fake ignores queries: other routes in the table must not count as the kill switch
         f.answers.insert("/ip/route/print".into(), Ok(vec![
             row(&[("dst-address", "0.0.0.0/0"), ("gateway", "vpn1"), ("routing-table", "tik-vpn-vpn1"), ("comment", "tik:vpnc:vpn1")]),
-            row(&[("dst-address", "0.0.0.0/0"), ("blackhole", "true"), ("routing-table", "tik-vpn-vpn1"), ("distance", "250"), ("disabled", "false"), ("comment", "tik:killsw:vpn1")]),
+            row(&[("dst-address", "0.0.0.0/0"), ("blackhole", ""), ("routing-table", "tik-vpn-vpn1"), ("distance", "250"), ("disabled", "false"), ("comment", "tik:killsw:vpn1")]),
         ]));
         assert!(compile_value(&json!({"kind": "vpn-kill-switch", "name": "vpn1", "enabled": true}), &mut f).unwrap_err().contains("already"));
         let p = compile_value(&json!({"kind": "vpn-kill-switch", "name": "vpn1", "enabled": false}), &mut f).unwrap();
         assert_eq!(p.cli(), [r#"/ip/route/remove [find comment="tik:killsw:vpn1"]"#]);
-        assert_eq!(p.undo_cli(), ["/ip/route/add dst-address=0.0.0.0/0 blackhole=yes routing-table=tik-vpn-vpn1 distance=250 disabled=no comment=tik:killsw:vpn1"]);
+        assert_eq!(p.undo_cli(), ["/ip/route/add dst-address=0.0.0.0/0 routing-table=tik-vpn-vpn1 distance=250 disabled=no blackhole comment=tik:killsw:vpn1"]);
         assert!(compile_value(&json!({"kind": "vpn-kill-switch", "name": "vpn 1", "enabled": true}), &mut f).is_err());
     }
 

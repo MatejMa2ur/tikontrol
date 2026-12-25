@@ -37,7 +37,9 @@ impl Op {
     pub fn to_cli(&self) -> String {
         let mut s = format!("{}/{}", self.path, self.verb);
         if let Some((k, v)) = &self.find {
-            s.push_str(&format!(" [find {k}={}]", quoted(v)));
+            // since 7.2x the menu also lists open connections under the service's name; those can't be set
+            let one = if self.path == "/ip/service" { format!(" [find where {k}={} and !dynamic]", quoted(v)) } else { format!(" [find {k}={}]", quoted(v)) };
+            s.push_str(&one);
         }
         for (k, v) in &self.args {
             // secrets never reach the browser, the audit log or error messages
@@ -45,6 +47,8 @@ impl Op {
                 s.push_str(&format!(" place-before=[:pick [{}/find comment={}] 0]", self.path, quoted(v)));
             } else if SECRET_KEYS.contains(k) {
                 s.push_str(&format!(" {k}=\"********\""));
+            } else if BARE.contains(k) {
+                s.push_str(&format!(" {k}"));
             } else {
                 s.push_str(&format!(" {k}={}", cli_quote(v)));
             }
@@ -110,8 +114,9 @@ impl Op {
             }
             None => r.run(&with_args(Cmd::new(&full))).map(|_| 1),
             Some((k, v)) => {
-                let rows = r.run(&Cmd::new(&format!("{}/print", self.path)).proplist(&[".id"]).query(k, v))?;
-                let ids: Vec<&String> = rows.iter().filter_map(|row| row.get(".id")).collect();
+                let props: &[&str] = if self.path == "/ip/service" { &[".id", "dynamic"] } else { &[".id"] };
+                let rows = r.run(&Cmd::new(&format!("{}/print", self.path)).proplist(props).query(k, v))?;
+                let ids: Vec<&String> = rows.iter().filter(|x| !(self.path == "/ip/service" && x.get("dynamic").is_some_and(|d| d == "true"))).filter_map(|row| row.get(".id")).collect();
                 if ids.is_empty() {
                     return Ok(0);
                 }
@@ -139,6 +144,10 @@ impl Op {
 /// (rendered as `place-before=[:pick [find comment=...] 0]`). For anchors that a batch removes and re-adds,
 /// whose `.id` would be stale by then.
 pub const PLACE_BEFORE_TAG: &str = "place-before-tag";
+
+/// Flags the command line takes as a bare word: `blackhole=yes` or `fib=""` is a syntax error there, and one such error
+/// stops the whole revert script. Only ever added when set; the API takes them with any value and prints them empty.
+const BARE: &[&str] = &["blackhole", "fib"];
 
 /// Argument names whose values are secrets: masked in every CLI rendering and never allowed in an inverse.
 pub const SECRET_KEYS: &[&str] = &["password", "secret", "wpa-pre-shared-key", "wpa2-pre-shared-key", "wpa3-pre-shared-key", "private-pre-shared-key", "security.passphrase", "passphrase", "private-key", "preshared-key", "ipsec-secret", "key-passphrase", "export-passphrase"];
@@ -701,7 +710,7 @@ pub fn revert_script(id: &str, plan: &Plan) -> Result<String, String> {
     Ok(s)
 }
 
-pub fn arm_cmd(id: &str, plan: &Plan, clock: (&str, &str)) -> Result<Cmd, String> {
+pub fn arm_cmd(id: &str, plan: &Plan, clock: (&str, &str), policy: &str) -> Result<Cmd, String> {
     let (date, time) = later(clock.0, clock.1, WINDOW_SECS).ok_or("cannot read the router clock")?;
     Ok(Cmd::new("/system/scheduler/add")
         .arg("name", &format!("tik-revert-{id}"))
@@ -710,9 +719,38 @@ pub fn arm_cmd(id: &str, plan: &Plan, clock: (&str, &str)) -> Result<Cmd, String
         // not 0s: a one-shot job whose time passed while the router was down or hung never runs, and the change
         // stays. With an interval RouterOS runs it at the next minute after boot; the script removes itself first.
         .arg("interval", "1m")
-        .arg("policy", "read,write,test")
+        .arg("policy", policy)
         .arg("comment", "tikontrol Safe apply: reverts this change unless it is confirmed")
         .arg("on-event", &revert_script(id, plan)?))
+}
+
+/// What the revert job may do: as little as its undo needs. Seen on CHR 7.25: router users and their SSH keys need
+/// `policy`, and a schedule or script can only be edited by a job that has every policy the schedule or script has.
+/// RouterOS refuses that edit to a user without those policies too, so this never gives anyone more than they had.
+fn job_policy(r: &mut dyn Router, plan: &Plan) -> Result<String, String> {
+    let mut all: Vec<String> = ["read", "write", "test"].map(String::from).to_vec();
+    let mut need = |list: &str| {
+        for x in list.split(',').map(str::trim).filter(|x| !x.is_empty() && x.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')) {
+            if !all.iter().any(|a| a == x) {
+                all.push(x.to_string());
+            }
+        }
+    };
+    let jobs = |op: &&Op| matches!(op.path, "/system/scheduler" | "/system/script");
+    for op in plan.ops.iter().chain(&plan.undo).filter(jobs) {
+        op.args.iter().filter(|(k, _)| *k == "policy").for_each(|(_, v)| need(v));
+    }
+    for op in &plan.undo {
+        if op.path.starts_with("/user/") {
+            need("policy");
+        }
+        if let (true, Some((k, v))) = (jobs(&op), &op.find) {
+            for row in r.run(&Cmd::new(&format!("{}/print", op.path)).proplist(&["policy"]).query(k, v))? {
+                need(row.get("policy").map_or("", String::as_str));
+            }
+        }
+    }
+    Ok(all.join(","))
 }
 
 pub fn disarm(r: &mut dyn Router, id: &str) -> Result<usize, String> {
@@ -742,7 +780,7 @@ pub fn start(r: &mut dyn Router, id: &str, plan: &Plan) -> Result<(), Failed> {
     if plan.revertible {
         let clock = r.run(&Cmd::new("/system/clock/print").proplist(&["date", "time"]))?;
         let c = clock.first().ok_or_else(|| "cannot read the router clock".to_string())?;
-        let arm = arm_cmd(id, plan, (c.get("date").map_or("", |s| s), c.get("time").map_or("", |s| s)))?;
+        let arm = arm_cmd(id, plan, (c.get("date").map_or("", |s| s), c.get("time").map_or("", |s| s)), &job_policy(r, plan)?)?;
         if let Err(e) = r.run(&arm) {
             let hint = if r.broken() { "" } else { " (the scheduler is unavailable in home device-mode)" };
             return Err(Failed { msg: format!("could not arm the automatic revert, nothing was changed: {e}{hint}"), pending: r.broken() });
@@ -788,6 +826,42 @@ mod tests {
     }
 
     #[test]
+    fn the_command_line_takes_flags_as_bare_words() {
+        // `blackhole=yes` and `fib=""` are syntax errors on the router's command line, and one stops the whole revert script
+        let op = Op::add("/ip/route", vec![("dst-address", "192.0.2.0/24".into()), ("blackhole", "yes".into()), ("comment", "x".into())]);
+        assert_eq!(op.to_cli(), "/ip/route/add dst-address=192.0.2.0/24 blackhole comment=x");
+        assert_eq!(Op::add("/routing/table", vec![("name", "t".into()), ("fib", String::new())]).to_cli(), "/routing/table/add name=t fib");
+    }
+
+    #[test]
+    fn the_revert_job_gets_only_the_policies_its_undo_needs() {
+        let mut f = Fake::default();
+        f.answers.insert("/system/scheduler/print".into(), Ok(vec![row(&[("policy", "ftp,reboot,read,write")])]));
+        let with = |ops: Vec<Op>, op: Op| Plan { title: String::new(), risk: Risk::Low, warnings: vec![], ops, undo: vec![op], revertible: true };
+        let on = |path| Op::on(path, "remove", "comment", "x", vec![]);
+        assert_eq!(job_policy(&mut f, &with(vec![], on("/user/ssh-keys"))).unwrap(), "read,write,test,policy");
+        for p in ["/ip/route", "/user-manager/user", "/ip/service"] {
+            assert_eq!(job_policy(&mut f, &with(vec![], on(p))).unwrap(), "read,write,test", "{p}");
+        }
+        // an existing schedule: all of its own policies, or the job can't touch it
+        assert_eq!(job_policy(&mut f, &with(vec![], on("/system/scheduler"))).unwrap(), "read,write,test,ftp,reboot");
+        // one this change creates isn't on the router yet
+        let add = Op::add("/system/script", vec![("name", "x".into()), ("policy", "read,reboot".into())]);
+        assert_eq!(job_policy(&mut Fake::default(), &with(vec![add], on("/system/script"))).unwrap(), "read,write,test,reboot");
+        // not known: refused, never armed with an undo that can't work
+        f.answers.insert("/system/scheduler/print".into(), Err("timeout".into()));
+        assert!(job_policy(&mut f, &with(vec![], on("/system/scheduler"))).is_err());
+    }
+
+    #[test]
+    fn a_service_change_skips_its_open_connections() {
+        let mut f = Fake::default();
+        f.answers.insert("/ip/service/print".into(), Ok(vec![row(&[(".id", "*4"), ("dynamic", "false")]), row(&[(".id", "*C"), ("dynamic", "true")])]));
+        f.answers.insert("/ip/service/set".into(), Ok(vec![]));
+        assert_eq!(Op::on("/ip/service", "set", "name", "ssh", vec![("disabled", "yes".into())]).run(&mut f).unwrap(), 1);
+    }
+
+    #[test]
     fn forget_and_services_protect_user_config() {
         let m = "AA:BB:CC:DD:EE:FF";
         let mut f = Fake::default();
@@ -803,7 +877,7 @@ mod tests {
         let mut f = Fake::default();
         f.answers.insert("/ip/service/print".into(), Ok(vec![row(&[("disabled", "true")])]));
         let p = compile(&Intent::SetService { name: "ssh".into(), enabled: true }, &mut f).unwrap();
-        assert_eq!((p.cli()[0].as_str(), p.undo_cli()[0].as_str()), (r#"/ip/service/set [find name="ssh"] disabled=no"#, r#"/ip/service/set [find name="ssh"] disabled=yes"#));
+        assert_eq!((p.cli()[0].as_str(), p.undo_cli()[0].as_str()), (r#"/ip/service/set [find where name="ssh" and !dynamic] disabled=no"#, r#"/ip/service/set [find where name="ssh" and !dynamic] disabled=yes"#));
     }
 
     #[test]
@@ -911,7 +985,7 @@ mod tests {
             f
         })
         .unwrap();
-        let w = arm_cmd("ab12", &p, ("2026-11-09", "23:58:00")).unwrap().words().unwrap().to_vec();
+        let w = arm_cmd("ab12", &p, ("2026-11-09", "23:58:00"), "read,write,test").unwrap().words().unwrap().to_vec();
         // a one-shot (0s) job missed while the router was down never runs; an interval job runs at the next slot
         assert!(w.contains(&"=interval=1m".to_string()), "{w:?}");
         assert!(w.iter().any(|x| x.starts_with("=on-event=/system/scheduler/remove [find name=\"tik-revert-ab12\"]")), "removes itself first: {w:?}");
@@ -931,7 +1005,7 @@ mod tests {
         f.answers.insert("/ip/service/print".into(), Ok(vec![row(&[("disabled", "false")])]));
         let p = compile(&Intent::DisableServices { names: vec!["telnet".into()] }, &mut f).unwrap();
         assert_eq!(p.risk, Risk::High);
-        assert_eq!(p.undo_cli(), [r#"/ip/service/set [find name="telnet"] disabled=no"#]);
+        assert_eq!(p.undo_cli(), [r#"/ip/service/set [find where name="telnet" and !dynamic] disabled=no"#]);
     }
 
     #[test]

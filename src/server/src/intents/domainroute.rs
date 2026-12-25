@@ -344,7 +344,7 @@ mod tests {
         let p = compile_value(&wan2(), &mut f).unwrap();
         assert_eq!(p.risk, Risk::Medium);
         assert_eq!(p.cli(), [
-            "/routing/table/add name=tik-droute-stream fib=\"\" comment=tik:droute:stream",
+            "/routing/table/add name=tik-droute-stream fib comment=tik:droute:stream",
             "/ip/route/add dst-address=0.0.0.0/0 gateway=\"203.0.113.1%ether2\" routing-table=tik-droute-stream check-gateway=ping comment=tik:droute:stream",
             "/ip/dns/static/add name=example.com type=FWD forward-to=192.0.2.53 match-subdomain=yes address-list=tik-droute-stream comment=tik:droute:stream",
             "/ip/dns/static/add name=example.net type=FWD forward-to=192.0.2.53 match-subdomain=yes address-list=tik-droute-stream comment=tik:droute:stream",
@@ -476,7 +476,7 @@ mod tests {
         assert_eq!(p.title, "Stop the domain route for example.com");
         assert_eq!(p.cli()[0], r#"/ip/firewall/mangle/remove [find comment="tik:droute:stream"]"#);
         assert_eq!(p.undo_cli(), [
-            "/routing/table/add name=tik-droute-stream fib=\"\" comment=tik:droute:stream",
+            "/routing/table/add name=tik-droute-stream fib comment=tik:droute:stream",
             "/ip/route/add dst-address=0.0.0.0/0 gateway=\"203.0.113.1%ether2\" routing-table=tik-droute-stream check-gateway=ping disabled=no comment=tik:droute:stream",
             "/ip/dns/static/add name=example.com type=FWD forward-to=192.0.2.53 match-subdomain=yes address-list=tik-droute-stream disabled=no comment=tik:droute:stream",
             "/ip/firewall/address-list/add list=tik-droute-stream-lan address=10.0.0.0/8 disabled=no comment=tik:droute:stream",

@@ -31,7 +31,7 @@
   const flow: any = raw.trafficFlow ?? {}
   const INSECURE = ['telnet', 'ftp', 'www', 'api']
   // ponytail: dedupe by name, the router lists ssh/resolver/detnet several times
-  const services = [...new Map((raw.services ?? []).filter((s: any) => !s.name.startsWith('detnet')).map((s: any) => [s.name, s])).values()] as any[]
+  const services = [...new Map((raw.services ?? []).filter((s: any, _: number, all: any[]) => !s.name.startsWith('detnet') && !(String(s.dynamic) === 'true' && all.some((o) => o.name === s.name && String(o.dynamic) !== 'true'))).map((s: any) => [s.name, s])).values()] as any[]
   let svc = $state(Object.fromEntries(services.map((s) => [s.name, !s.disabled])))
   const ourSyslog = (raw.loggingRules ?? []).some((r: any) => r.action === 'tikremote')
 

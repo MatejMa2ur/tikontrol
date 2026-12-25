@@ -168,11 +168,11 @@ mod tests {
         assert!(cli[0].starts_with("/file/add name=tik-webfig-") && cli[0].contains("-----BEGIN CERTIFICATE-----\\n"), "{}", cli[0]);
         assert!(!cli.join(" ").contains("PRIVATE KEY"));
         assert!(cli[1].starts_with("/certificate/import file-name=tik-webfig-") && cli[2].contains("file-name=certificate-request_key.pem") && cli[2].ends_with(r#"passphrase="********""#));
-        assert!(cli[4].starts_with(r#"/ip/service/set [find name="www-ssl"] certificate=tik-webfig-"#) && cli[4].ends_with("disabled=no"));
-        assert_eq!(cli[5], r#"/ip/service/set [find name="www"] disabled=yes"#);
+        assert!(cli[4].starts_with(r#"/ip/service/set [find where name="www-ssl" and !dynamic] certificate=tik-webfig-"#) && cli[4].ends_with("disabled=no"));
+        assert_eq!(cli[5], r#"/ip/service/set [find where name="www" and !dynamic] disabled=yes"#);
         let undo = p.undo_cli();
-        assert_eq!(undo[0], r#"/ip/service/set [find name="www"] disabled=no"#);
-        assert_eq!(undo[1], r#"/ip/service/set [find name="www-ssl"] certificate=none disabled=yes"#);
+        assert_eq!(undo[0], r#"/ip/service/set [find where name="www" and !dynamic] disabled=no"#);
+        assert_eq!(undo[1], r#"/ip/service/set [find where name="www-ssl" and !dynamic] certificate=none disabled=yes"#);
         assert!(undo[2].starts_with(r#"/certificate/remove [find name="tik-webfig-"#));
         assert!(revert_script("abc", &p).is_ok_and(|s| !s.contains('\n')));
         // only the router's private address and the local name pointing at it

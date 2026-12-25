@@ -1,7 +1,8 @@
 #!/bin/sh
 # Prepares a fresh CHR from src/scripts/chr.sh: admin password (random, kept in $DIR/admin.pw), an API-SSL
 # certificate, and the home-router config from chr-defconf.rsc (CHR_DEFCONF=0 skips it). Honours CHR_DIR and
-# CHR_OFFSET like chr.sh. Also writes $DIR/ssh-chr.sh for later commands.
+# CHR_OFFSET like chr.sh. Also writes $DIR/ssh-chr.sh for later commands; it keeps one login open, because a busy CHR
+# drops new ones and each takes seconds.
 set -eu
 DIR=${CHR_DIR:-$HOME/.cache/tikontrol-chr}
 SSH_PORT=$((2222 + ${CHR_OFFSET:-0}))
@@ -14,7 +15,7 @@ printf '#!/bin/sh\ncat "%s/admin.pw"\n' "$DIR" > askpass-pw.sh
 chmod 700 askpass-empty.sh askpass-pw.sh
 cat > ssh-chr.sh <<EOF
 #!/bin/sh
-SSH_ASKPASS=$DIR/askpass-pw.sh SSH_ASKPASS_REQUIRE=force exec ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -p $SSH_PORT admin@127.0.0.1 "\$@"
+SSH_ASKPASS=$DIR/askpass-pw.sh SSH_ASKPASS_REQUIRE=force exec ssh -q -o ControlMaster=auto -o ControlPath=$HOME/.cache/tik-chr-%p -o ControlPersist=300 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -p $SSH_PORT admin@127.0.0.1 "\$@"
 EOF
 chmod 700 ssh-chr.sh
 ssh_empty() { SSH_ASKPASS=$DIR/askpass-empty.sh SSH_ASKPASS_REQUIRE=force ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -p $SSH_PORT admin@127.0.0.1 "$@"; }

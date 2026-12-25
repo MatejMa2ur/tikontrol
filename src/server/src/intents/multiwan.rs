@@ -107,7 +107,15 @@ pub(super) fn back(r: &mut dyn Router, path: &'static str, keys: &[&'static str]
             let mut a: Vec<(&'static str, String)> = keys
                 .iter()
                 .filter_map(|k| {
+                    // a set flag is printed empty, one that isn't set is left out
+                    if *k == "blackhole" {
+                        return row.get(*k).filter(|x| *x != "false" && *x != "no").map(|_| (*k, "yes".to_string()));
+                    }
                     let x = row.get(*k).filter(|x| !x.is_empty())?;
+                    // the default, which an export would otherwise show as a change
+                    if path == ROUTE && *k == "distance" && x == "1" {
+                        return None;
+                    }
                     // the router prints the loss threshold as "20%" (or "20.0%"); it is written without the sign
                     Some((*k, if x == "true" || x == "false" { yn(x == "true") } else if *k == "thr-loss-percent" { x.trim_end_matches('%').to_string() } else { x.clone() }))
                 })
@@ -505,7 +513,7 @@ mod tests {
         let p = ok(json!({"kind":"wan-probe","interface":"ether2","host":"192.0.2.200","gateway":"203.0.113.1","loss_pct":20,"latency_ms":150}), &mut f);
         assert_eq!(p.cli(), [
             "/ip/route/add dst-address=192.0.2.200/32 gateway=\"203.0.113.1%ether2\" comment=tik:probe:ether2:192.0.2.200",
-            "/ip/route/add dst-address=192.0.2.200/32 blackhole=yes distance=254 comment=tik:probe:ether2:192.0.2.200",
+            "/ip/route/add dst-address=192.0.2.200/32 blackhole distance=254 comment=tik:probe:ether2:192.0.2.200",
             "/tool/netwatch/add host=192.0.2.200 type=icmp interval=10s thr-loss-percent=20 thr-avg=150ms comment=tik:probe:ether2:192.0.2.200",
         ]);
         assert_eq!(p.undo_cli(), [r#"/tool/netwatch/remove [find comment="tik:probe:ether2:192.0.2.200"]"#, r#"/ip/route/remove [find comment="tik:probe:ether2:192.0.2.200"]"#]);
@@ -522,13 +530,13 @@ mod tests {
         ]));
         f.answers.insert("/ip/route/print".into(), Ok(vec![
             row(&[("dst-address", "192.0.2.200/32"), ("gateway", "203.0.113.1%ether2"), ("distance", "1"), ("disabled", "false"), ("comment", "tik:probe:ether2:192.0.2.200")]),
-            row(&[("dst-address", "192.0.2.200/32"), ("blackhole", "true"), ("distance", "254"), ("disabled", "false"), ("comment", "tik:probe:ether2:192.0.2.200")]),
+            row(&[("dst-address", "192.0.2.200/32"), ("blackhole", ""), ("distance", "254"), ("disabled", "false"), ("comment", "tik:probe:ether2:192.0.2.200")]),
         ]));
         let rmv = ok(json!({"kind":"remove-wan-probe","interface":"ether2","host":"192.0.2.200"}), &mut f);
         assert_eq!(rmv.cli(), [r#"/tool/netwatch/remove [find comment="tik:probe:ether2:192.0.2.200"]"#, r#"/ip/route/remove [find comment="tik:probe:ether2:192.0.2.200"]"#]);
         assert_eq!(rmv.undo_cli(), [
-            "/ip/route/add dst-address=192.0.2.200/32 gateway=\"203.0.113.1%ether2\" distance=1 disabled=no comment=tik:probe:ether2:192.0.2.200",
-            "/ip/route/add dst-address=192.0.2.200/32 blackhole=yes distance=254 disabled=no comment=tik:probe:ether2:192.0.2.200",
+            "/ip/route/add dst-address=192.0.2.200/32 gateway=\"203.0.113.1%ether2\" disabled=no comment=tik:probe:ether2:192.0.2.200",
+            "/ip/route/add dst-address=192.0.2.200/32 blackhole distance=254 disabled=no comment=tik:probe:ether2:192.0.2.200",
             "/tool/netwatch/add host=192.0.2.200 type=icmp interval=10s thr-loss-percent=20 thr-avg=150ms disabled=no comment=tik:probe:ether2:192.0.2.200",
         ]);
         // the same probe twice, and a /32 someone else routes
@@ -591,7 +599,7 @@ mod tests {
         assert_eq!(p.risk, Risk::High);
         let cli = p.cli();
         let has = |c: &str| cli.iter().any(|x| x == c);
-        assert_eq!(cli[0], "/routing/table/add name=tik-pcc-ether1 fib=\"\" comment=tik:pcc");
+        assert_eq!(cli[0], "/routing/table/add name=tik-pcc-ether1 fib comment=tik:pcc");
         assert!(has("/ip/route/add dst-address=0.0.0.0/0 gateway=\"198.51.100.1%ether1\" distance=1 routing-table=tik-pcc-ether1 check-gateway=ping comment=tik:pcc"));
         assert!(has("/ip/route/add dst-address=0.0.0.0/0 gateway=\"203.0.113.1%ether2\" distance=3 routing-table=tik-pcc-ether1 check-gateway=ping comment=tik:pcc"), "a backup in each table, 2 + its index");
         assert!(has("/ip/route/add dst-address=0.0.0.0/0 gateway=\"198.51.100.1%ether1\" distance=2 routing-table=tik-pcc-ether2 check-gateway=ping comment=tik:pcc"));
@@ -678,8 +686,8 @@ mod tests {
         let p = ok(json!({"kind":"remove-wan-weights"}), &mut f);
         assert_eq!(p.cli()[0], r#"/ip/firewall/mangle/remove [find comment="tik:pcc"]"#);
         assert_eq!(p.undo_cli(), [
-            "/routing/table/add name=tik-pcc-ether1 fib=\"\" comment=tik:pcc",
-            "/ip/route/add dst-address=0.0.0.0/0 gateway=\"198.51.100.1%ether1\" distance=1 routing-table=tik-pcc-ether1 check-gateway=ping disabled=no comment=tik:pcc",
+            "/routing/table/add name=tik-pcc-ether1 fib comment=tik:pcc",
+            "/ip/route/add dst-address=0.0.0.0/0 gateway=\"198.51.100.1%ether1\" routing-table=tik-pcc-ether1 check-gateway=ping disabled=no comment=tik:pcc",
             "/ip/firewall/address-list/add list=tik-pcc-local address=10.0.0.0/8 comment=tik:pcc",
             "/ip/firewall/filter/add chain=forward connection-state=established,related connection-mark=tik-pcc-ether1 action=accept disabled=no place-before=*4 comment=tik:pcc",
             "/ip/firewall/mangle/add chain=prerouting in-interface-list=\"!WAN\" connection-state=new connection-mark=no-mark per-connection-classifier=both-addresses:2/0 action=mark-connection new-connection-mark=tik-pcc-ether1 passthrough=yes comment=tik:pcc",

@@ -52,8 +52,8 @@ Driven through tikontrol's HTTP API, the same endpoints the UI calls. The UI its
 - **Read-only enforcement:** a user in the reader group gets `not enough permissions` for every write tried:
   identity, address, firewall, user and group, own password, services, scheduler, script, reboot, file and DNS flush.
   `/export` over the API returns nothing, and a WireGuard private key never appears in any answer.
-- **Safe apply:** the new `start-date` format is accepted, and `policy=read,write,test` is enough for every inverse
-  tried. Keep and Revert both remove the revert job. With no confirmation, the router reverted the change by
+- **Safe apply:** the new `start-date` format is accepted, and the revert job gets only the policies its
+  undo needs. Keep and Revert both remove the revert job. With no confirmation, the router reverted the change by
   itself after 5 minutes and logged it.
 - **Intents** work end to end, including keep and revert: block and unblock, pause and resume, limit and unlimit,
   DNS record, port forward, static route, UPnP, ad-list toggle, disable services and WireGuard peer.

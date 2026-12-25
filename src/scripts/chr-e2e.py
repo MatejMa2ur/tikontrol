@@ -131,7 +131,7 @@ CASES = [
     ({"kind": "export-ovpn-ca"}, None, "error"),  # reverted above: there is no tik-ovpn-ca
     ({"kind": "wireguard-client", "name": "wg-vpn", "address": "10.66.0.2/32", "public_key": WGKEY, "endpoint": "vpn.example.com", "endpoint_port": 51820, "sources": ["192.168.88.80"]}, None, "ok"),
     ({"kind": "site-to-site", "name": "wg-s2s", "listen_port": 13232, "address": "10.77.0.1/30", "public_key": WGKEY2, "endpoint": "office.example.com", "endpoint_port": 13232, "remote_subnets": ["10.200.0.0/24"]}, None, "ok"),
-    ({"kind": "back-to-home", "enabled": True}, None, "error"),  # a CHR has no Back To Home: refused (7.12+, real hardware only)
+    ({"kind": "back-to-home", "enabled": True}, None, "ok"),
     ({"kind": "wireguard-peer-enabled", "public_key": WGKEY3, "enabled": False}, {"kind": "wireguard-peer-enabled", "public_key": WGKEY3, "enabled": True}, "ok"),
     # system
     ({"kind": "site-settings", "identity": "test-router", "time_zone": "Europe/Bratislava", "ntp_enabled": True, "ntp_servers": ["pool.ntp.org"]}, None, "ok"),
@@ -179,6 +179,7 @@ CASES = [
     # system: update window (check only; an install window could fire during the run) and backups
     ({"kind": "auto-update", "enabled": True, "day": "daily", "hour": 3}, {"kind": "auto-update", "enabled": False}, "ok"),
     ({"kind": "auto-update", "enabled": True, "day": "sun", "hour": 4}, {"kind": "auto-update", "enabled": False}, "ok"),
+    ({"kind": "auto-update", "enabled": True, "day": "sun", "hour": 4, "install": True}, {"kind": "auto-update", "enabled": False}, "ok"),  # its job may reboot
     ({"kind": "auto-update", "enabled": False}, None, "error"),  # already off
     ({"kind": "auto-update", "enabled": True, "day": "someday", "hour": 3}, None, "error"),
     ({"kind": "auto-update", "enabled": True, "day": "daily", "hour": 24}, None, "error"),
@@ -616,6 +617,23 @@ def run_case(c, intent, inverse, want):
         problems.append(f"revert said {s} {r}")
     if after != before:
         problems.append("revert did not restore the config:\n      " + "\n      ".join(diff(before, after)[:12]))
+    # the router's own undo: the same change again, but its revert job runs, as after a lost connection
+    if not problems:
+        st, msg = c.change(intent, None)
+        if st != "ok":
+            problems.append(f"second time: {st} {msg}")
+        else:
+            job = f"tik-revert-{msg['id']}"
+            ros(f'/system/scheduler/set [find name="{job}"] start-date=[/system/clock/get date] start-time=([/system/clock/get time] + 2s)')
+            for _ in range(20):
+                time.sleep(0.5)
+                if ros(f':put [:len [/system/scheduler/find name="{job}"]]').strip() == "0":
+                    break
+            else:
+                problems.append("the revert job on the router did not run")
+            c.call("POST", "/api/v1/apply/keep", {"id": msg["id"]})
+            if not problems and (after := export()) != before:
+                problems.append("the revert job on the router did not restore the config:\n      " + "\n      ".join(diff(before, after)[:12]))
     # 2) apply + keep; the inverse's own revert must give back the kept state (in place for firewall rules);
     #    then the inverse + keep must restore exactly. One-shot inverses (remove-radius) apply directly.
     if inverse and not problems:
@@ -1100,11 +1118,14 @@ def main():
     ap.add_argument("--bin", default=os.path.join(HERE, "..", "server", "target", "release", "tikontrol"))
     ap.add_argument("--only", default="", help="intent kinds and/or scenario names (see --list); 'none' runs no cases")
     ap.add_argument("--sites", default="", help="second CHR as DIR:OFFSET, e.g. ~/.cache/tikontrol-chr-b:600")
+    ap.add_argument("--part", default="1/1", help="run only this share of the cases and scenarios, e.g. 2/3: one CHR per share, at the same time")
     ap.add_argument("--list", action="store_true", help="print the cases, scenarios and uncovered kinds, then exit (no CHR needed)")
     a = ap.parse_args()
     if a.list:
         sys.exit(list_cases())
     only = set(filter(None, a.only.split(",")))
+    part, parts = map(int, a.part.split("/"))
+    share = lambda x: x[len(x) * (part - 1) // parts:len(x) * part // parts]
     data = tempfile.mkdtemp(prefix="tik-e2e-")
     env = dict(os.environ, TIK_DATA=data, TIK_LISTEN=f"127.0.0.1:{PORT}", TIK_ROUTER="127.0.0.1", TIK_POLL="30")
     log = open(os.path.join(DIR, "e2e-server.log"), "w")
@@ -1124,14 +1145,14 @@ def main():
         s, r = c.call("PUT", "/api/v1/router/mode", {"mode": "read-write", "confirm_write": True})
         assert s == 200, r
         c.call("GET", "/api/v1/me")
-        for intent, inverse, want in CASES:
+        for intent, inverse, want in share(CASES):
             if only and not (set(kinds_of(intent)) & only):
                 continue
             try:
                 run_case(c, intent, inverse, want)
             except Exception as e:  # one broken case must not hide the others
                 record(label(intent, inverse, want), False, f"harness error: {e!r}", row_of(intent))
-        for key, fn, ks in SCENARIOS:
+        for key, fn, ks in share(SCENARIOS):
             if only and key not in only and not (set(ks) & only):
                 continue
             try:
